@@ -6,6 +6,8 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-28
+
 ### Added
 
 - **Google Drive sync in the browser (#240 slice 9).** The web build's
