@@ -24,6 +24,7 @@ const downloadCurrent = Astro.url.pathname === '/download' || Astro.url.pathname
 const links = [
   { href: featuresHref, label: 'Features', current: current === 'features' },
   { href: downloadHref, label: 'Download', current: downloadCurrent },
+  { href: 'https://muninn-demo.ravenwoodsoftware.dev', label: 'Web demo', current: false },
   { href: '/docs/', label: 'Docs', current: current === 'docs' },
   { href: '/changelog/', label: 'Changelog', current: current === 'changelog' },
   ...(WAITLIST_ENABLED ? [{ href: '/waitlist/', label: 'Early access', current: false }] : []),
