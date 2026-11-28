@@ -769,3 +769,6 @@ mod tests {
 
 #[cfg(test)]
 mod cli_tests;
+// The icon resource is a Windows-only concern; see win_icon_tests.rs.
+#[cfg(all(test, windows))]
+mod win_icon_tests;

@@ -97,6 +97,15 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Fixed
 
+- **The Windows exe now carries the app icon and version metadata (#332).**
+  The `muninn.exe` in the Windows zip had no resource section at all, so
+  Explorer showed the generic executable icon and the open window had no
+  Muninn icon in the title bar or taskbar. A Windows-only build script now
+  embeds a committed multi-resolution `assets/muninn.ico` (256/128/64/48/32/16)
+  along with the product name, description, file version and MIT licence that
+  Windows shows in the file's properties. A Windows-only test parses the PE
+  resource directory of the built exe so the icon cannot silently disappear
+  again; other platforms are unchanged.
 - **A resumed sync now takes the vault lease (#240 slice 8).** Resume-from-
   journal previously applied without the lease, so it could race a concurrent
   run's writes. A contended resume now reports the lease as busy instead of
