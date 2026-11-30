@@ -6,6 +6,8 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-11-30
+
 ### Fixed
 
 - **The Windows title-bar and taskbar icon show the Muninn logo.** The exe icon
