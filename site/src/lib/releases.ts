@@ -3,7 +3,7 @@
 // Releases API and falls back to the committed snapshot on any failure.
 
 import snapshotJson from '../data/github-release-snapshot.json';
-import { classifyAsset } from './classify-asset';
+import { classifyAsset, type AssetKind, type OsFamily } from './classify-asset';
 
 export const RELEASE_REPO = 'raythurman2386/muninn';
 export const COSIGN_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -15,7 +15,7 @@ const DEFAULT_API = `https://api.github.com/repos/${RELEASE_REPO}/releases/lates
 const FETCH_TIMEOUT_MS = 8_000;
 
 export type ReleaseSource = 'api' | 'snapshot';
-export type { AssetKind, OsFamily } from './classify-asset';
+export type { AssetKind, OsFamily };
 export { classifyAsset };
 
 export interface SnapshotAsset {
