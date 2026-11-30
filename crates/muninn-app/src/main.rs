@@ -125,6 +125,13 @@ fn main() {
     // Match the shipped `muninn.desktop` (`StartupWMClass` + hicolor icon) so
     // the OS can associate this window with the logo.
     rune::set_app_id("muninn");
+    // Windows draws a window's title-bar and taskbar icon from WM_SETICON, not
+    // from the exe's resource: without this the title bar shows the generic
+    // app icon even though `build.rs` embedded the logo (#332). The group icon
+    // `winresource` writes has resource id 1; Rune loads the 32 px image for
+    // the title bar and 128 px for the taskbar. Must run before `run`.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
     let spec = AppSpec::<State> {
         fonts: theme::FONTS,
         families: theme::FAMILIES,

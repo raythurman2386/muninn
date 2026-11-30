@@ -164,6 +164,9 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release -p muninn-app
 
+      - name: Check the exe needs no Visual C++ redistributable
+        run: python scripts/ci/check-pe-imports.py target/release/muninn.exe
+
       - name: Headless smoke (GUI-subsystem binary)
         shell: pwsh
         run: |
