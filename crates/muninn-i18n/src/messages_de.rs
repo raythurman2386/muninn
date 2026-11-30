@@ -166,6 +166,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
             "Muninn {0} ist installiert. Starten Sie Muninn neu, um es zu verwenden."
         }
         MsgKey::UpdateFailed => "Update fehlgeschlagen: {0}",
+        MsgKey::XkbKeyboardUnavailable => {
+            "Tastatureingabe nicht verfügbar: libxkbcommon-x11 fehlt; siehe Terminal"
+        }
         MsgKey::ShowWithChord => "Muninn mit {0} anzeigen",
         MsgKey::ShortcutFailed => "{0} konnte nicht registriert werden: {1}",
         MsgKey::ShortcutOn => "Ein. {0} zeigt Muninn aus jeder App.",

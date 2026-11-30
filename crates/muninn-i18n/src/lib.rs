@@ -2718,6 +2718,23 @@ pub fn update_failed(detail: &str) -> String {
     phrase_current(MsgKey::UpdateFailed, &[detail])
 }
 
+/// `"Keyboard input unavailable: libxkbcommon-x11 missing; see terminal"`
+///
+/// Short enough to fit the status bar at the default 1180×780 window. The
+/// full sentence, including the real error, is written to stderr.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(
+///     muninn_i18n::xkb_keyboard_unavailable(),
+///     "Keyboard input unavailable: libxkbcommon-x11 missing; see terminal"
+/// );
+/// ```
+pub fn xkb_keyboard_unavailable() -> String {
+    phrase_current(MsgKey::XkbKeyboardUnavailable, &[])
+}
+
 /// `"New vault created at <path> — make your first note"`.
 ///
 /// # Examples

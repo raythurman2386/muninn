@@ -153,7 +153,7 @@ Release artifacts are named by `.github/workflows/release.yml` as
 `muninn_<TAG>_linux_x86_64.tar.gz`, `muninn_<TAG>_linux_aarch64.tar.gz`,
 `muninn_<TAG>_macos_aarch64.tar.gz`, `muninn_<TAG>_windows_x86_64.zip`, plus Linux `.deb` packages
 (`muninn_<VERSION>-1_amd64.deb` / `_arm64.deb`). `scripts/build-appimage.sh` normalises its output
-to `muninn_v<VERSION>_linux_<arch>.AppImage` with a single `v` prefix.
+to `Muninn-<VERSION>-<arch>.AppImage` (no `linux` in the file name; the catalog asks for that). Releases through v0.12.0 keep their published `muninn_v<VERSION>_linux_<arch>.AppImage` assets; those historical names are not rewritten.
 
 Published release tags are immutable (a `v*` tag is never deleted or moved, so `--version TAG`
 always names the same version), while release assets may be refreshed in place by a rerun: the
@@ -180,24 +180,26 @@ The release workflow builds and publishes exactly these targets
 
 | OS | Architecture | Build runner |
 | --- | --- | --- |
-| Linux | x86_64 | `ubuntu-24.04` |
-| Linux | aarch64 | `ubuntu-24.04-arm` |
+| Linux | x86_64 | `ubuntu-22.04` |
+| Linux | aarch64 | `ubuntu-22.04-arm` |
 | macOS | aarch64 only | `macos-latest` |
 | Windows | x86_64 | `windows-latest` |
 
-There is no Intel macOS or 32-bit Windows build. For Linux the published glibc floor is **2.39 on
-both architectures** (Ubuntu 24.04 LTS ships 2.39), and it is a deliberate policy rather than a
+There is no Intel macOS or 32-bit Windows build. For Linux the published glibc floor is **2.35 on
+both architectures** (Ubuntu 22.04 LTS ships 2.35), and it is a deliberate policy rather than a
 side effect of whichever runner image happens to be current: the release build runners are pinned
-to `ubuntu-24.04` / `ubuntu-24.04-arm`, not `ubuntu-latest`. Raising the floor is a breaking
-change under §8.
+to `ubuntu-22.04` / `ubuntu-22.04-arm`, not `ubuntu-latest`. Raising the floor is a breaking
+change under §8. Lowering it, as this change does (from 2.39 / Ubuntu 24.04), expands support
+and is not breaking.
 
 Both Linux release builds, and the CI AppImage job, run
-`scripts/ci/check-glibc.sh --binary target/release/muninn --max GLIBC_2.39` after compiling. The
-check reads the binary's `GLIBC_*` version needs with `readelf --version-info` and fails when the
-maximum exceeds the policy, so a runner-image upgrade that raises the floor fails the release
-instead of shipping silently. The CI `appimage` job also runs on `ubuntu-24.04` and then starts the
-packaged AppImage (`--version`, `--check`), so a binary that needs a newer glibc than 24.04 provides
-fails there as well.
+`scripts/ci/check-glibc.sh --binary target/release/muninn --max GLIBC_2.35` after compiling, and
+the AppImage jobs also run `--dir` against the unpacked payload so every bundled `.so` stays
+inside the same floor. The check reads `GLIBC_*` version needs with `readelf --version-info`
+and fails when the maximum exceeds the policy, so a runner-image upgrade that raises the floor
+fails the release instead of shipping silently. The CI `appimage` job runs on `ubuntu-22.04` and
+then starts the packaged AppImage (`--version`, `--check`), so a binary that needs a newer glibc
+than 22.04 provides fails there as well.
 
 ## 8. Versioning and deprecation policy
 

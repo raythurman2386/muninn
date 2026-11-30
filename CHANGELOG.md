@@ -6,6 +6,39 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **AppImage portability (glibc 2.35, bundled xkb libraries, new file name).** Linux release
+  builds and the AppImage CI job now run on Ubuntu 22.04, and the published glibc floor is
+  **2.35 on both architectures**, so the AppImage starts on the AppImage catalog's oldest
+  supported LTS. The file is now `Muninn-<version>-x86_64.AppImage` (and
+  `Muninn-<version>-aarch64.AppImage`); the catalog asks that the name not contain `linux`.
+  Published v0.12.0 and earlier assets keep their existing
+  `muninn_v<version>_linux_<arch>.AppImage` names. **AppImage users on v0.12.0 or
+  earlier must download the new AppImage once by hand**: the in-app updater still
+  looks up the old file name and will get HTTP 404. Later updates then work as
+  before. The image now bundles `libxkbcommon-x11` plus the matching
+  `libxkbcommon` and `libxcb-xkb` from the same build, because `xkbcommon-dl`
+  dlopens that module and a NEEDED-only packager would miss it. AppRun prepends
+  those bundled libraries only when the host does not already have
+  `libxkbcommon-x11`, and spawned children (`xdg-open`, the sign-in browser, help and
+  markdown links) get the original `LD_LIBRARY_PATH` (or unset, if it was unset).
+  `scripts/ci/check-glibc.sh` also scans every bundled ELF and fails if any of
+  them needs a newer glibc than 2.35.
+
+### Fixed
+
+- Opening a window no longer panics with `Library libxkbcommon-x11.so could not be loaded`
+  when that library is missing. The X11 backend writes the real error to stderr
+  (Muninn has no log backend, so a `log` warning would be silent) and a short
+  status-bar notice (`Keyboard input unavailable: libxkbcommon-x11 missing; see
+  terminal`), and continues so the window can still appear. The notice is
+  driven by that fallback, so a native Wayland session is not flagged. A
+  missing XKB extension on the X server still panics, as upstream winit does;
+  if the extension is present but `xkb_x11_setup_xkb_extension` fails, the same
+  stderr fallback applies without an in-app notice. Install `libxkbcommon-x11`,
+  or use the official AppImage, which bundles it.
+
 ## [0.12.0] - 2026-11-28
 
 ### Added

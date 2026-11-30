@@ -140,15 +140,150 @@ cat > "$APPDIR/AppRun" <<'EOF'
 APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PATH="$APPDIR/usr/bin:$PATH"
 export PATH
+
+# Remember the incoming library path so children (xdg-open, the sign-in
+# browser) can drop any bundled libs we prepend below.
+if [ "${LD_LIBRARY_PATH+set}" = set ]; then
+  MUNINN_ORIG_LD_LIBRARY_PATH=$LD_LIBRARY_PATH
+  export MUNINN_ORIG_LD_LIBRARY_PATH
+  MUNINN_ORIG_LD_LIBRARY_PATH_SET=1
+else
+  unset MUNINN_ORIG_LD_LIBRARY_PATH
+  MUNINN_ORIG_LD_LIBRARY_PATH_SET=0
+fi
+export MUNINN_ORIG_LD_LIBRARY_PATH_SET
+
+# The three bundled XKB libraries must stay a unit. Prepend them only when
+# the host has no libxkbcommon-x11, so a newer distro (Debian 13+, xkbcommon
+# 1.7+) keeps its own libs — and so children do not inherit Ubuntu 22.04's
+# 1.4 copy in front of the host Compose data.
+muninn_host_has_xkbcommon_x11() {
+  case "${MUNINN_FORCE_HOST_XKB-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  if command -v ldconfig >/dev/null 2>&1; then
+    if ldconfig -p 2>/dev/null | grep -q 'libxkbcommon-x11.so.0 '; then
+      return 0
+    fi
+  fi
+  for dir in \
+    /lib/x86_64-linux-gnu \
+    /usr/lib/x86_64-linux-gnu \
+    /lib/aarch64-linux-gnu \
+    /usr/lib/aarch64-linux-gnu \
+    /lib64 \
+    /usr/lib64 \
+    /lib \
+    /usr/lib
+  do
+    if [ -e "$dir/libxkbcommon-x11.so.0" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [ -d "$APPDIR/usr/lib" ] && ! muninn_host_has_xkbcommon_x11; then
+  LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export LD_LIBRARY_PATH
+  MUNINN_BUNDLED_XKB=1
+else
+  MUNINN_BUNDLED_XKB=0
+fi
+export MUNINN_BUNDLED_XKB
+
 exec muninn "$@"
 EOF
 chmod 755 "$APPDIR/AppRun"
 
+# --- bundle libraries that xkbcommon-dl dlopens (not visible to linuxdeploy) ---
+# libxkbcommon-x11 is loaded with dlopen, so a tool that follows DT_NEEDED
+# will not pick it up. Copy it and the matching core/xkb libs from the same
+# prefix so the pair stays one build.
+bundle_one_lib() {
+  src=$1
+  dest_dir=$2
+  [ -f "$src" ] || fail "library not found: $src"
+  base=$(basename "$src")
+  # Copy the real file, then make sure the basename (often a soname symlink)
+  # exists in the AppDir under that name.
+  if [ -L "$src" ]; then
+    real=$(readlink -f "$src") || fail "could not resolve symlink: $src"
+    realbase=$(basename "$real")
+    cp -L "$real" "$dest_dir/$realbase"
+    if [ "$realbase" != "$base" ]; then
+      ln -sf "$realbase" "$dest_dir/$base"
+    fi
+  else
+    cp -L "$src" "$dest_dir/$base"
+  fi
+}
+
+resolve_lib() {
+  name=$1
+  if [ -n "${MUNINN_APPIMAGE_LIB_DIR:-}" ]; then
+    if [ -f "$MUNINN_APPIMAGE_LIB_DIR/$name" ]; then
+      printf '%s\n' "$MUNINN_APPIMAGE_LIB_DIR/$name"
+      return 0
+    fi
+    return 1
+  fi
+  # ldconfig -p prints "libfoo.so.0 (libc6,x86-64) => /path"
+  if command -v ldconfig >/dev/null 2>&1; then
+    path=$(ldconfig -p 2>/dev/null | awk -v n="$name" '$1 == n { print $NF; exit }')
+    if [ -n "$path" ] && [ -f "$path" ]; then
+      printf '%s\n' "$path"
+      return 0
+    fi
+  fi
+  for dir in \
+    /usr/lib/"$ARCH"-linux-gnu \
+    /lib/"$ARCH"-linux-gnu \
+    /usr/lib \
+    /lib
+  do
+    if [ -f "$dir/$name" ]; then
+      printf '%s\n' "$dir/$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+LIBDIR="$APPDIR/usr/lib"
+mkdir -p "$LIBDIR"
+# The names xkbcommon-dl looks up, plus the usual link-time deps of the X11 module.
+REQUIRED_LIBS="libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1"
+missing=
+for lib in $REQUIRED_LIBS; do
+  if path=$(resolve_lib "$lib"); then
+    bundle_one_lib "$path" "$LIBDIR"
+    printf 'bundled %s from %s\n' "$lib" "$path" >&2
+  else
+    missing="$missing $lib"
+  fi
+done
+if [ -n "$missing" ]; then
+  if [ "${MUNINN_APPIMAGE_ALLOW_MISSING_LIBS:-0}" = 1 ]; then
+    printf 'build-appimage: warning: missing libraries (allowed):%s\n' "$missing" >&2
+    # Leave usr/lib in place only if something was copied.
+    if [ -z "$(find "$LIBDIR" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then
+      rmdir "$LIBDIR" 2>/dev/null || :
+    fi
+  else
+    fail "required libraries not found:$missing (install libxkbcommon-x11-0 and libxcb-xkb1, or set MUNINN_APPIMAGE_LIB_DIR)"
+  fi
+fi
+
 # --- invoke appimagetool and normalise the output name -----------------------
-# Tags reach us as "v0.9.1"; the asset name carries a single "v" prefix.
+# Tags reach us as "v0.9.1". The catalog asks that the file not contain
+# "linux" (every AppImage is for Linux). Published v0.12.0 and earlier used
+# muninn_v${version}_linux_${ARCH}.AppImage; those historical assets stay
+# under that name. New builds use Muninn-${version}-${ARCH}.AppImage.
 version=${TAG#v}
 version=${version#V}
-name="muninn_v${version}_linux_${ARCH}.AppImage"
+name="Muninn-${version}-${ARCH}.AppImage"
 
 BUILD_OUT="$WORK/out"
 mkdir -p "$BUILD_OUT"

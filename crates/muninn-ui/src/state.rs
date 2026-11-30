@@ -759,6 +759,20 @@ pub struct State {
     /// importing images (which the sidebar cannot show). Cleared by the next
     /// import; errors still outrank it in the status bar.
     pub notice: Option<String>,
+    /// Set by the desktop app when the vendored winit X11 backend falls back
+    /// because `libxkbcommon-x11` could not be loaded. The status-bar notice
+    /// is driven from this flag, not from `/proc/self/maps`.
+    pub xkb_x11_keyboard_unavailable: bool,
+    /// True once the XKB fallback notice has actually been shown. Not set
+    /// when another notice is already visible, so a later poll can still
+    /// surface the real fallback.
+    pub xkb_fallback_notice_shown: bool,
+    /// When true, http(s)/mailto links open through [`muninn_core::open_host_url`]
+    /// so AppImage-bundled libraries are not inherited by the browser. The
+    /// desktop app turns this on on Linux only; macOS and Windows keep Rune's
+    /// opener. Headless tests leave it off and keep using `Tx::open_url` so
+    /// `take_url_requests` still works.
+    pub open_external_urls_via_host: bool,
     /// Identity `(mtime, length)` this editor expects on disk for the open
     /// note. Captured on load and after every successful save.
     pub expected_disk: Option<DiskState>,
@@ -1231,6 +1245,9 @@ impl State {
             reveal: None,
             error: None,
             notice: None,
+            xkb_x11_keyboard_unavailable: false,
+            xkb_fallback_notice_shown: false,
+            open_external_urls_via_host: false,
             expected_disk: None,
             conflict: None,
             last_save: None,
@@ -6884,7 +6901,23 @@ impl State {
             // #294: a tag link only filters the sidebar; it never resolves or
             // creates a note, and it does not leave the reader.
             self.set_note_tag_filter(tag);
-        } else if tx.open_url(url).is_err() {
+        } else {
+            self.open_external_url(url, tx);
+        }
+    }
+
+    /// Open an http(s) or mailto link. On Linux the live app uses the
+    /// host-library-path helper; macOS and Windows keep Rune's opener
+    /// (`NSWorkspace` / `ShellExecuteW`). Headless tests queue the request
+    /// on `tx` so `Runtime::take_url_requests` still observes it.
+    pub fn open_external_url(&self, url: &str, tx: &mut rune::Tx) {
+        #[cfg(all(not(target_family = "wasm"), target_os = "linux"))]
+        if self.open_external_urls_via_host {
+            let _ = tx;
+            let _ = muninn_core::open_host_url(url);
+            return;
+        }
+        if tx.open_url(url).is_err() {
             // External links are best-effort: the platform may have no opener.
         }
     }
@@ -6980,13 +7013,15 @@ impl State {
         };
         // Fire and forget: a spawned opener returns at once and must not block a
         // frame. A missing program is the one failure worth surfacing.
-        match Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+            .stderr(Stdio::null());
+        #[cfg(not(target_family = "wasm"))]
+        muninn_core::apply_host_library_path(&mut command);
+        match command.spawn() {
             Ok(_) => {
                 self.trace_log(&format!("{verb}-external"), &absolute.display().to_string());
                 true

@@ -322,9 +322,7 @@ pub fn plan(update: &AvailableUpdate, current: &Version) -> Result<UpdatePlan, U
         InstallMethod::Tarball => {
             format!("muninn_v{version}_{platform}.tar.gz")
         }
-        InstallMethod::AppImage => {
-            format!("muninn_v{version}_linux_{}.AppImage", arch_of(platform))
-        }
+        InstallMethod::AppImage => appimage_asset_name(&version.to_string(), arch_of(platform)),
         _ => unreachable!("the method was checked above"),
     };
     Ok(UpdatePlan {
@@ -338,6 +336,24 @@ pub fn plan(update: &AvailableUpdate, current: &Version) -> Result<UpdatePlan, U
 /// The architecture part of a release platform tag (`linux_x86_64` → `x86_64`).
 fn arch_of(platform: &str) -> &str {
     platform.strip_prefix("linux_").unwrap_or(platform)
+}
+
+/// AppImage asset name for a release from this change onward.
+///
+/// The catalog asks that the file not contain "linux". Older published
+/// releases (through v0.12.0) used `muninn_v{version}_linux_{arch}.AppImage`;
+/// this updater looks up the new name on new releases.
+pub fn appimage_asset_name(version: &str, arch: &str) -> String {
+    format!("Muninn-{version}-{arch}.AppImage")
+}
+
+/// Historical AppImage name used through v0.12.0. Those GitHub release
+/// assets are not renamed. Already-shipped updaters still construct this
+/// name, so an AppImage install of v0.12.0 or earlier cannot self-update
+/// onto a newly named release without a one-time manual download.
+#[cfg(test)]
+fn legacy_appimage_asset_name(version: &str, arch: &str) -> String {
+    format!("muninn_v{version}_linux_{arch}.AppImage")
 }
 
 /// Where this installation keeps its files.
@@ -842,15 +858,18 @@ fn verify_signature_with_timeout(
 /// fill a pipe and deadlock, and a verifier still running at `timeout` is
 /// killed and reported on the warning path. No token is inherited.
 fn run_verifier_with_timeout(program: &Path, args: &[&str], timeout: Duration) -> (bool, String) {
-    let spawned = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GH_ENTERPRISE_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    #[cfg(not(target_family = "wasm"))]
+    muninn_core::apply_host_library_path(&mut command);
+    let spawned = command.spawn();
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => return (false, error.to_string()),
@@ -1645,7 +1664,7 @@ mod tests {
     fn appimage_plan() -> UpdatePlan {
         UpdatePlan {
             version: "0.10.0".to_owned(),
-            asset: "muninn_v0.10.0_linux_x86_64.AppImage".to_owned(),
+            asset: "Muninn-0.10.0-x86_64.AppImage".to_owned(),
             platform: "linux_x86_64".to_owned(),
             method: InstallMethod::AppImage,
         }
@@ -1654,6 +1673,18 @@ mod tests {
     #[test]
     fn the_appimage_arch_is_the_release_arch_not_the_last_underscore_field() {
         assert_eq!(arch_of("linux_x86_64"), "x86_64");
+        assert_eq!(
+            appimage_asset_name("0.13.0", "x86_64"),
+            "Muninn-0.13.0-x86_64.AppImage"
+        );
+        assert_eq!(
+            legacy_appimage_asset_name("0.12.0", "x86_64"),
+            "muninn_v0.12.0_linux_x86_64.AppImage"
+        );
+        assert_eq!(
+            appimage_asset_name("0.13.0", "aarch64"),
+            "Muninn-0.13.0-aarch64.AppImage"
+        );
         assert_eq!(arch_of("linux_aarch64"), "aarch64");
     }
 
@@ -1748,13 +1779,13 @@ mod tests {
             &Version::new(0, 10, 0),
         )
         .expect("plan");
-        assert_eq!(plan.asset, format!("muninn_v0.11.0_linux_{arch}.AppImage"));
+        assert_eq!(plan.asset, format!("Muninn-0.11.0-{arch}.AppImage"));
         assert_eq!(
             plan.asset,
             if host == "linux_x86_64" {
-                "muninn_v0.11.0_linux_x86_64.AppImage"
+                "Muninn-0.11.0-x86_64.AppImage"
             } else {
-                "muninn_v0.11.0_linux_aarch64.AppImage"
+                "Muninn-0.11.0-aarch64.AppImage"
             }
         );
         assert_eq!(plan.platform, host);

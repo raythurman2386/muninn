@@ -4050,9 +4050,9 @@ fn help_link(k: &Kit, key: &str, label: &str, copies: bool) -> El {
             tx.copy(s.diagnostics());
         });
     } else {
-        button = button.on_press_tx(|_: &mut State, tx: &mut Tx| {
+        button = button.on_press_tx(|s: &mut State, tx: &mut Tx| {
             // Best-effort: the platform may have no URL opener.
-            let _ = tx.open_url(ISSUES_URL);
+            s.open_external_url(ISSUES_URL, tx);
         });
     }
     button

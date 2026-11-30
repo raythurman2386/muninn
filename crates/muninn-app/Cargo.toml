@@ -38,6 +38,11 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Read the X11 keyboard-fallback flag set by the vendored winit. Layering
+# allows non-muninn dependencies on this crate.
+winit = { version = "0.30.13", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 
@@ -56,7 +61,7 @@ them and draws the result as a searchable graph with Write/Read/
 Graph modes and autosave."""
 section = "utils"
 priority = "optional"
-depends = "libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libwayland-client0, libgl1"
+depends = "libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libxcb-xkb1, libwayland-client0, libgl1"
 assets = [
     ["target/release/muninn", "usr/bin/", "755"],
     ["../../assets/muninn.desktop", "usr/share/applications/", "644"],

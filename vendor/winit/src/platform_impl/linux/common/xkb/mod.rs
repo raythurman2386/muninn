@@ -13,7 +13,7 @@ use xkbcommon_dl::{
     xkbcommon_handle, XkbCommon, XkbCommonCompose,
 };
 #[cfg(x11_platform)]
-use {x11_dl::xlib_xcb::xcb_connection_t, xkbcommon_dl::x11::xkbcommon_x11_handle};
+use {x11_dl::xlib_xcb::xcb_connection_t, xkbcommon_dl::x11::xkbcommon_x11_option};
 
 use crate::event::{ElementState, KeyEvent};
 use crate::keyboard::{Key, KeyLocation};
@@ -36,18 +36,64 @@ static RESET_DEAD_KEYS: AtomicBool = AtomicBool::new(false);
 
 static XKBH: Lazy<&'static XkbCommon> = Lazy::new(xkbcommon_handle);
 static XKBCH: Lazy<&'static XkbCommonCompose> = Lazy::new(xkbcommon_compose_handle);
-#[cfg(feature = "x11")]
-static XKBXH: Lazy<&'static xkb::x11::XkbCommonX11> = Lazy::new(xkbcommon_x11_handle);
+
+/// Load libxkbcommon-x11 without panicking when the `.so` is missing.
+/// `xkbcommon_dl::x11::xkbcommon_x11_handle()` uses `.expect()` and would abort
+/// the process before a window can open (AppImage catalog test, xkbcommon-dl 0.4.2).
+#[cfg(x11_platform)]
+pub(crate) fn xkb_x11() -> Option<&'static xkb::x11::XkbCommonX11> {
+    xkbcommon_x11_option()
+}
 
 #[inline(always)]
 pub fn reset_dead_keys() {
     RESET_DEAD_KEYS.store(true, Ordering::SeqCst);
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// libxkbcommon is not available
     XKBNotFound,
+    /// libxkbcommon-x11 could not be loaded (dlopen / xkbcommon-dl failed)
+    XkbcommonX11Unavailable,
+    /// libxkbcommon-x11 loaded, but the XKB extension could not be set up on
+    /// the X server.
+    X11XkbExtensionSetup,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::XKBNotFound => f.write_str("libxkbcommon could not be loaded"),
+            Error::XkbcommonX11Unavailable => {
+                f.write_str("libxkbcommon-x11 could not be loaded")
+            }
+            Error::X11XkbExtensionSetup => {
+                f.write_str("the XKB extension could not be set up on the X server")
+            }
+        }
+    }
+}
+
+/// Stderr / user-facing line when the X11 keyboard context cannot be created.
+///
+/// The wording is deliberately blunt: the fallback window has a dead
+/// keyboard, not a "limited" one. There must be no long space-runs from a
+/// broken line continuation.
+pub(crate) fn xkb_fallback_stderr_line(err: &Error) -> String {
+    format!(
+        "muninn: {err}; keyboard input will not work. Install libxkbcommon-x11, or use the official AppImage which bundles it."
+    )
+}
+
+/// Write the fallback line to stderr. The in-app notice flag is set only when
+/// `libxkbcommon-x11` itself could not be loaded — an XKB-extension setup
+/// failure stays on stderr, as it did before.
+pub(crate) fn report_x11_keyboard_fallback(err: &Error) {
+    if matches!(err, Error::XkbcommonX11Unavailable) {
+        crate::xkb_fallback::note_libxkbcommon_x11_unavailable();
+    }
+    eprintln!("{}", xkb_fallback_stderr_line(err));
 }
 
 #[derive(Debug)]
@@ -97,8 +143,9 @@ impl Context {
 
     #[cfg(feature = "x11")]
     pub fn from_x11_xkb(xcb: *mut xcb_connection_t) -> Result<Self, Error> {
+        let xkb_x11 = xkb_x11().ok_or(Error::XkbcommonX11Unavailable)?;
         let result = unsafe {
-            (XKBXH.xkb_x11_setup_xkb_extension)(
+            (xkb_x11.xkb_x11_setup_xkb_extension)(
                 xcb,
                 1,
                 2,
@@ -111,11 +158,11 @@ impl Context {
         };
 
         if result != 1 {
-            return Err(Error::XKBNotFound);
+            return Err(Error::X11XkbExtensionSetup);
         }
 
         let mut this = Self::new()?;
-        this.core_keyboard_id = unsafe { (XKBXH.xkb_x11_get_core_keyboard_device_id)(xcb) };
+        this.core_keyboard_id = unsafe { (xkb_x11.xkb_x11_get_core_keyboard_device_id)(xcb) };
         this.set_keymap_from_x11(xcb);
         Ok(this)
     }
@@ -413,4 +460,63 @@ fn byte_slice_to_smol_str(bytes: &[u8]) -> Option<SmolStr> {
             tracing::warn!("UTF-8 received from libxkbcommon ({:?}) was invalid: {e}", bytes)
         })
         .ok()
+}
+
+#[cfg(test)]
+mod fallback_message_tests {
+    use super::{report_x11_keyboard_fallback, xkb_fallback_stderr_line, Error};
+
+    #[test]
+    fn each_error_kind_is_named_in_the_fallback_line() {
+        let lib = xkb_fallback_stderr_line(&Error::XkbcommonX11Unavailable);
+        let ext = xkb_fallback_stderr_line(&Error::X11XkbExtensionSetup);
+        let core = xkb_fallback_stderr_line(&Error::XKBNotFound);
+        for msg in [&lib, &ext, &core] {
+            assert!(msg.contains("keyboard input will not work"), "{msg}");
+            assert!(!msg.contains("  "), "no space-runs: {msg:?}");
+            assert!(msg.starts_with("muninn: "), "{msg}");
+        }
+        assert!(lib.contains("libxkbcommon-x11 could not be loaded"), "{lib}");
+        assert!(
+            ext.contains("the XKB extension could not be set up on the X server"),
+            "{ext}"
+        );
+        assert!(core.contains("libxkbcommon could not be loaded"), "{core}");
+        assert_ne!(lib, ext);
+        // A missing XKB extension must not be reported as a library-load failure.
+        assert!(!ext.contains("libxkbcommon-x11 could not be loaded"), "{ext}");
+    }
+
+    #[test]
+    fn display_matches_the_error_kind() {
+        assert_eq!(
+            Error::XkbcommonX11Unavailable.to_string(),
+            "libxkbcommon-x11 could not be loaded"
+        );
+        assert_eq!(
+            Error::X11XkbExtensionSetup.to_string(),
+            "the XKB extension could not be set up on the X server"
+        );
+    }
+
+    #[test]
+    fn only_a_missing_x11_library_sets_the_in_app_notice_flag() {
+        crate::xkb_fallback::reset_for_test();
+        report_x11_keyboard_fallback(&Error::X11XkbExtensionSetup);
+        assert!(
+            !crate::xkb_x11_keyboard_unavailable(),
+            "extension-setup failure must stay on stderr only"
+        );
+        report_x11_keyboard_fallback(&Error::XKBNotFound);
+        assert!(
+            !crate::xkb_x11_keyboard_unavailable(),
+            "a missing core library panics after stderr; no in-app notice flag"
+        );
+        report_x11_keyboard_fallback(&Error::XkbcommonX11Unavailable);
+        assert!(
+            crate::xkb_x11_keyboard_unavailable(),
+            "a missing libxkbcommon-x11 must set the flag the app reads"
+        );
+        crate::xkb_fallback::reset_for_test();
+    }
 }

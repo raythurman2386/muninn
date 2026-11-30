@@ -36,7 +36,8 @@ use std::sync::{Arc, Mutex};
 use muninn_core::{Vault, parse_links};
 use muninn_ui::{
     Mode, NativeAutostart, SHOW_SHORTCUT, Scope, Settings, SettingsTab, ShortcutPort, State,
-    ThemeMode, TrayAction, TrayFactory, TrayPort, on_key, poll, tray_action, tray_spec, view,
+    ThemeMode, TrayAction, TrayFactory, TrayPort, on_key, poll as poll_ui, tray_action, tray_spec,
+    view,
 };
 use rune::AppSpec;
 use rune_theme_opencode as theme;
@@ -77,6 +78,20 @@ fn main() {
         .any(|arg| arg == std::ffi::OsStr::new("--help") || arg == std::ffi::OsStr::new("-h"))
     {
         print_help(&mut std::io::stdout());
+        return;
+    }
+    // Proof / test hook: print the LD_LIBRARY_PATH a spawned child would see
+    // after AppRun's host-path restore, then exit. Debug builds only — this
+    // must not ship in a release AppImage (N6).
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("MUNINN_DUMP_CHILD_ENV") {
+        let report = muninn_core::child_library_path_report();
+        if path == *std::ffi::OsStr::new("-") {
+            print!("{report}");
+        } else if let Err(error) = std::fs::write(&path, report) {
+            eprintln!("muninn: could not write MUNINN_DUMP_CHILD_ENV: {error}");
+            std::process::exit(2);
+        }
         return;
     }
     let args = rune::extra_args();
@@ -340,9 +355,62 @@ fn run_tray_action(handle: &rune::AppHandle<State>, action: TrayAction) {
     }
 }
 
+/// Copy the vendored winit X11 fallback flag onto `State`, then run the UI
+/// poll. Native Wayland never loads `libxkbcommon-x11`, so the notice must
+/// not be inferred from process maps.
+fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
+    #[cfg(target_os = "linux")]
+    if winit::xkb_x11_keyboard_unavailable() {
+        s.xkb_x11_keyboard_unavailable = true;
+    }
+    // Proof / test hooks. Debug builds only — must not ship in a release AppImage.
+    #[cfg(debug_assertions)]
+    maybe_inject_and_dump(s);
+    poll_ui(s, t, tx)
+}
+
+/// Insert `MUNINN_INJECT_TEXT` into the editor once the vault is loaded, and
+/// write `MUNINN_DUMP_UI` with the current notice and editor text. Used by the
+/// isolated Wayland proof so we can show typing landed without depending on
+/// a compositor virtual-keyboard protocol.
+#[cfg(debug_assertions)]
+fn maybe_inject_and_dump(s: &mut State) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static INJECTED: AtomicBool = AtomicBool::new(false);
+    if !s.loading()
+        && !INJECTED.swap(true, Ordering::Relaxed)
+        && let Ok(text) = std::env::var("MUNINN_INJECT_TEXT")
+        && !text.is_empty()
+    {
+        s.focus_editor();
+        s.editor.insert(&text);
+    }
+    if let Ok(path) = std::env::var("MUNINN_DUMP_UI")
+        && !path.is_empty()
+        && !s.loading()
+    {
+        let notice = s.notice.as_deref().unwrap_or("<none>");
+        let body = format!(
+            "notice={notice}\nfallback_flag={}\nnotice_shown={}\neditor={}\n",
+            s.xkb_x11_keyboard_unavailable,
+            s.xkb_fallback_notice_shown,
+            s.editor.text.replace('\n', "\\n"),
+        );
+        let _ = std::fs::write(path, body);
+    }
+}
+
 fn init() -> State {
     let settings = Settings::load();
     let mut state = State::new(vault_path(rune::extra_args(), &settings));
+    // Linux only: restore the host library path for http(s)/mailto opens so
+    // an AppImage's bundled xkb libraries are not inherited by the browser.
+    // macOS and Windows keep Rune's NSWorkspace / ShellExecuteW path.
+    // Headless UI tests leave the flag off and keep using Tx::open_url.
+    #[cfg(target_os = "linux")]
+    {
+        state.open_external_urls_via_host = true;
+    }
     // Apply the saved language before the tray icon (installed by the caller
     // right after this) and the first frame. `State::new` already applied it;
     // repeating it here makes the startup order explicit and keeps a non-app

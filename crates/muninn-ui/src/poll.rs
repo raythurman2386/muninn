@@ -32,6 +32,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return changed;
     }
     let mut changed = false;
+    if maybe_notice_xkb_fallback(s) {
+        changed = true;
+    }
     // #282: release a focused field before a mode switch's focus rescue can
     // hand the keyboard to a sidebar control. `blur_text` clears the app flags
     // too, so `is_typing` and F2/Delete cannot keep seeing the old field.
@@ -271,4 +274,77 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.instant();
     }
     changed
+}
+
+/// If the X11 path fell back because libxkbcommon-x11 never loaded, tell the
+/// user on the status bar. `warn!` is silent in Muninn, so this is the
+/// in-app counterpart of the stderr line from the vendored winit fallback.
+///
+/// The flag is set by that fallback (copied onto [`State`] by the desktop
+/// app). A `/proc/self/maps` heuristic is not used: native Wayland never
+/// loads `libxkbcommon-x11`, and `DISPLAY` is set on most Wayland desktops
+/// because of XWayland, so that check fired on every working Wayland session.
+/// An XKB-extension setup failure does not set the flag, so it stays on
+/// stderr only.
+fn maybe_notice_xkb_fallback(s: &mut State) -> bool {
+    if s.xkb_fallback_notice_shown {
+        return false;
+    }
+    if s.notice.is_some() {
+        // Another notice is visible: do not consume the chance to show the
+        // real fallback once that notice clears.
+        return false;
+    }
+    if !s.xkb_x11_keyboard_unavailable {
+        return false;
+    }
+    s.notice = Some(muninn_i18n::xkb_keyboard_unavailable());
+    s.xkb_fallback_notice_shown = true;
+    true
+}
+
+#[cfg(all(test, feature = "native", target_os = "linux"))]
+mod xkb_notice_tests {
+    use super::maybe_notice_xkb_fallback;
+    use crate::State;
+    use muninn_core::testing::TempVault;
+
+    fn state() -> (TempVault, State) {
+        let tmp = TempVault::new(&[("Note.md", "# Note\n\n")]);
+        let s =
+            State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+        (tmp, s)
+    }
+
+    #[test]
+    fn notice_is_not_shown_unless_the_winit_fallback_flag_is_set() {
+        let (_tmp, mut s) = state();
+        assert!(!maybe_notice_xkb_fallback(&mut s));
+        assert!(s.notice.is_none());
+        assert!(!s.xkb_fallback_notice_shown);
+    }
+
+    #[test]
+    fn notice_waits_if_another_notice_is_showing() {
+        let (_tmp, mut s) = state();
+        s.xkb_x11_keyboard_unavailable = true;
+        s.notice = Some("already busy".to_owned());
+        assert!(!maybe_notice_xkb_fallback(&mut s));
+        assert_eq!(s.notice.as_deref(), Some("already busy"));
+        assert!(
+            !s.xkb_fallback_notice_shown,
+            "the try-once guard must not be consumed while another notice is showing"
+        );
+
+        s.notice = None;
+        assert!(maybe_notice_xkb_fallback(&mut s));
+        let expected = muninn_i18n::xkb_keyboard_unavailable();
+        assert_eq!(s.notice.as_deref(), Some(expected.as_str()));
+        assert!(s.xkb_fallback_notice_shown);
+
+        // Already shown: do not resurrect the notice after it is dismissed.
+        s.notice = None;
+        assert!(!maybe_notice_xkb_fallback(&mut s));
+        assert!(s.notice.is_none());
+    }
 }

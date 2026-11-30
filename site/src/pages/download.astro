@@ -27,6 +27,7 @@ function kindLabel(kind: string, name: string): string {
   if (kind === 'deb') return 'Download .deb';
   if (name.endsWith('.zip')) return 'Download .zip';
   if (name.endsWith('.tar.gz') || name.endsWith('.tgz')) return 'Download .tar.gz';
+  if (name.toLowerCase().endsWith('.appimage')) return 'Download AppImage';
   return 'Download';
 }
 ---

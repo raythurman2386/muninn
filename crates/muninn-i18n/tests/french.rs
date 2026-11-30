@@ -362,6 +362,13 @@ fn french_prose_uses_typographic_apostrophes_and_no_break_spaces() {
         question.contains("\u{a0}?"),
         "a no-break space belongs before the question mark: {question:?}"
     );
+    // The XKB fallback notice carries both a colon and a semicolon; each
+    // needs the no-break space (the message catalog is not in the Key sweep).
+    let xkb = phrase(Lang::Fr, MsgKey::XkbKeyboardUnavailable, &[]);
+    assert!(
+        xkb.contains("\u{a0}:") && xkb.contains("\u{a0};"),
+        "the fallback notice keeps its no-break spaces: {xkb:?}"
+    );
     // A known quoted token uses French guillemets with no-break spaces.
     let quoted = t_in(Lang::Fr, Key::BoardParseNotExcalidraw);
     assert!(

@@ -28,15 +28,17 @@ pub struct SystemBrowser;
 impl BrowserOpener for SystemBrowser {
     fn open(&self, url: &str) -> Result<(), SyncError> {
         let (program, args) = browser_command(url)?;
-        let status = std::process::Command::new(program)
+        let mut command = std::process::Command::new(program);
+        command
             .args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|error| SyncError::Config {
-                detail: format!("could not open the browser ({error}); open {url} yourself"),
-            })?;
+            .stderr(std::process::Stdio::null());
+        #[cfg(not(target_family = "wasm"))]
+        muninn_core::apply_host_library_path(&mut command);
+        let status = command.spawn().map_err(|error| SyncError::Config {
+            detail: format!("could not open the browser ({error}); open {url} yourself"),
+        })?;
         // The opener exits at once; reap it in the background.
         std::thread::spawn(move || {
             let mut child = status;

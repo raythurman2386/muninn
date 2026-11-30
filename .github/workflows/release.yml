@@ -27,8 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, os: linux, arch: x86_64, archive: tar.gz }
-          - { runner: ubuntu-24.04-arm, os: linux, arch: aarch64, archive: tar.gz }
+          - { runner: ubuntu-22.04, os: linux, arch: x86_64, archive: tar.gz }
+          - { runner: ubuntu-22.04-arm, os: linux, arch: aarch64, archive: tar.gz }
           - { runner: macos-latest, os: macos, arch: aarch64, archive: tar.gz }
           - { runner: windows-latest, os: windows, arch: x86_64, archive: zip }
     steps:
@@ -47,7 +47,8 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-install.sh \
             pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev \
+            libwayland-dev libgl1-mesa-dev \
             dpkg-dev liblzma-dev
 
       - name: Build release binary
@@ -59,9 +60,9 @@ jobs:
 
       - name: Check glibc floor
         if: matrix.os == 'linux'
-        # The published Linux floor is glibc 2.39 (Ubuntu 24.04), for both
+        # The published Linux floor is glibc 2.35 (Ubuntu 22.04), for both
         # architectures. Fail the release when a runner image raises it.
-        run: sh scripts/ci/check-glibc.sh --binary target/release/muninn --max GLIBC_2.39
+        run: sh scripts/ci/check-glibc.sh --binary target/release/muninn --max GLIBC_2.35
 
       - name: Install cargo-deb
         if: matrix.os == 'linux'
@@ -109,6 +110,29 @@ jobs:
             --tag "$TAG" \
             --arch "$ARCH" \
             --output dist
+
+      - name: Check glibc floor (AppImage payload)
+        if: matrix.os == 'linux'
+        env:
+          TAG: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          version=${TAG#v}
+          version=${version#V}
+          out="dist/Muninn-${version}-${ARCH}.AppImage"
+          [ -f "$out" ] || { printf 'missing AppImage: %s\n' "$out" >&2; exit 1; }
+          chmod +x "$out"
+          extract=$(mktemp -d)
+          ( cd "$extract" && APPIMAGE_EXTRACT_AND_RUN=1 "$(readlink -f "$out")" --appimage-extract )
+          sh scripts/ci/check-glibc.sh --dir "$extract/squashfs-root" --max GLIBC_2.35
+          for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
+            [ -e "$extract/squashfs-root/usr/lib/$lib" ] || {
+              printf 'bundled library missing: %s\n' "$lib" >&2
+              exit 1
+            }
+          done
+          rm -rf "$extract"
 
       - name: Attest archive
         uses: actions/attest@v4
@@ -180,6 +204,13 @@ jobs:
           # Unquoted on purpose: the shell must expand these globs to the full
           # asset set on every attempt, including reruns of an existing tag.
           assets='dist/*.tar.gz dist/*.zip dist/*.deb dist/*.AppImage dist/install.sh dist/checksums.txt dist/checksums.txt.sigstore.json'
+          # ONE-TIME: prepend the AppImage rename note only on the first
+          # release that publishes Muninn-<version>-{x86_64,aarch64}.AppImage.
+          # The helper exits 0 even when `gh api` fails (`|| renamed_count=unknown`
+          # inside the script) so `set -eu` cannot abort this step; on unknown
+          # it keeps the note and logs the choice. Drop this call (and
+          # scripts/ci/appimage-upgrade-note.sh) after that release has shipped.
+          APPIMAGE_UPGRADE_NOTE="$(sh scripts/ci/appimage-upgrade-note.sh)"
           prerelease=""
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac  # v0.2.0-rc.1
           attempts=${MUNINN_RELEASE_ATTEMPTS:-3}
@@ -207,7 +238,11 @@ jobs:
               fi
             else
               printf 'release: %s does not exist; creating it\n' "$TAG"
-              if gh release create "$TAG" $assets --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag $prerelease; then
+              create_notes=()
+              if [ -n "$APPIMAGE_UPGRADE_NOTE" ]; then
+                create_notes=(--notes "$APPIMAGE_UPGRADE_NOTE")
+              fi
+              if gh release create "$TAG" $assets --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes "${create_notes[@]}" --verify-tag $prerelease; then
                 printf 'release: created and assets published\n'
                 exit 0
               else

@@ -12,7 +12,7 @@ use xkbcommon_dl::{
 
 use crate::platform_impl::common::xkb::keymap::XkbKeymap;
 #[cfg(x11_platform)]
-use crate::platform_impl::common::xkb::XKBXH;
+use crate::platform_impl::common::xkb::xkb_x11;
 use crate::platform_impl::common::xkb::{make_string_with, XKBH};
 
 #[derive(Debug)]
@@ -30,8 +30,9 @@ impl XkbState {
 
     #[cfg(x11_platform)]
     pub fn new_x11(xcb: *mut xcb_connection_t, keymap: &XkbKeymap) -> Option<Self> {
+        let xkb_x11 = xkb_x11()?;
         let state = unsafe {
-            (XKBXH.xkb_x11_state_new_from_device)(keymap.as_ptr(), xcb, keymap._core_keyboard_id)
+            (xkb_x11.xkb_x11_state_new_from_device)(keymap.as_ptr(), xcb, keymap._core_keyboard_id)
         };
         let state = NonNull::new(state)?;
         Some(Self::new_inner(state))

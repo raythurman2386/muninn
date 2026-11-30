@@ -613,6 +613,11 @@ const CASES: &[(MsgKey, &[&str], &str)] = &[
         &[],
         " · non-Markdown files stay attachments",
     ),
+    (
+        MsgKey::XkbKeyboardUnavailable,
+        &[],
+        "Keyboard input unavailable: libxkbcommon-x11 missing; see terminal",
+    ),
 ];
 
 /// Build `arity` distinct arguments for a key.
@@ -734,6 +739,14 @@ fn helpers_pin_the_same_english() {
         "Autosave writes 1.50 s after you stop typing."
     );
     assert_eq!(version("0.8.0"), "Version 0.8.0.");
+    assert_eq!(
+        muninn_i18n::xkb_keyboard_unavailable(),
+        "Keyboard input unavailable: libxkbcommon-x11 missing; see terminal"
+    );
+    assert!(
+        muninn_i18n::xkb_keyboard_unavailable().len() <= 80,
+        "status text must fit the default 1180×780 editor column"
+    );
     assert_eq!(relative_day(0), "today");
     assert_eq!(relative_day(-1), "yesterday");
     assert_eq!(relative_day(3), "in 3 days");
