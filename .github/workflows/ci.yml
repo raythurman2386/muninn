@@ -64,10 +64,6 @@ jobs:
         if: runner.os != 'Windows'
         run: sh scripts/tests/appimage.sh
 
-      - name: AppImage upgrade-note gate (offline, POSIX sh)
-        if: runner.os != 'Windows'
-        run: sh scripts/tests/appimage-upgrade-note.sh
-
       - name: glibc floor test (offline, POSIX sh)
         if: runner.os != 'Windows'
         run: sh scripts/tests/glibc-check.sh

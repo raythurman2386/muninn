@@ -207,13 +207,6 @@ jobs:
           # Unquoted on purpose: the shell must expand these globs to the full
           # asset set on every attempt, including reruns of an existing tag.
           assets='dist/*.tar.gz dist/*.zip dist/*.deb dist/*.AppImage dist/install.sh dist/checksums.txt dist/checksums.txt.sigstore.json'
-          # ONE-TIME: prepend the AppImage rename note only on the first
-          # release that publishes Muninn-<version>-{x86_64,aarch64}.AppImage.
-          # The helper exits 0 even when `gh api` fails (`|| renamed_count=unknown`
-          # inside the script) so `set -eu` cannot abort this step; on unknown
-          # it keeps the note and logs the choice. Drop this call (and
-          # scripts/ci/appimage-upgrade-note.sh) after that release has shipped.
-          APPIMAGE_UPGRADE_NOTE="$(sh scripts/ci/appimage-upgrade-note.sh)"
           prerelease=""
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac  # v0.2.0-rc.1
           attempts=${MUNINN_RELEASE_ATTEMPTS:-3}
@@ -241,11 +234,7 @@ jobs:
               fi
             else
               printf 'release: %s does not exist; creating it\n' "$TAG"
-              create_notes=()
-              if [ -n "$APPIMAGE_UPGRADE_NOTE" ]; then
-                create_notes=(--notes "$APPIMAGE_UPGRADE_NOTE")
-              fi
-              if gh release create "$TAG" $assets --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes "${create_notes[@]}" --verify-tag $prerelease; then
+              if gh release create "$TAG" $assets --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag $prerelease; then
                 printf 'release: created and assets published\n'
                 exit 0
               else

@@ -6,6 +6,13 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Removed
+
+- The one-time AppImage rename note gate (`scripts/ci/appimage-upgrade-note.sh`
+  and its fixture) is gone: the first release with `Muninn-*.AppImage` names
+  (v0.12.2) has shipped, so a later `gh api` flake can no longer resurrect the
+  note.
+
 ## [0.12.2] - 2026-11-30
 
 ### Fixed
