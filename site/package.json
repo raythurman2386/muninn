@@ -13,6 +13,7 @@
     "build": "astro build && node scripts/csp.mjs generate",
     "preview": "astro preview --host 127.0.0.1",
     "check": "astro check",
+    "test:classify": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/classify-asset-test.ts",
     "verify:w1": "bash scripts/verify-w1.sh",
     "generate:icons": "node scripts/generate-icons.mjs",
     "verify:privacy": "node scripts/verify-privacy.mjs",

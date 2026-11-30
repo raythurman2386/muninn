@@ -79,6 +79,19 @@ fn main() {
         print_help(&mut std::io::stdout());
         return;
     }
+    // Proof / test hook: print the LD_LIBRARY_PATH a spawned child would see
+    // after AppRun's host-path restore, then exit. Used to confirm children
+    // do not inherit bundled xkb libs.
+    if let Some(path) = std::env::var_os("MUNINN_DUMP_CHILD_ENV") {
+        let report = muninn_core::child_library_path_report();
+        if path == *std::ffi::OsStr::new("-") {
+            print!("{report}");
+        } else if let Err(error) = std::fs::write(&path, report) {
+            eprintln!("muninn: could not write MUNINN_DUMP_CHILD_ENV: {error}");
+            std::process::exit(2);
+        }
+        return;
+    }
     let args = rune::extra_args();
     match cli(args) {
         Cli::Check(path) => {

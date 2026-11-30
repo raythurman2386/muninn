@@ -32,6 +32,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return changed;
     }
     let mut changed = false;
+    if maybe_notice_xkb_fallback(s) {
+        changed = true;
+    }
     // #282: release a focused field before a mode switch's focus rescue can
     // hand the keyboard to a sidebar control. `blur_text` clears the app flags
     // too, so `is_typing` and F2/Delete cannot keep seeing the old field.
@@ -271,4 +274,52 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.instant();
     }
     changed
+}
+
+/// If the X11 path fell back because libxkbcommon-x11 never loaded, tell the
+/// user on the status bar. `warn!` is silent in Muninn, so this is the
+/// in-app counterpart of the stderr line from the vendored winit fallback.
+///
+/// Detected after the window exists: `libxkbcommon` is in the process maps
+/// (the core context loaded) but `libxkbcommon-x11` is not. An XKB-extension
+/// setup failure still loads the `-x11` library, so that rarer case stays on
+/// stderr only.
+fn maybe_notice_xkb_fallback(s: &mut State) -> bool {
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    {
+        let _ = s;
+        false
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static TRIED: AtomicBool = AtomicBool::new(false);
+        if TRIED.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        if std::env::var_os("DISPLAY").is_none() {
+            return false;
+        }
+        if !process_maps_contain("libxkbcommon.so") {
+            return false;
+        }
+        if process_maps_contain("libxkbcommon-x11.so") {
+            return false;
+        }
+        if s.notice.is_none() {
+            s.notice = Some(muninn_i18n::xkb_keyboard_unavailable(
+                "libxkbcommon-x11 could not be loaded",
+            ));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn process_maps_contain(needle: &str) -> bool {
+    std::fs::read_to_string("/proc/self/maps")
+        .map(|maps| maps.contains(needle))
+        .unwrap_or(false)
 }

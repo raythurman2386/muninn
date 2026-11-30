@@ -6980,13 +6980,15 @@ impl State {
         };
         // Fire and forget: a spawned opener returns at once and must not block a
         // frame. A missing program is the one failure worth surfacing.
-        match Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+            .stderr(Stdio::null());
+        #[cfg(not(target_family = "wasm"))]
+        muninn_core::apply_host_library_path(&mut command);
+        match command.spawn() {
             Ok(_) => {
                 self.trace_log(&format!("{verb}-external"), &absolute.display().to_string());
                 true

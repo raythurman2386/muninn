@@ -2718,6 +2718,20 @@ pub fn update_failed(detail: &str) -> String {
     phrase_current(MsgKey::UpdateFailed, &[detail])
 }
 
+/// `"Keyboard input will not work (<error>). Install libxkbcommon-x11, or use the official AppImage which bundles it."`
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(
+///     muninn_i18n::xkb_keyboard_unavailable("libxkbcommon-x11 could not be loaded"),
+///     "Keyboard input will not work (libxkbcommon-x11 could not be loaded). Install libxkbcommon-x11, or use the official AppImage which bundles it."
+/// );
+/// ```
+pub fn xkb_keyboard_unavailable(error: &str) -> String {
+    phrase_current(MsgKey::XkbKeyboardUnavailable, &[error])
+}
+
 /// `"New vault created at <path> — make your first note"`.
 ///
 /// # Examples

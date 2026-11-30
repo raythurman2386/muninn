@@ -278,19 +278,20 @@ impl<T: 'static> EventLoop<T> {
         // Create a channel for sending user events.
         let (user_sender, user_channel) = mpsc::channel();
 
-        // Prefer the X11 xkbcommon module, but do not abort if
-        // libxkbcommon-x11.so is missing: fall back to a core context so the
-        // window can still open (keyboard input may be limited).
+        // Prefer the X11 xkbcommon module, but do not abort if it cannot be
+        // used: fall back to a core context so the window can still open.
+        // Keyboard input will not work in that fallback; tell the user on
+        // stderr (Muninn does not install a `log` backend, so `warn!` is silent).
         let xkb_context = match Context::from_x11_xkb(xconn.xcb_connection().get_raw_xcb_connection())
         {
             Ok(context) => context,
-            Err(_) => {
-                warn!(
-                    "libxkbcommon-x11 could not be loaded; keyboard input may be limited.                      Install libxkbcommon-x11, or use the official AppImage which bundles it."
-                );
-                Context::new().expect(
-                    "libxkbcommon could not be loaded; install libxkbcommon0                      (or use the official AppImage, which bundles the XKB libraries)",
-                )
+            Err(err) => {
+                eprintln!("{}", crate::platform_impl::common::xkb::xkb_fallback_stderr_line(&err));
+                Context::new().unwrap_or_else(|core_err| {
+                    panic!(
+                        "libxkbcommon could not be loaded ({core_err}); install libxkbcommon0 (or use the official AppImage, which bundles the XKB libraries)"
+                    )
+                })
             }
         };
 

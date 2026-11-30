@@ -161,7 +161,7 @@ assets stay at that name on their existing release pages; only new releases use 
 The AppImage carries the same SHA-256 entry in `checksums.txt` and the same Sigstore / GitHub
 attestation verification as the other release assets. Its glibc floor follows the release build:
 **both x86_64 and aarch64 need glibc 2.35**, so Ubuntu 22.04 LTS or newer (or any distribution
-with glibc 2.35+) can run it. It has no built-in auto-update: download the next release to upgrade.
+with glibc 2.35+) can run it. The in-app updater applies later AppImage releases. If you are still on v0.12.0 or earlier, download the new AppImage once by hand: the file name changed, and the old updater looks up `muninn_v<version>_linux_<arch>.AppImage`.
 
 Release binaries are unsigned by an Apple Developer ID or a Windows code-signing certificate, so
 Gatekeeper and SmartScreen may warn on first run. On macOS, open the binary from **System

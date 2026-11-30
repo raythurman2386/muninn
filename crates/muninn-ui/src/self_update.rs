@@ -341,8 +341,8 @@ fn arch_of(platform: &str) -> &str {
 /// AppImage asset name for a release from this change onward.
 ///
 /// The catalog asks that the file not contain "linux". Older published
-/// releases (through v0.12.0) keep [`legacy_appimage_asset_name`]; this
-/// updater looks up the new name on new releases.
+/// releases (through v0.12.0) used `muninn_v{version}_linux_{arch}.AppImage`;
+/// this updater looks up the new name on new releases.
 pub fn appimage_asset_name(version: &str, arch: &str) -> String {
     format!("Muninn-{version}-{arch}.AppImage")
 }
@@ -351,7 +351,8 @@ pub fn appimage_asset_name(version: &str, arch: &str) -> String {
 /// assets are not renamed. Already-shipped updaters still construct this
 /// name, so an AppImage install of v0.12.0 or earlier cannot self-update
 /// onto a newly named release without a one-time manual download.
-pub fn legacy_appimage_asset_name(version: &str, arch: &str) -> String {
+#[cfg(test)]
+fn legacy_appimage_asset_name(version: &str, arch: &str) -> String {
     format!("muninn_v{version}_linux_{arch}.AppImage")
 }
 

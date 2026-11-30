@@ -3,6 +3,7 @@
 // Releases API and falls back to the committed snapshot on any failure.
 
 import snapshotJson from '../data/github-release-snapshot.json';
+import { classifyAsset } from './classify-asset';
 
 export const RELEASE_REPO = 'raythurman2386/muninn';
 export const COSIGN_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -14,8 +15,8 @@ const DEFAULT_API = `https://api.github.com/repos/${RELEASE_REPO}/releases/lates
 const FETCH_TIMEOUT_MS = 8_000;
 
 export type ReleaseSource = 'api' | 'snapshot';
-export type AssetKind = 'archive' | 'deb' | 'checksums' | 'sigstore' | 'other';
-export type OsFamily = 'linux' | 'macos' | 'windows' | 'other';
+export type { AssetKind, OsFamily } from './classify-asset';
+export { classifyAsset };
 
 export interface SnapshotAsset {
   name: string;
@@ -95,55 +96,24 @@ function shaFromDigest(digest: string | undefined, fallback?: string | null): st
   return fallback ?? null;
 }
 
-export function classifyAsset(name: string): { kind: AssetKind; cardId: string | null } {
-  const lower = name.toLowerCase();
-  if (lower === 'checksums.txt') return { kind: 'checksums', cardId: null };
-  if (lower.endsWith('.sigstore.json') || lower.includes('sigstore')) return { kind: 'sigstore', cardId: null };
-
-  const deb = lower.endsWith('.deb');
-  const archive = lower.endsWith('.tar.gz') || lower.endsWith('.zip') || lower.endsWith('.tgz');
-
-  let os: OsFamily | null = null;
-  let arch: string | null = null;
-
-  if (/(^|[_-])(amd64)([_-]|\.|$)/.test(lower) || /x86_64/.test(lower)) arch = 'x86_64';
-  else if (/(^|[_-])(arm64|aarch64)([_-]|\.|$)/.test(lower)) arch = 'aarch64';
-
-  // Every AppImage is for Linux; the catalog asks that the file name not
-  // contain "linux", so new assets look like Muninn-0.13.0-x86_64.AppImage.
-  const appimage = lower.endsWith('.appimage');
-  if (deb || appimage) os = 'linux';
-  else if (/_linux_/.test(lower) || lower.includes('linux')) os = 'linux';
-  else if (/_macos_/.test(lower) || /_darwin_/.test(lower) || lower.includes('macos')) os = 'macos';
-  else if (/_windows_/.test(lower) || /_win(64|32)?_/.test(lower) || lower.includes('windows')) os = 'windows';
-
-  if (!os || !arch) {
-    const kind: AssetKind = deb ? 'deb' : archive ? 'archive' : 'other';
-    const cardId = os || arch ? `${os ?? 'other'}-${arch ?? 'unknown'}` : null;
-    return { kind, cardId };
-  }
-
-  return { kind: deb ? 'deb' : archive ? 'archive' : 'other', cardId: `${os}-${arch}` };
-}
 
 const CARD_META: Record<string, Pick<OsCard, 'os' | 'arch' | 'title' | 'archLabel' | 'notes'>> = {
-  // glibc floor is the release policy (Ubuntu 22.04 / glibc 2.35), enforced by
-  // scripts/ci/check-glibc.sh on the binary and every bundled AppImage .so.
-  // These notes describe that policy and become accurate for the download page
-  // once the next release is published; v0.12.0 and earlier still need 2.39+.
+  // glibc floors measured on the v0.8.2 release binaries (readelf -V / dyn-syms):
+  // x86_64 links GLIBC_2.43 (asinf, atan2f, acoshf, coshf, sinhf, acosf);
+  // aarch64's highest needed version is GLIBC_2.39 (pidfd_spawnp, pidfd_getpid).
   'linux-x86_64': {
     os: 'linux',
     arch: 'x86_64',
     title: 'Linux',
     archLabel: 'x86_64',
-    notes: ['Needs glibc 2.35 or newer. Ubuntu 22.04 and Debian 12 can run this build.'],
+    notes: ['Needs glibc 2.43 or newer. Ubuntu 24.04 and Debian 13 are too old.'],
   },
   'linux-aarch64': {
     os: 'linux',
     arch: 'aarch64',
     title: 'Linux',
     archLabel: 'arm64',
-    notes: ['Needs glibc 2.35 or newer. Ubuntu 22.04 and Debian 12 can run this build.'],
+    notes: ['Needs glibc 2.39 or newer. Ubuntu 24.04 and Debian 13 can run this build.'],
   },
   // v0.8.2 muninn binary is thin Mach-O 64-bit ARM64 (MH_MAGIC_64, cputype
   // 0x0100000c), not a universal/fat binary. Keep this wording until a

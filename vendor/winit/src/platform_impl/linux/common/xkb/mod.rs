@@ -50,10 +50,40 @@ pub fn reset_dead_keys() {
     RESET_DEAD_KEYS.store(true, Ordering::SeqCst);
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// libxkbcommon is not available
     XKBNotFound,
+    /// libxkbcommon-x11 could not be loaded (dlopen / xkbcommon-dl failed)
+    XkbcommonX11Unavailable,
+    /// libxkbcommon-x11 loaded, but the XKB extension could not be set up on
+    /// the X server.
+    X11XkbExtensionSetup,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::XKBNotFound => f.write_str("libxkbcommon could not be loaded"),
+            Error::XkbcommonX11Unavailable => {
+                f.write_str("libxkbcommon-x11 could not be loaded")
+            }
+            Error::X11XkbExtensionSetup => {
+                f.write_str("the XKB extension could not be set up on the X server")
+            }
+        }
+    }
+}
+
+/// Stderr / user-facing line when the X11 keyboard context cannot be created.
+///
+/// The wording is deliberately blunt: the fallback window has a dead
+/// keyboard, not a "limited" one. There must be no long space-runs from a
+/// broken line continuation.
+pub(crate) fn xkb_fallback_stderr_line(err: &Error) -> String {
+    format!(
+        "muninn: {err}; keyboard input will not work. Install libxkbcommon-x11, or use the official AppImage which bundles it."
+    )
 }
 
 #[derive(Debug)]
@@ -103,7 +133,7 @@ impl Context {
 
     #[cfg(feature = "x11")]
     pub fn from_x11_xkb(xcb: *mut xcb_connection_t) -> Result<Self, Error> {
-        let xkb_x11 = xkb_x11().ok_or(Error::XKBNotFound)?;
+        let xkb_x11 = xkb_x11().ok_or(Error::XkbcommonX11Unavailable)?;
         let result = unsafe {
             (xkb_x11.xkb_x11_setup_xkb_extension)(
                 xcb,
@@ -118,7 +148,7 @@ impl Context {
         };
 
         if result != 1 {
-            return Err(Error::XKBNotFound);
+            return Err(Error::X11XkbExtensionSetup);
         }
 
         let mut this = Self::new()?;
@@ -420,4 +450,42 @@ fn byte_slice_to_smol_str(bytes: &[u8]) -> Option<SmolStr> {
             tracing::warn!("UTF-8 received from libxkbcommon ({:?}) was invalid: {e}", bytes)
         })
         .ok()
+}
+
+#[cfg(test)]
+mod fallback_message_tests {
+    use super::{xkb_fallback_stderr_line, Error};
+
+    #[test]
+    fn each_error_kind_is_named_in_the_fallback_line() {
+        let lib = xkb_fallback_stderr_line(&Error::XkbcommonX11Unavailable);
+        let ext = xkb_fallback_stderr_line(&Error::X11XkbExtensionSetup);
+        let core = xkb_fallback_stderr_line(&Error::XKBNotFound);
+        for msg in [&lib, &ext, &core] {
+            assert!(msg.contains("keyboard input will not work"), "{msg}");
+            assert!(!msg.contains("  "), "no space-runs: {msg:?}");
+            assert!(msg.starts_with("muninn: "), "{msg}");
+        }
+        assert!(lib.contains("libxkbcommon-x11 could not be loaded"), "{lib}");
+        assert!(
+            ext.contains("the XKB extension could not be set up on the X server"),
+            "{ext}"
+        );
+        assert!(core.contains("libxkbcommon could not be loaded"), "{core}");
+        assert_ne!(lib, ext);
+        // A missing XKB extension must not be reported as a library-load failure.
+        assert!(!ext.contains("libxkbcommon-x11 could not be loaded"), "{ext}");
+    }
+
+    #[test]
+    fn display_matches_the_error_kind() {
+        assert_eq!(
+            Error::XkbcommonX11Unavailable.to_string(),
+            "libxkbcommon-x11 could not be loaded"
+        );
+        assert_eq!(
+            Error::X11XkbExtensionSetup.to_string(),
+            "the XKB extension could not be set up on the X server"
+        );
+    }
 }

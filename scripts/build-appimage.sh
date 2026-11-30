@@ -140,12 +140,59 @@ cat > "$APPDIR/AppRun" <<'EOF'
 APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PATH="$APPDIR/usr/bin:$PATH"
 export PATH
-# Prefer bundled libraries (libxkbcommon-x11 is dlopened, so it is not a
-# NEEDED entry linuxdeploy would copy automatically).
-if [ -d "$APPDIR/usr/lib" ]; then
+
+# Remember the incoming library path so children (xdg-open, the sign-in
+# browser) can drop any bundled libs we prepend below.
+if [ "${LD_LIBRARY_PATH+set}" = set ]; then
+  MUNINN_ORIG_LD_LIBRARY_PATH=$LD_LIBRARY_PATH
+  export MUNINN_ORIG_LD_LIBRARY_PATH
+  MUNINN_ORIG_LD_LIBRARY_PATH_SET=1
+else
+  unset MUNINN_ORIG_LD_LIBRARY_PATH
+  MUNINN_ORIG_LD_LIBRARY_PATH_SET=0
+fi
+export MUNINN_ORIG_LD_LIBRARY_PATH_SET
+
+# The three bundled XKB libraries must stay a unit. Prepend them only when
+# the host has no libxkbcommon-x11, so a newer distro (Debian 13+, xkbcommon
+# 1.7+) keeps its own libs — and so children do not inherit Ubuntu 22.04's
+# 1.4 copy in front of the host Compose data.
+muninn_host_has_xkbcommon_x11() {
+  case "${MUNINN_FORCE_HOST_XKB-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  if command -v ldconfig >/dev/null 2>&1; then
+    if ldconfig -p 2>/dev/null | grep -q 'libxkbcommon-x11.so.0 '; then
+      return 0
+    fi
+  fi
+  for dir in \
+    /lib/x86_64-linux-gnu \
+    /usr/lib/x86_64-linux-gnu \
+    /lib/aarch64-linux-gnu \
+    /usr/lib/aarch64-linux-gnu \
+    /lib64 \
+    /usr/lib64 \
+    /lib \
+    /usr/lib
+  do
+    if [ -e "$dir/libxkbcommon-x11.so.0" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [ -d "$APPDIR/usr/lib" ] && ! muninn_host_has_xkbcommon_x11; then
   LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export LD_LIBRARY_PATH
+  MUNINN_BUNDLED_XKB=1
+else
+  MUNINN_BUNDLED_XKB=0
 fi
+export MUNINN_BUNDLED_XKB
+
 exec muninn "$@"
 EOF
 chmod 755 "$APPDIR/AppRun"

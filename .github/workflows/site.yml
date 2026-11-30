@@ -40,6 +40,9 @@ jobs:
 
       - name: astro check
         run: npx --no-install astro check
+      - name: classifyAsset (old and new AppImage names)
+        run: npm run test:classify
+        working-directory: site
 
       - name: Build
         run: npm run build
