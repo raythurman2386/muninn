@@ -123,16 +123,19 @@ jobs:
           out="dist/Muninn-${version}-${ARCH}.AppImage"
           [ -f "$out" ] || { printf 'missing AppImage: %s\n' "$out" >&2; exit 1; }
           chmod +x "$out"
-          extract=$(mktemp -d)
-          ( cd "$extract" && APPIMAGE_EXTRACT_AND_RUN=1 "$(readlink -f "$out")" --appimage-extract )
-          sh scripts/ci/check-glibc.sh --dir "$extract/squashfs-root" --max GLIBC_2.35
+          # Extract in the workspace, exactly like the CI AppImage job. A
+          # relative `readlink -f` inside a `cd $(mktemp -d)` subshell resolves
+          # against that temp dir, returns nothing, and the empty command exits
+          # 127 -- which failed the v0.12.1 release.
+          APPIMAGE_EXTRACT_AND_RUN=1 "$(readlink -f "$out")" --appimage-extract
+          sh scripts/ci/check-glibc.sh --dir squashfs-root --max GLIBC_2.35
           for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
-            [ -e "$extract/squashfs-root/usr/lib/$lib" ] || {
+            [ -e "squashfs-root/usr/lib/$lib" ] || {
               printf 'bundled library missing: %s\n' "$lib" >&2
               exit 1
             }
           done
-          rm -rf "$extract"
+          rm -rf squashfs-root
 
       - name: Attest archive
         uses: actions/attest@v4

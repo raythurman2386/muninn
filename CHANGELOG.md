@@ -6,6 +6,16 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-11-30
+
+### Fixed
+
+- Release workflow: the AppImage payload glibc check resolved `dist/<AppImage>`
+  after changing into a temporary directory, so the extracted path was empty and
+  the step exited 127. **v0.12.1 was tagged but not published.** The check now
+  extracts in the workspace, exactly like the CI AppImage job, so this release
+  carries the AppImage portability changes (`0.12.1` entry below).
+
 ## [0.12.1] - 2026-11-30
 
 ### Changed
