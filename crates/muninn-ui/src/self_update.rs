@@ -858,15 +858,18 @@ fn verify_signature_with_timeout(
 /// fill a pipe and deadlock, and a verifier still running at `timeout` is
 /// killed and reported on the warning path. No token is inherited.
 fn run_verifier_with_timeout(program: &Path, args: &[&str], timeout: Duration) -> (bool, String) {
-    let spawned = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("GH_ENTERPRISE_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    #[cfg(not(target_family = "wasm"))]
+    muninn_core::apply_host_library_path(&mut command);
+    let spawned = command.spawn();
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => return (false, error.to_string()),

@@ -356,6 +356,10 @@ fn run_tray_action(handle: &rune::AppHandle<State>, action: TrayAction) {
 fn init() -> State {
     let settings = Settings::load();
     let mut state = State::new(vault_path(rune::extra_args(), &settings));
+    // Open http(s)/mailto links with the host library path restored so an
+    // AppImage's bundled xkb libraries are not inherited by the browser.
+    // Headless UI tests leave the flag off and keep using Tx::open_url.
+    state.open_external_urls_via_host = true;
     // Apply the saved language before the tray icon (installed by the caller
     // right after this) and the first frame. `State::new` already applied it;
     // repeating it here makes the startup order explicit and keeps a non-app

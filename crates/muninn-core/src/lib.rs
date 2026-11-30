@@ -66,8 +66,9 @@ pub use note_lock::{
 // Fuzz-harness seam; see the `fuzzing` feature in Cargo.toml.
 #[cfg(not(target_family = "wasm"))]
 pub use host_process::{
-    ChildLibraryPath, apply_host_library_path, child_library_path, child_library_path_from,
-    child_library_path_report,
+    ChildLibraryPath, apply_child_library_path, apply_host_library_path, child_library_path,
+    child_library_path_from, child_library_path_report, host_url_command, host_url_process,
+    open_host_url,
 };
 #[cfg(feature = "fuzzing")]
 pub use note_lock::parse_for_fuzzing;

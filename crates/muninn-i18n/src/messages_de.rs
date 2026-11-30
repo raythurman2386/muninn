@@ -167,7 +167,7 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         }
         MsgKey::UpdateFailed => "Update fehlgeschlagen: {0}",
         MsgKey::XkbKeyboardUnavailable => {
-            "Tastatureingabe funktioniert nicht ({0}). Installieren Sie libxkbcommon-x11, oder verwenden Sie das offizielle AppImage, das die Bibliothek enthält."
+            "Tastatureingabe nicht verfügbar: libxkbcommon-x11 fehlt; siehe Terminal"
         }
         MsgKey::ShowWithChord => "Muninn mit {0} anzeigen",
         MsgKey::ShortcutFailed => "{0} konnte nicht registriert werden: {1}",

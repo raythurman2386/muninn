@@ -307,9 +307,7 @@ fn maybe_notice_xkb_fallback(s: &mut State) -> bool {
             return false;
         }
         if s.notice.is_none() {
-            s.notice = Some(muninn_i18n::xkb_keyboard_unavailable(
-                "libxkbcommon-x11 could not be loaded",
-            ));
+            s.notice = Some(muninn_i18n::xkb_keyboard_unavailable());
             true
         } else {
             false

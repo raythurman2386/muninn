@@ -40,10 +40,9 @@ pub fn child_library_path() -> ChildLibraryPath {
     child_library_path_from(flag.as_deref(), orig.as_deref())
 }
 
-/// Apply [`child_library_path`] to `cmd` so a spawned host tool does not
-/// inherit bundled libraries.
-pub fn apply_host_library_path(cmd: &mut Command) {
-    match child_library_path() {
+/// Apply a decided [`ChildLibraryPath`] to `cmd`.
+pub fn apply_child_library_path(cmd: &mut Command, path: ChildLibraryPath) {
+    match path {
         ChildLibraryPath::Inherit => {}
         ChildLibraryPath::Unset => {
             cmd.env_remove("LD_LIBRARY_PATH");
@@ -52,6 +51,98 @@ pub fn apply_host_library_path(cmd: &mut Command) {
             cmd.env("LD_LIBRARY_PATH", val);
         }
     }
+}
+
+/// Apply [`child_library_path`] to `cmd` so a spawned host tool does not
+/// inherit bundled libraries.
+pub fn apply_host_library_path(cmd: &mut Command) {
+    apply_child_library_path(cmd, child_library_path());
+}
+
+/// The program and arguments that open a checked `http`, `https`, or `mailto`
+/// link on this OS. `file:`, `javascript:`, and other schemes are refused, as
+/// are empty or malformed values. No shell is used.
+pub fn host_url_command(url: &str) -> Result<(&'static str, Vec<String>), String> {
+    let url = checked_host_url(url)?;
+    if cfg!(target_os = "macos") {
+        Ok(("open", vec![url]))
+    } else if cfg!(windows) {
+        Ok((
+            "rundll32",
+            vec!["url.dll,FileProtocolHandler".to_owned(), url],
+        ))
+    } else {
+        Ok(("xdg-open", vec![url]))
+    }
+}
+
+/// Build the command [`open_host_url`] would spawn: platform opener plus the
+/// restored host library path.
+pub fn host_url_process(url: &str) -> Result<Command, String> {
+    let (program, args) = host_url_command(url)?;
+    let mut command = Command::new(program);
+    command
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    apply_host_library_path(&mut command);
+    Ok(command)
+}
+
+/// Open `url` with the platform handler, restoring the host `LD_LIBRARY_PATH`
+/// so AppImage-bundled libraries are not inherited by the browser.
+pub fn open_host_url(url: &str) -> Result<(), String> {
+    let mut command = host_url_process(url)?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not open {url} ({error})"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+fn checked_host_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("empty link".to_owned());
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("not a valid link".to_owned());
+    }
+    let (scheme, rest) = url
+        .split_once(':')
+        .ok_or_else(|| "not a valid link".to_owned())?;
+    let scheme = scheme.to_ascii_lowercase();
+    match scheme.as_str() {
+        "http" | "https" => {
+            let rest = rest
+                .strip_prefix("//")
+                .ok_or_else(|| "not a valid link".to_owned())?;
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let host_port = authority
+                .rsplit_once('@')
+                .map(|(_, h)| h)
+                .unwrap_or(authority);
+            let host = host_port
+                .rsplit_once(':')
+                .map(|(h, _)| h)
+                .unwrap_or(host_port);
+            if host.is_empty() {
+                return Err("not a valid link".to_owned());
+            }
+        }
+        "mailto" => {
+            if rest.is_empty() {
+                return Err("not a valid link".to_owned());
+            }
+        }
+        other => {
+            return Err(format!("links with the {other}: scheme can't be opened"));
+        }
+    }
+    Ok(url.to_owned())
 }
 
 /// One-line report of the library path a child would see (for tests and the
@@ -67,6 +158,7 @@ pub fn child_library_path_report() -> String {
 #[cfg(test)]
 mod tests {
     use super::{ChildLibraryPath, child_library_path_from};
+    use std::process::Command;
 
     #[test]
     fn unset_flag_leaves_the_child_alone() {
@@ -110,5 +202,64 @@ mod tests {
             child_library_path_from(Some("1"), None),
             ChildLibraryPath::Unset
         );
+    }
+
+    #[test]
+    fn apply_child_library_path_sets_or_clears_the_command_env() {
+        use super::apply_child_library_path;
+        use std::ffi::OsStr;
+
+        let mut cmd = Command::new("xdg-open");
+        apply_child_library_path(&mut cmd, ChildLibraryPath::Value("host-lib-dir".to_owned()));
+        let value = cmd
+            .get_envs()
+            .find(|(key, _)| *key == "LD_LIBRARY_PATH")
+            .and_then(|(_, val)| val.map(OsStr::to_os_string));
+        assert_eq!(value.as_deref(), Some(OsStr::new("host-lib-dir")));
+
+        let mut cmd = Command::new("xdg-open");
+        cmd.env("LD_LIBRARY_PATH", "bundled");
+        apply_child_library_path(&mut cmd, ChildLibraryPath::Unset);
+        let entry = cmd.get_envs().find(|(key, _)| *key == "LD_LIBRARY_PATH");
+        assert!(
+            matches!(entry, Some((_, None))),
+            "unset must remove LD_LIBRARY_PATH, got {entry:?}"
+        );
+
+        let mut cmd = Command::new("xdg-open");
+        apply_child_library_path(&mut cmd, ChildLibraryPath::Inherit);
+        assert!(
+            cmd.get_envs().all(|(key, _)| key != "LD_LIBRARY_PATH"),
+            "inherit must leave the command's environment alone"
+        );
+    }
+
+    #[test]
+    fn host_url_command_opens_web_and_mail_links_only() {
+        use super::host_url_command;
+
+        let (program, args) = host_url_command("https://example.com/a?b=1#c").unwrap();
+        assert_eq!(args, ["https://example.com/a?b=1#c"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(program, "open");
+        } else if cfg!(windows) {
+            assert_eq!(program, "rundll32");
+            assert_eq!(args[0], "url.dll,FileProtocolHandler");
+        } else {
+            assert_eq!(program, "xdg-open");
+        }
+        assert!(host_url_command("http://127.0.0.1:8080/x").is_ok());
+        assert!(host_url_command("  mailto:someone@example.com?subject=Hi  ").is_ok());
+        for bad in [
+            "",
+            "example.com",
+            "https://",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "myapp://do/thing",
+            "https://a b.com",
+        ] {
+            assert!(host_url_command(bad).is_err(), "{bad} must be refused");
+        }
     }
 }

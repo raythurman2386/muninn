@@ -21,8 +21,8 @@ All notable changes to Muninn are documented here. The format is based on
   `libxkbcommon` and `libxcb-xkb` from the same build, because `xkbcommon-dl`
   dlopens that module and a NEEDED-only packager would miss it. AppRun prepends
   those bundled libraries only when the host does not already have
-  `libxkbcommon-x11`, and spawned children (`xdg-open`, the sign-in browser)
-  get the original `LD_LIBRARY_PATH` (or unset, if it was unset).
+  `libxkbcommon-x11`, and spawned children (`xdg-open`, the sign-in browser, help and
+  markdown links) get the original `LD_LIBRARY_PATH` (or unset, if it was unset).
   `scripts/ci/check-glibc.sh` also scans every bundled ELF and fails if any of
   them needs a newer glibc than 2.35.
 
@@ -31,10 +31,10 @@ All notable changes to Muninn are documented here. The format is based on
 - Opening a window no longer panics with `Library libxkbcommon-x11.so could not be loaded`
   when that library is missing, or when the XKB extension cannot be set up on the
   X server. The X11 backend writes the real error to stderr (Muninn has no log
-  backend, so a `log` warning would be silent) and to the status bar, says
-  plainly that keyboard input will not work, and continues so the window can
-  still appear. Install `libxkbcommon-x11`, or use the official AppImage, which
-  bundles it.
+  backend, so a `log` warning would be silent) and a short status-bar notice
+  (`Keyboard input unavailable: libxkbcommon-x11 missing; see terminal`), and
+  continues so the window can still appear. Install `libxkbcommon-x11`, or use
+  the official AppImage, which bundles it.
 
 ## [0.12.0] - 2026-11-28
 

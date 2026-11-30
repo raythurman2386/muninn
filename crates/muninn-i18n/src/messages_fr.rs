@@ -184,7 +184,7 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         MsgKey::UpdateInstalled => "Muninn {0} est installé. Redémarrez Muninn pour l’utiliser.",
         MsgKey::UpdateFailed => "Échec de la mise à jour : {0}",
         MsgKey::XkbKeyboardUnavailable => {
-            "La saisie au clavier ne fonctionnera pas ({0}). Installez libxkbcommon-x11, ou utilisez l’AppImage officielle qui la fournit."
+            "Saisie clavier indisponible : libxkbcommon-x11 manquant ; voir le terminal"
         }
         MsgKey::ShowWithChord => "Afficher Muninn avec {0}",
         MsgKey::ShortcutFailed => "Impossible d’enregistrer {0}\u{a0}: {1}",

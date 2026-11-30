@@ -615,8 +615,8 @@ const CASES: &[(MsgKey, &[&str], &str)] = &[
     ),
     (
         MsgKey::XkbKeyboardUnavailable,
-        &["libxkbcommon-x11 could not be loaded"],
-        "Keyboard input will not work (libxkbcommon-x11 could not be loaded). Install libxkbcommon-x11, or use the official AppImage which bundles it.",
+        &[],
+        "Keyboard input unavailable: libxkbcommon-x11 missing; see terminal",
     ),
 ];
 
@@ -740,8 +740,12 @@ fn helpers_pin_the_same_english() {
     );
     assert_eq!(version("0.8.0"), "Version 0.8.0.");
     assert_eq!(
-        muninn_i18n::xkb_keyboard_unavailable("libxkbcommon-x11 could not be loaded"),
-        "Keyboard input will not work (libxkbcommon-x11 could not be loaded). Install libxkbcommon-x11, or use the official AppImage which bundles it."
+        muninn_i18n::xkb_keyboard_unavailable(),
+        "Keyboard input unavailable: libxkbcommon-x11 missing; see terminal"
+    );
+    assert!(
+        muninn_i18n::xkb_keyboard_unavailable().len() <= 80,
+        "status text must fit the default 1180×780 editor column"
     );
     assert_eq!(relative_day(0), "today");
     assert_eq!(relative_day(-1), "yesterday");

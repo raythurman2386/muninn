@@ -759,6 +759,11 @@ pub struct State {
     /// importing images (which the sidebar cannot show). Cleared by the next
     /// import; errors still outrank it in the status bar.
     pub notice: Option<String>,
+    /// When true, http(s)/mailto links open through [`muninn_core::open_host_url`]
+    /// so AppImage-bundled libraries are not inherited by the browser. The
+    /// desktop app turns this on; headless tests leave it off and keep using
+    /// `Tx::open_url` so `take_url_requests` still works.
+    pub open_external_urls_via_host: bool,
     /// Identity `(mtime, length)` this editor expects on disk for the open
     /// note. Captured on load and after every successful save.
     pub expected_disk: Option<DiskState>,
@@ -1231,6 +1236,7 @@ impl State {
             reveal: None,
             error: None,
             notice: None,
+            open_external_urls_via_host: false,
             expected_disk: None,
             conflict: None,
             last_save: None,
@@ -6884,6 +6890,25 @@ impl State {
             // #294: a tag link only filters the sidebar; it never resolves or
             // creates a note, and it does not leave the reader.
             self.set_note_tag_filter(tag);
+        } else {
+            self.open_external_url(url, tx);
+        }
+    }
+
+    /// Open an http(s) or mailto link. The live app uses the host-library-path
+    /// helper; headless tests queue the request on `tx` so
+    /// `Runtime::take_url_requests` still observes it.
+    pub fn open_external_url(&self, url: &str, tx: &mut rune::Tx) {
+        if self.open_external_urls_via_host {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let _ = tx;
+                let _ = muninn_core::open_host_url(url);
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                let _ = tx.open_url(url);
+            }
         } else if tx.open_url(url).is_err() {
             // External links are best-effort: the platform may have no opener.
         }
