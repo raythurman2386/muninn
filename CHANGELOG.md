@@ -6,6 +6,29 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-30
+
+### Added
+
+- **Windows MSIX package for the Microsoft Store.** The release workflow builds an unsigned
+  `Muninn-<VERSION>-x64-unsigned-store.msix` (the Store re-signs it) and adds it to the GitHub
+  release, `checksums.txt` and attestations. A signed sideload variant is produced when the code
+  signing secrets are configured. `packaging/windows/` holds the manifest, generated Store logos
+  and a local pack script; the reserved Store name is **Muninn Notes** while Start and the app UI
+  remain "Muninn".
+- **Packaged-runtime detection and startup-task integration.** A packaged build detects its MSIX
+  identity and defers "start at login" to the manifest startup task in Windows Settings instead of
+  writing a registry Run key that would be virtualized inside the package.
+- **Test and CI coverage for the Windows package,** including Store-identity secrets in
+  `release.yml`, a secret-only pack dry run, and a quality gate with ripwire.
+
+### Fixed
+
+- Two Windows-only test failures caused by paths under `USERPROFILE` being displayed as `~/...`:
+  the first-run banner test and the pseudo-locale allowlist now use the same path formatter as the UI.
+- The external-note-create watcher test now advances the directory mtime with a unique sentinel,
+  so it is no longer flaky when the full suite runs in parallel on Windows.
+
 ## [0.12.3] - 2026-11-30
 
 ### Fixed

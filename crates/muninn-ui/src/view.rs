@@ -2034,7 +2034,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
 }
 
 /// `~/sub/path` when below the home directory, otherwise the full path.
-fn display_path(path: &std::path::Path) -> String {
+pub fn display_path(path: &std::path::Path) -> String {
     #[cfg(feature = "native")]
     {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));

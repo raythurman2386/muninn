@@ -46,6 +46,20 @@ mod fx;
 mod instance;
 #[cfg(all(windows, not(debug_assertions)))]
 mod win_console;
+#[cfg(windows)]
+mod win_pkg;
+
+/// Packaged MSIX builds use the manifest startup task; the zip uses the
+/// registry Run key. The same binary can be run either way.
+#[cfg(windows)]
+fn is_packaged() -> bool {
+    win_pkg::is_packaged()
+}
+
+#[cfg(not(windows))]
+fn is_packaged() -> bool {
+    false
+}
 
 /// `--trace` is parsed before Rune starts, but `init` is a plain function
 /// pointer; this carries the flag between them.
@@ -189,7 +203,12 @@ fn main() {
         let mut state = init();
         if !headless {
             state.install_tray(tray_factory(handle.clone()));
-            state.install_autostart(Box::new(NativeAutostart::new()));
+            let autostart = if is_packaged() {
+                NativeAutostart::packaged()
+            } else {
+                NativeAutostart::new()
+            };
+            state.install_autostart(Box::new(autostart));
             state.install_shortcut(Box::new(RuneShortcut::new(handle)));
             // #234: one notify-only release check on a worker thread. Headless
             // runs (`--snap`, `--check`, scripts) never reach this block.

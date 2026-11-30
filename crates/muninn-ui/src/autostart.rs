@@ -6,6 +6,10 @@
 //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (through the system
 //! `reg.exe`) on Windows. macOS is not supported yet.
 //!
+//! An MSIX build must not write that Run key: the registry is virtualized and
+//! `current_exe()` points inside read-only `WindowsApps`. `NativeAutostart::packaged()`
+//! instead tells the user to use the startup task declared in the manifest.
+//!
 //! [`State`] reaches the OS through an [`AutostartPort`] the binary installs,
 //! so tests never touch the real login items. Headless runs install none.
 
@@ -89,14 +93,29 @@ impl State {
 pub struct NativeAutostart {
     /// Linux: the XDG config root that holds `autostart/`.
     config_home: PathBuf,
+    /// True when running with MSIX package identity.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    packaged: bool,
 }
 
 impl NativeAutostart {
     /// The login item under the user's XDG config root.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_packaged(false)
+    }
+
+    /// The packaged variant: startup is managed by the manifest's
+    /// `windows.startupTask`, which the user enables in Windows Settings.
+    #[must_use]
+    pub fn packaged() -> Self {
+        Self::with_packaged(true)
+    }
+
+    fn with_packaged(packaged: bool) -> Self {
         Self {
             config_home: crate::config_home(),
+            packaged,
         }
     }
 }
@@ -112,6 +131,9 @@ impl AutostartPort for NativeAutostart {
         #[cfg(target_os = "windows")]
         {
             let _ = &self.config_home;
+            if self.packaged {
+                return Err(muninn_i18n::autostart_managed_by_windows());
+            }
             if on {
                 let exe = launch_path().map_err(|e| e.to_string())?;
                 windows_run(&windows_enable_args(&exe))
@@ -304,6 +326,15 @@ fn windows_disable() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn packaged_autostart_defers_to_windows_settings() {
+        let error = NativeAutostart::packaged()
+            .apply(true)
+            .expect_err("packaged builds must not write the Run key");
+        assert_eq!(error, muninn_i18n::autostart_managed_by_windows());
+    }
 
     #[test]
     fn the_desktop_entry_launches_the_quoted_executable() {

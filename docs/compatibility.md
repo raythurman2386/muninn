@@ -153,7 +153,9 @@ Release artifacts are named by `.github/workflows/release.yml` as
 `muninn_<TAG>_linux_x86_64.tar.gz`, `muninn_<TAG>_linux_aarch64.tar.gz`,
 `muninn_<TAG>_macos_aarch64.tar.gz`, `muninn_<TAG>_windows_x86_64.zip`, plus Linux `.deb` packages
 (`muninn_<VERSION>-1_amd64.deb` / `_arm64.deb`). `scripts/build-appimage.sh` normalises its output
-to `Muninn-<VERSION>-<arch>.AppImage` (no `linux` in the file name; the catalog asks for that). Releases through v0.12.0 keep their published `muninn_v<VERSION>_linux_<arch>.AppImage` assets; those historical names are not rewritten.
+to `Muninn-<VERSION>-<arch>.AppImage` (no `linux` in the file name; the catalog asks for that), and
+`scripts/build-msix.ps1` produces `Muninn-<VERSION>-x64-unsigned-store.msix` (plus
+`Muninn-<VERSION>-x64-signed.msix` when signing secrets are configured). Releases through v0.12.0 keep their published `muninn_v<VERSION>_linux_<arch>.AppImage` assets; those historical names are not rewritten.
 
 Published release tags are immutable (a `v*` tag is never deleted or moved, so `--version TAG`
 always names the same version), while release assets may be refreshed in place by a rerun: the
@@ -184,6 +186,10 @@ The release workflow builds and publishes exactly these targets
 | Linux | aarch64 | `ubuntu-22.04-arm` |
 | macOS | aarch64 only | `macos-latest` |
 | Windows | x86_64 | `windows-latest` |
+
+The Windows MSIX is built from the same x86_64 exe in the same Windows job and is intended for the
+Microsoft Store; it is per-user and requires no Visual C++ redistributable. There is no ARM64
+MSIX yet.
 
 There is no Intel macOS or 32-bit Windows build. For Linux the published glibc floor is **2.35 on
 both architectures** (Ubuntu 22.04 LTS ships 2.35), and it is a deliberate policy rather than a
@@ -247,8 +253,9 @@ Do not build against these before 1.0, and do not treat them as covered by the t
 - **Sync conflict filenames and internal state layout.** The `<stem> (remote)` / `(conflict …)`
   naming and the on-disk bookkeeping under the XDG state directory are described in
   [sync-architecture.md](sync-architecture.md) but are not part of the vault-file contract.
-- **Installer UX details.** Wording, the exact sudo hint and the presence of optional verifiers
-  can change; the asset names, flags, receipt behaviour and platform matrix above cannot.
+- **Installer UX details.** Wording, the exact sudo hint, Store listing copy and the presence of
+  optional verifiers can change; the asset names, flags, receipt behaviour and platform matrix above
+  cannot.
 
 ## See also
 

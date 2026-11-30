@@ -132,7 +132,9 @@ yourself. Uninstall reads an install receipt and removes only those files — it
 | Linux x86_64 / aarch64 (no install) | `Muninn-<VERSION>-x86_64.AppImage` / `Muninn-<VERSION>-aarch64.AppImage` | Download, `chmod +x`, run — see below. |
 | Linux x86_64 / aarch64 (Debian, Ubuntu) | `muninn_<VERSION>-1_amd64.deb` / `muninn_<VERSION>-1_arm64.deb` | `sudo apt install ./muninn_<VERSION>-1_amd64.deb` (or the arm64 build). |
 | macOS aarch64 (Apple Silicon) | `muninn_<TAG>_macos_aarch64.tar.gz` | `sh install.sh` installs the binary only. |
+| Windows x86_64 (Microsoft Store) | **Muninn Notes** in the Store | Recommended for Windows users: a signed, one-click install with Start Menu entry and Store-managed updates. The Store re-signs the package; no manual security exception is needed. |
 | Windows x86_64 | `muninn_<TAG>_windows_x86_64.zip` | Unzip and run; **this script does not support Windows**. The exe is self-contained (no Visual C++ redistributable needed). |
+| Windows x86_64 (MSIX) | `Muninn-<VERSION>-x64-unsigned-store.msix` | For sideloading/testing only; locally installable with a development certificate. See [packaging/windows/README.md](packaging/windows/README.md). |
 
 #### Try it without installing (Linux)
 

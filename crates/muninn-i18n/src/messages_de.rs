@@ -220,6 +220,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         }
         MsgKey::AutostartRegFailed => "reg.exe konnte nicht ausgeführt werden: {0}",
         MsgKey::AutostartRegExit => "reg.exe wurde mit {0} beendet",
+        MsgKey::AutostartManagedByWindows => {
+            "Starten bei der Anmeldung wird von Windows verwaltet; verwenden Sie Einstellungen > Apps > Start."
+        }
         MsgKey::KanbanQuitRefused => {
             "Kanban nicht gespeichert und es konnte keine Wiederherstellungskopie geschrieben werden: {0}. Verwenden Sie „Kopie speichern“ oder beheben Sie den Ordner, und beenden Sie dann erneut."
         }

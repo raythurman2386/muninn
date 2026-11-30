@@ -127,10 +127,11 @@ A release is cut from `main` by pushing an annotated `v*` tag; the `Release` wor
    `git tag -a vX.Y.Z -m "vX.Y.Z"`.
 2. **Tag and push.** `git push origin vX.Y.Z`. A tag containing a hyphen (`v0.9.3-rc.1`) is
    published as a prerelease.
-3. **What is published.** The workflow attaches 11 assets to the release: the four archives
+3. **What is published.** The workflow attaches 12 assets to the release: the four archives
    (`linux_x86_64`, `linux_aarch64`, `macos_aarch64`, `windows_x86_64`), the two Linux `.deb`
-   packages, the two Linux AppImages, `install.sh`, `checksums.txt` and
-   `checksums.txt.sigstore.json`.
+   packages, the two Linux AppImages, the unsigned Windows Store MSIX, `install.sh`,
+   `checksums.txt` and `checksums.txt.sigstore.json`. A 13th signed MSIX asset is added when the
+   code signing secrets are configured.
 4. **Reruns.** Re-running the workflow for an existing tag is safe and deliberate: `gh release view`
    finds the release and `gh release upload --clobber` replaces the full asset set in place. That
    recovery path needs **mutable releases**, which is why immutable releases stay off (below).

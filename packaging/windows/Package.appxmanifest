@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Template for the Muninn MSIX package. Do not edit the placeholders in place:
+  scripts/build-msix.ps1 stamps them into a staging AppxManifest.xml.
+
+  Before a Store submission, @IDENTITY_NAME@, @PUBLISHER@ and
+  @PUBLISHER_DISPLAY_NAME@ MUST match the app identity shown in Partner Center
+  exactly (values are case-sensitive). @DISPLAY_NAME@ must be a name reserved
+  for that product. @START_NAME@ is the user-facing Start/taskbar name and can
+  stay "Muninn" even when the reserved Store name is qualified, e.g.
+  "Muninn Markdown Vault". For local testing the defaults are fine;
+  `winapp cert generate` reads Publisher from the stamped manifest.
+-->
+<Package
+    xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+    xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+    xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+    IgnorableNamespaces="uap uap5 desktop rescap">
+
+  <Identity
+      Name="@IDENTITY_NAME@"
+      Publisher="@PUBLISHER@"
+      Version="@VERSION@"
+      ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>@DISPLAY_NAME@</DisplayName>
+    <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily
+        Name="Windows.Desktop"
+        MinVersion="10.0.17763.0"
+        MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+    <Resource Language="de-DE" />
+    <Resource Language="es-ES" />
+    <Resource Language="fr-FR" />
+    <Resource Language="pt-BR" />
+  </Resources>
+
+  <Capabilities>
+    <!-- Muninn is a full-trust desktop app: plain Markdown files in the user's profile. -->
+    <rescap:Capability Name="runFullTrust" />
+    <!-- Update check and optional Google Drive sync. -->
+    <Capability Name="internetClient" />
+  </Capabilities>
+
+  <Applications>
+    <Application
+        Id="Muninn"
+        Executable="muninn.exe"
+        EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+          DisplayName="@START_NAME@"
+          Description="A local-first Markdown vault with a wikilink graph."
+          BackgroundColor="#18191E"
+          Square150x150Logo="Assets\Square150x150Logo.png"
+          Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Optional terminal entry point for the headless check/list-links flags. -->
+        <uap5:Extension
+            Category="windows.appExecutionAlias"
+            Executable="muninn.exe"
+            EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="muninn.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+        <!--
+          Packaged replacement for the registry Run key. Disabled by default:
+          the user enables it in Settings > Apps > Startup (or Task Manager),
+          which also gives the Store a user-consented startup story.
+        -->
+        <desktop:Extension
+            Category="windows.startupTask"
+            Executable="muninn.exe"
+            EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask
+              TaskId="Muninn.StartAtLogin"
+              Enabled="false"
+              DisplayName="Muninn" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

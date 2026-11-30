@@ -213,6 +213,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         }
         MsgKey::AutostartRegFailed => "reg.exe could not run: {0}",
         MsgKey::AutostartRegExit => "reg.exe exited with {0}",
+        MsgKey::AutostartManagedByWindows => {
+            "Start at login is managed by Windows; use Settings > Apps > Startup."
+        }
         MsgKey::KanbanQuitRefused => {
             "Kanban not saved and no recovery copy could be written: {0}. Use Save copy or fix the folder, then quit again."
         }

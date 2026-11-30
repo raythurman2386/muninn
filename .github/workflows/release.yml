@@ -23,6 +23,16 @@ jobs:
       attestations: write
       artifact-metadata: write
       contents: read
+    env:
+      # Store identity from Partner Center, kept as repository secrets. The
+      # local gitignored .huginn/msix-identity.json is not available in CI.
+      MUNINN_STORE_IDENTITY_NAME: ${{ secrets.MUNINN_STORE_IDENTITY_NAME }}
+      MUNINN_STORE_PUBLISHER: ${{ secrets.MUNINN_STORE_PUBLISHER }}
+      MUNINN_STORE_PUBLISHER_DISPLAY_NAME: ${{ secrets.MUNINN_STORE_PUBLISHER_DISPLAY_NAME }}
+      MUNINN_STORE_DISPLAY_NAME: ${{ secrets.MUNINN_STORE_DISPLAY_NAME }}
+      # Optional: set both secrets to publish a signed sideload/winget MSIX.
+      # Without them the job still produces the unsigned Store package.
+      MUNINN_WINDOWS_PFX_B64: ${{ secrets.MUNINN_WINDOWS_PFX_BASE64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +71,26 @@ jobs:
       - name: Check the exe needs no Visual C++ redistributable
         if: matrix.os == 'windows'
         run: python scripts/ci/check-pe-imports.py target/release/muninn.exe
+
+      - uses: microsoft/setup-WinAppCli@v0.3
+        if: matrix.os == 'windows'
+
+      - name: Build MSIX packages
+        if: matrix.os == 'windows'
+        shell: powershell
+        env:
+          MUNINN_WINDOWS_PFX_PASSWORD: ${{ secrets.MUNINN_WINDOWS_PFX_PASSWORD || 'password' }}
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gen-store-assets.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msix.ps1 -ForStore
+          if ($env:MUNINN_WINDOWS_PFX_B64) {
+            [System.IO.File]::WriteAllBytes('windows-code-signing.pfx', [Convert]::FromBase64String($env:MUNINN_WINDOWS_PFX_B64))
+            try {
+              powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msix.ps1 -ForStore -Sign -Cert .\windows-code-signing.pfx -CertPassword $env:MUNINN_WINDOWS_PFX_PASSWORD
+            } finally {
+              Remove-Item .\windows-code-signing.pfx -Force
+            }
+          }
 
       - name: Check glibc floor
         if: matrix.os == 'linux'
@@ -158,6 +188,12 @@ jobs:
         with:
           subject-path: 'dist/*.AppImage'
 
+      - name: Attest MSIX
+        if: matrix.os == 'windows'
+        uses: actions/attest@v4
+        with:
+          subject-path: 'dist/*.msix'
+
       - name: Upload archive
         uses: actions/upload-artifact@v7
         with:
@@ -166,6 +202,7 @@ jobs:
             dist/*.${{ matrix.archive }}
             dist/*.deb
             dist/*.AppImage
+            dist/*.msix
           if-no-files-found: error
 
   release:
@@ -190,7 +227,7 @@ jobs:
 
       - name: Checksums
         working-directory: dist
-        run: sha256sum *.tar.gz *.zip *.deb *.AppImage install.sh > checksums.txt
+        run: sha256sum *.tar.gz *.zip *.deb *.AppImage *.msix install.sh > checksums.txt
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v4.1.3
@@ -210,7 +247,7 @@ jobs:
           set -eu
           # Unquoted on purpose: the shell must expand these globs to the full
           # asset set on every attempt, including reruns of an existing tag.
-          assets='dist/*.tar.gz dist/*.zip dist/*.deb dist/*.AppImage dist/install.sh dist/checksums.txt dist/checksums.txt.sigstore.json'
+          assets='dist/*.tar.gz dist/*.zip dist/*.deb dist/*.AppImage dist/*.msix dist/install.sh dist/checksums.txt dist/checksums.txt.sigstore.json'
           prerelease=""
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac  # v0.2.0-rc.1
           attempts=${MUNINN_RELEASE_ATTEMPTS:-3}

@@ -10,7 +10,7 @@ use muninn_core::testing::TempVault;
 use muninn_i18n::{
     Key, link_impact, note_links, results, sidebar_summary, t, theme_label, unsaved_saves,
 };
-use muninn_ui::{Mode, State, poll, view};
+use muninn_ui::{Mode, State, display_path, poll, view};
 use rune::{Env, Runtime};
 
 fn runtime(root: PathBuf, state_home: PathBuf) -> Runtime<State> {
@@ -96,7 +96,7 @@ fn first_run_banner_draws_catalog_copy() {
     assert!(
         drawn(
             &rt,
-            &muninn_i18n::welcome_vault_created(&root.to_string_lossy())
+            &muninn_i18n::welcome_vault_created(&display_path(&root))
         ),
         "the banner names the new vault path"
     );

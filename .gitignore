@@ -20,3 +20,6 @@ __pycache__/
 
 # Note-delete trash a demo or test run may leave in the sample vault.
 .muninn-trash/
+
+# Development certificate
+devcert.pfx
