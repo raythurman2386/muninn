@@ -20,6 +20,9 @@ fn main() {
             std::env::var("CARGO_PKG_DESCRIPTION").expect("cargo sets the description");
         let license = std::env::var("CARGO_PKG_LICENSE").expect("cargo sets the license");
 
+        // `winresource` writes the icon group as resource id 1; the app must
+        // pass that id to `rune::set_app_icon_resource` before `run`, or the
+        // title bar keeps the generic icon (see `main.rs`).
         let mut res = winresource::WindowsResource::new();
         // Paths in a build script are relative to the crate root. The version
         // info's numeric FILEVERSION/PRODUCTVERSION come from CARGO_PKG_VERSION

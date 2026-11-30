@@ -8,6 +8,13 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Fixed
 
+- **The Windows title-bar and taskbar icon show the Muninn logo.** The exe icon
+  from #332 was embedded but never applied to a window: Windows takes a window's
+  icon from `WM_SETICON`, not from the executable's resource (Explorer showed the
+  logo, the title bar showed the generic app icon). Muninn now calls Rune's
+  `set_app_icon_resource(1)` — the group icon `winresource` writes — before
+  `run`, so every window gets the 32 px title-bar icon and 128 px taskbar icon.
+
 - **The Windows zip runs on a clean install.** The MSVC C runtime is now linked
   statically (`+crt-static` for `x86_64-pc-windows-msvc`), so `muninn.exe` no
   longer imports `VCRUNTIME140.dll` / `MSVCP*` / `api-ms-win-crt-*`. Before this,
