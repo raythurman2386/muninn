@@ -6,6 +6,8 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-11-30
+
 ### Changed
 
 - **AppImage portability (glibc 2.35, bundled xkb libraries, new file name).** Linux release
