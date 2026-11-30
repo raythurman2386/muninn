@@ -98,22 +98,21 @@ function shaFromDigest(digest: string | undefined, fallback?: string | null): st
 
 
 const CARD_META: Record<string, Pick<OsCard, 'os' | 'arch' | 'title' | 'archLabel' | 'notes'>> = {
-  // glibc floors measured on the v0.8.2 release binaries (readelf -V / dyn-syms):
-  // x86_64 links GLIBC_2.43 (asinf, atan2f, acoshf, coshf, sinhf, acosf);
-  // aarch64's highest needed version is GLIBC_2.39 (pidfd_spawnp, pidfd_getpid).
+  // glibc floors measured on the v0.12.1 release binaries (readelf -V): both
+  // architectures are built on Ubuntu 22.04, so the highest need is GLIBC_2.35.
   'linux-x86_64': {
     os: 'linux',
     arch: 'x86_64',
     title: 'Linux',
     archLabel: 'x86_64',
-    notes: ['Needs glibc 2.43 or newer. Ubuntu 24.04 and Debian 13 are too old.'],
+    notes: ['Needs glibc 2.35 or newer. Ubuntu 22.04 LTS and newer can run this build.'],
   },
   'linux-aarch64': {
     os: 'linux',
     arch: 'aarch64',
     title: 'Linux',
     archLabel: 'arm64',
-    notes: ['Needs glibc 2.39 or newer. Ubuntu 24.04 and Debian 13 can run this build.'],
+    notes: ['Needs glibc 2.35 or newer. Ubuntu 22.04 LTS and newer can run this build.'],
   },
   // v0.8.2 muninn binary is thin Mach-O 64-bit ARM64 (MH_MAGIC_64, cputype
   // 0x0100000c), not a universal/fat binary. Keep this wording until a
