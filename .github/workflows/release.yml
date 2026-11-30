@@ -206,12 +206,11 @@ jobs:
           assets='dist/*.tar.gz dist/*.zip dist/*.deb dist/*.AppImage dist/install.sh dist/checksums.txt dist/checksums.txt.sigstore.json'
           # ONE-TIME: prepend the AppImage rename note only on the first
           # release that publishes Muninn-<version>-{x86_64,aarch64}.AppImage.
-          # Drop this whole block after that release has shipped.
-          APPIMAGE_UPGRADE_NOTE=""
-          renamed_count="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[].assets[].name] | map(select(startswith("Muninn-") and endswith(".AppImage"))) | length')"
-          if [ "$renamed_count" = "0" ]; then
-            APPIMAGE_UPGRADE_NOTE='**AppImage users on v0.12.0 or earlier:** the AppImage file name changed in this release (`Muninn-<version>-x86_64.AppImage` and `Muninn-<version>-aarch64.AppImage`), so the in-app updater cannot find the new asset (HTTP 404). Download the new AppImage once by hand from this release; later in-app updates work as before.'
-          fi
+          # The helper exits 0 even when `gh api` fails (`|| renamed_count=unknown`
+          # inside the script) so `set -eu` cannot abort this step; on unknown
+          # it keeps the note and logs the choice. Drop this call (and
+          # scripts/ci/appimage-upgrade-note.sh) after that release has shipped.
+          APPIMAGE_UPGRADE_NOTE="$(sh scripts/ci/appimage-upgrade-note.sh)"
           prerelease=""
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac  # v0.2.0-rc.1
           attempts=${MUNINN_RELEASE_ATTEMPTS:-3}
