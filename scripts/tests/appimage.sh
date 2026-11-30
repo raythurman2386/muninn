@@ -10,6 +10,9 @@ ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 BUILD="$ROOT/scripts/build-appimage.sh"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/muninn-appimage-test.XXXXXX")
+# macOS /var is a symlink to /private/var; AppRun uses `pwd`, which may
+# resolve that, so comparisons against $COPY must use the same path.
+TMP=$(CDPATH= cd -- "$TMP" && pwd)
 cleanup() {
   if [ -n "$TMP" ] && [ -d "$TMP" ]; then
     rm -rf "$TMP"
@@ -175,12 +178,20 @@ chmod 755 "$COPY/usr/bin/muninn"
 
 run_apprun() {
   # Run from a clean env except the variables we pass in.
-  env -i \
+  # Invoke via sh so a noexec TMPDIR cannot fail the fixture; AppRun itself
+  # still execs the muninn stub, which lives on the same filesystem as this
+  # test (TMP is resolved above and is normally execable).
+  if ! env -i \
     PATH="$COPY/usr/bin:/usr/bin:/bin" \
     HOME="$TMP/home" \
     MUNINN_FORCE_HOST_XKB="$1" \
     ${2+"LD_LIBRARY_PATH=$2"} \
-    "$COPY/AppRun" > "$TMP/apprun.env" 2>&1
+    /bin/sh "$COPY/AppRun" > "$TMP/apprun.env" 2>&1
+  then
+    status=$?
+    cat "$TMP/apprun.env" >&2
+    fail "AppRun exited $status"
+  fi
 }
 
 run_apprun 0
