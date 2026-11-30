@@ -132,7 +132,7 @@ yourself. Uninstall reads an install receipt and removes only those files — it
 | Linux x86_64 / aarch64 (no install) | `Muninn-<VERSION>-x86_64.AppImage` / `Muninn-<VERSION>-aarch64.AppImage` | Download, `chmod +x`, run — see below. |
 | Linux x86_64 / aarch64 (Debian, Ubuntu) | `muninn_<VERSION>-1_amd64.deb` / `muninn_<VERSION>-1_arm64.deb` | `sudo apt install ./muninn_<VERSION>-1_amd64.deb` (or the arm64 build). |
 | macOS aarch64 (Apple Silicon) | `muninn_<TAG>_macos_aarch64.tar.gz` | `sh install.sh` installs the binary only. |
-| Windows x86_64 | `muninn_<TAG>_windows_x86_64.zip` | Unzip the archive; **this script does not support Windows**. |
+| Windows x86_64 | `muninn_<TAG>_windows_x86_64.zip` | Unzip and run; **this script does not support Windows**. The exe is self-contained (no Visual C++ redistributable needed). |
 
 #### Try it without installing (Linux)
 
@@ -169,7 +169,9 @@ Settings → Privacy & Security → Open Anyway** (or right-click → **Open**);
 info → Run anyway** if SmartScreen blocks the zip. For a manual download, check the SHA-256 in
 `checksums.txt` and the Sigstore bundle in `checksums.txt.sigstore.json` with `cosign verify-blob`.
 
-**Windows console behaviour.** Double-clicking `muninn.exe` from Explorer opens the app with no
+**Windows console behaviour.** The MSVC C runtime is linked statically, so a clean Windows install
+runs the exe with no Visual C++ redistributable (CI fails if `VCRUNTIME140.dll` or a `MSVCP`/UCRT
+import comes back). Double-clicking `muninn.exe` from Explorer opens the app with no
 console window. From a terminal, `muninn --version`, `muninn --help`,
 `muninn --check <vault>` and `muninn --list-links <vault>` still print output and
 return the documented exit codes (0 clean, 1 broken links/duplicates, 2 unreadable vault).

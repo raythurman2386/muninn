@@ -1,0 +1,10 @@
+# Windows: link the MSVC C runtime statically.
+#
+# The zip is the whole install: it must start on a clean Windows machine that
+# has never installed the Visual C++ redistributable. A dynamic CRT puts
+# `VCRUNTIME140.dll` in the import table, and launch fails with
+# "The code execution cannot proceed because VCRUNTIME140.dll was not found".
+# `scripts/ci/check-pe-imports.py` fails CI and the release build if a
+# VCRUNTIME/MSVCP/UCRT import comes back.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

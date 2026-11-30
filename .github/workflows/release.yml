@@ -58,6 +58,10 @@ jobs:
           MUNINN_GOOGLE_CLIENT_SECRET: ${{ secrets.MUNINN_GOOGLE_CLIENT_SECRET }}
         run: cargo build --locked --release -p muninn-app
 
+      - name: Check the exe needs no Visual C++ redistributable
+        if: matrix.os == 'windows'
+        run: python scripts/ci/check-pe-imports.py target/release/muninn.exe
+
       - name: Check glibc floor
         if: matrix.os == 'linux'
         # The published Linux floor is glibc 2.35 (Ubuntu 22.04), for both

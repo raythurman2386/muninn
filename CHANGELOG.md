@@ -6,6 +6,16 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Windows zip runs on a clean install.** The MSVC C runtime is now linked
+  statically (`+crt-static` for `x86_64-pc-windows-msvc`), so `muninn.exe` no
+  longer imports `VCRUNTIME140.dll` / `MSVCP*` / `api-ms-win-crt-*`. Before this,
+  launching the zip on a Windows machine without the Visual C++ redistributable
+  failed with "The code execution cannot proceed because VCRUNTIME140.dll was not
+  found". `scripts/ci/check-pe-imports.py` reads the PE import table and fails CI
+  and the release build if one of those imports returns.
+
 ### Removed
 
 - The one-time AppImage rename note gate (`scripts/ci/appimage-upgrade-note.sh`
