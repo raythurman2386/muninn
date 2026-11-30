@@ -38,6 +38,11 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Read the X11 keyboard-fallback flag set by the vendored winit. Layering
+# allows non-muninn dependencies on this crate.
+winit = { version = "0.30.13", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console"] }
 

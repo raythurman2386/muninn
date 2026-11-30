@@ -103,38 +103,52 @@ pub fn open_host_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Same rules as Rune's `open_url::check`: `http`, `https`, and `mailto`
+/// only; length cap 8192; no whitespace, controls, quotes, angle brackets,
+/// or the other characters Rune rejects; no malformed or `%00` percent
+/// escapes; http(s) authorities must be valid; `mailto://` is refused.
+const MAX_HOST_URL_LEN: usize = 8192;
+
 fn checked_host_url(url: &str) -> Result<String, String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("empty link".to_owned());
     }
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if url.len() > MAX_HOST_URL_LEN
+        || url.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '\\' | '"' | '<' | '>' | '`' | '^' | '{' | '|' | '}')
+        })
+        || bad_percent(url.as_bytes())
+    {
         return Err("not a valid link".to_owned());
     }
     let (scheme, rest) = url
         .split_once(':')
         .ok_or_else(|| "not a valid link".to_owned())?;
     let scheme = scheme.to_ascii_lowercase();
+    if scheme.is_empty()
+        || !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return Err("not a valid link".to_owned());
+    }
     match scheme.as_str() {
         "http" | "https" => {
-            let rest = rest
+            let after = rest
                 .strip_prefix("//")
                 .ok_or_else(|| "not a valid link".to_owned())?;
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            let host_port = authority
-                .rsplit_once('@')
-                .map(|(_, h)| h)
-                .unwrap_or(authority);
-            let host = host_port
-                .rsplit_once(':')
-                .map(|(h, _)| h)
-                .unwrap_or(host_port);
-            if host.is_empty() {
+            let tail_start = after.find(['/', '?', '#']).unwrap_or(after.len());
+            let (authority, tail) = after.split_at(tail_start);
+            if tail.contains(['[', ']']) || !valid_authority(authority) {
                 return Err("not a valid link".to_owned());
             }
         }
         "mailto" => {
-            if rest.is_empty() {
+            if rest.is_empty() || rest.starts_with("//") || rest.contains(['[', ']']) {
                 return Err("not a valid link".to_owned());
             }
         }
@@ -142,11 +156,74 @@ fn checked_host_url(url: &str) -> Result<String, String> {
             return Err(format!("links with the {other}: scheme can't be opened"));
         }
     }
-    Ok(url.to_owned())
+    Ok(format!("{scheme}:{rest}"))
+}
+
+fn bad_percent(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(&a), Some(&b)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return true;
+            };
+            if !a.is_ascii_hexdigit() || !b.is_ascii_hexdigit() || (a == b'0' && b == b'0') {
+                return true;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn valid_authority(authority: &str) -> bool {
+    let (userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((u, hp)) => (Some(u), hp),
+        None => (None, authority),
+    };
+    if userinfo.is_some_and(|u| u.is_empty() || u.contains(['[', ']', '@'])) {
+        return false;
+    }
+    let port = if let Some(rest) = host_port.strip_prefix('[') {
+        let Some((ipv6, port)) = rest.split_once(']') else {
+            return false;
+        };
+        if ipv6.len() < 2
+            || !ipv6.contains(':')
+            || ipv6.starts_with('.')
+            || ipv6.contains("..")
+            || !ipv6
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        {
+            return false;
+        }
+        if !port.is_empty() && !port.starts_with(':') {
+            return false;
+        }
+        port.strip_prefix(':')
+    } else if host_port.contains(['[', ']']) {
+        return false;
+    } else {
+        let (host, port) = match host_port.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        };
+        if host.is_empty()
+            || host.starts_with('.')
+            || host.contains("..")
+            || host.contains(['%', ':'])
+        {
+            return false;
+        }
+        port
+    };
+    port.is_none_or(|p| !p.is_empty() && p.parse::<u16>().is_ok())
 }
 
 /// One-line report of the library path a child would see (for tests and the
-/// `MUNINN_DUMP_CHILD_ENV` hook).
+/// debug-only `MUNINN_DUMP_CHILD_ENV` hook).
 pub fn child_library_path_report() -> String {
     match child_library_path() {
         ChildLibraryPath::Inherit => "LD_LIBRARY_PATH=<inherit>\n".to_owned(),
@@ -251,17 +328,57 @@ mod tests {
             assert_eq!(args, [url]);
         }
         assert!(host_url_command("http://127.0.0.1:8080/x").is_ok());
-        assert!(host_url_command("  mailto:someone@example.com?subject=Hi  ").is_ok());
+        let (program, args) =
+            host_url_command("  mailto:someone@example.com?subject=Hi  ").unwrap();
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("mailto:someone@example.com?subject=Hi")
+        );
+        let _ = program;
+        let (_, args) = host_url_command("HTTP://example.com").unwrap();
+        assert_eq!(args.last().map(String::as_str), Some("http://example.com"));
+        assert!(host_url_command("https://[::1]:8080/path").is_ok());
         for bad in [
             "",
             "example.com",
+            "https:",
             "https://",
+            "https:///x",
             "file:///etc/passwd",
             "javascript:alert(1)",
+            "JavaScript:alert(1)",
             "myapp://do/thing",
             "https://a b.com",
+            "https://a\n.com",
+            "mailto:",
+            "mailto://example.com",
+            "1http://x",
+            "://x",
+            "https://\\evil.com",
+            "https://example.com/\"--flag",
+            "https://example.com/a\\b",
+            "https://example.com/%ZZ",
+            "https://example.com/%00",
+            "https://example.com/%2",
+            "https://@/",
+            "https://user@/",
+            "https://:80/",
+            "https://example.com:abc/",
+            "https://evil%2f.com/",
+            "https://.example.com",
+            "https://a..b.com",
+            "https://example.com/a[0]",
+            "https://[not-ipv6]/",
+            "https://[::1]abc/",
+            "https://example.com/<foo>",
+            "https://example.com/`",
         ] {
             assert!(host_url_command(bad).is_err(), "{bad} must be refused");
         }
+        let too_long = format!("https://example.com/{}", "a".repeat(8200));
+        assert!(
+            host_url_command(&too_long).is_err(),
+            "over-length link must be refused"
+        );
     }
 }

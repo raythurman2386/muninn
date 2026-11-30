@@ -286,7 +286,7 @@ impl<T: 'static> EventLoop<T> {
         {
             Ok(context) => context,
             Err(err) => {
-                eprintln!("{}", crate::platform_impl::common::xkb::xkb_fallback_stderr_line(&err));
+                crate::platform_impl::common::xkb::report_x11_keyboard_fallback(&err);
                 Context::new().unwrap_or_else(|core_err| {
                     panic!(
                         "libxkbcommon could not be loaded ({core_err}); install libxkbcommon0 (or use the official AppImage, which bundles the XKB libraries)"

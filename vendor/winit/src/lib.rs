@@ -215,3 +215,5 @@ mod utils;
 pub mod window;
 
 pub mod platform;
+mod xkb_fallback;
+pub use xkb_fallback::xkb_x11_keyboard_unavailable;

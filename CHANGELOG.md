@@ -29,12 +29,15 @@ All notable changes to Muninn are documented here. The format is based on
 ### Fixed
 
 - Opening a window no longer panics with `Library libxkbcommon-x11.so could not be loaded`
-  when that library is missing, or when the XKB extension cannot be set up on the
-  X server. The X11 backend writes the real error to stderr (Muninn has no log
-  backend, so a `log` warning would be silent) and a short status-bar notice
-  (`Keyboard input unavailable: libxkbcommon-x11 missing; see terminal`), and
-  continues so the window can still appear. Install `libxkbcommon-x11`, or use
-  the official AppImage, which bundles it.
+  when that library is missing. The X11 backend writes the real error to stderr
+  (Muninn has no log backend, so a `log` warning would be silent) and a short
+  status-bar notice (`Keyboard input unavailable: libxkbcommon-x11 missing; see
+  terminal`), and continues so the window can still appear. The notice is
+  driven by that fallback, so a native Wayland session is not flagged. A
+  missing XKB extension on the X server still panics, as upstream winit does;
+  if the extension is present but `xkb_x11_setup_xkb_extension` fails, the same
+  stderr fallback applies without an in-app notice. Install `libxkbcommon-x11`,
+  or use the official AppImage, which bundles it.
 
 ## [0.12.0] - 2026-11-28
 

@@ -86,6 +86,16 @@ pub(crate) fn xkb_fallback_stderr_line(err: &Error) -> String {
     )
 }
 
+/// Write the fallback line to stderr. The in-app notice flag is set only when
+/// `libxkbcommon-x11` itself could not be loaded — an XKB-extension setup
+/// failure stays on stderr, as it did before.
+pub(crate) fn report_x11_keyboard_fallback(err: &Error) {
+    if matches!(err, Error::XkbcommonX11Unavailable) {
+        crate::xkb_fallback::note_libxkbcommon_x11_unavailable();
+    }
+    eprintln!("{}", xkb_fallback_stderr_line(err));
+}
+
 #[derive(Debug)]
 pub struct Context {
     // NOTE: field order matters.
@@ -454,7 +464,7 @@ fn byte_slice_to_smol_str(bytes: &[u8]) -> Option<SmolStr> {
 
 #[cfg(test)]
 mod fallback_message_tests {
-    use super::{xkb_fallback_stderr_line, Error};
+    use super::{report_x11_keyboard_fallback, xkb_fallback_stderr_line, Error};
 
     #[test]
     fn each_error_kind_is_named_in_the_fallback_line() {
@@ -487,5 +497,26 @@ mod fallback_message_tests {
             Error::X11XkbExtensionSetup.to_string(),
             "the XKB extension could not be set up on the X server"
         );
+    }
+
+    #[test]
+    fn only_a_missing_x11_library_sets_the_in_app_notice_flag() {
+        crate::xkb_fallback::reset_for_test();
+        report_x11_keyboard_fallback(&Error::X11XkbExtensionSetup);
+        assert!(
+            !crate::xkb_x11_keyboard_unavailable(),
+            "extension-setup failure must stay on stderr only"
+        );
+        report_x11_keyboard_fallback(&Error::XKBNotFound);
+        assert!(
+            !crate::xkb_x11_keyboard_unavailable(),
+            "a missing core library panics after stderr; no in-app notice flag"
+        );
+        report_x11_keyboard_fallback(&Error::XkbcommonX11Unavailable);
+        assert!(
+            crate::xkb_x11_keyboard_unavailable(),
+            "a missing libxkbcommon-x11 must set the flag the app reads"
+        );
+        crate::xkb_fallback::reset_for_test();
     }
 }
