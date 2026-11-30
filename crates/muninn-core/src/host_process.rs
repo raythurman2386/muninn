@@ -238,15 +238,17 @@ mod tests {
     fn host_url_command_opens_web_and_mail_links_only() {
         use super::host_url_command;
 
-        let (program, args) = host_url_command("https://example.com/a?b=1#c").unwrap();
-        assert_eq!(args, ["https://example.com/a?b=1#c"]);
+        let url = "https://example.com/a?b=1#c";
+        let (program, args) = host_url_command(url).unwrap();
         if cfg!(target_os = "macos") {
             assert_eq!(program, "open");
+            assert_eq!(args, [url]);
         } else if cfg!(windows) {
             assert_eq!(program, "rundll32");
-            assert_eq!(args[0], "url.dll,FileProtocolHandler");
+            assert_eq!(args, ["url.dll,FileProtocolHandler", url]);
         } else {
             assert_eq!(program, "xdg-open");
+            assert_eq!(args, [url]);
         }
         assert!(host_url_command("http://127.0.0.1:8080/x").is_ok());
         assert!(host_url_command("  mailto:someone@example.com?subject=Hi  ").is_ok());
