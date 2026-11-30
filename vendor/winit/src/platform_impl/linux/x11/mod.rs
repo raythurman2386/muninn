@@ -278,8 +278,21 @@ impl<T: 'static> EventLoop<T> {
         // Create a channel for sending user events.
         let (user_sender, user_channel) = mpsc::channel();
 
-        let xkb_context =
-            Context::from_x11_xkb(xconn.xcb_connection().get_raw_xcb_connection()).unwrap();
+        // Prefer the X11 xkbcommon module, but do not abort if
+        // libxkbcommon-x11.so is missing: fall back to a core context so the
+        // window can still open (keyboard input may be limited).
+        let xkb_context = match Context::from_x11_xkb(xconn.xcb_connection().get_raw_xcb_connection())
+        {
+            Ok(context) => context,
+            Err(_) => {
+                warn!(
+                    "libxkbcommon-x11 could not be loaded; keyboard input may be limited.                      Install libxkbcommon-x11, or use the official AppImage which bundles it."
+                );
+                Context::new().expect(
+                    "libxkbcommon could not be loaded; install libxkbcommon0                      (or use the official AppImage, which bundles the XKB libraries)",
+                )
+            }
+        };
 
         let mut xmodmap = util::ModifierKeymap::new();
         xmodmap.reload_from_x_connection(&xconn);

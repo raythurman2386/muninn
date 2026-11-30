@@ -13,7 +13,7 @@ use xkbcommon_dl::{
     xkbcommon_handle, XkbCommon, XkbCommonCompose,
 };
 #[cfg(x11_platform)]
-use {x11_dl::xlib_xcb::xcb_connection_t, xkbcommon_dl::x11::xkbcommon_x11_handle};
+use {x11_dl::xlib_xcb::xcb_connection_t, xkbcommon_dl::x11::xkbcommon_x11_option};
 
 use crate::event::{ElementState, KeyEvent};
 use crate::keyboard::{Key, KeyLocation};
@@ -36,8 +36,14 @@ static RESET_DEAD_KEYS: AtomicBool = AtomicBool::new(false);
 
 static XKBH: Lazy<&'static XkbCommon> = Lazy::new(xkbcommon_handle);
 static XKBCH: Lazy<&'static XkbCommonCompose> = Lazy::new(xkbcommon_compose_handle);
-#[cfg(feature = "x11")]
-static XKBXH: Lazy<&'static xkb::x11::XkbCommonX11> = Lazy::new(xkbcommon_x11_handle);
+
+/// Load libxkbcommon-x11 without panicking when the `.so` is missing.
+/// `xkbcommon_dl::x11::xkbcommon_x11_handle()` uses `.expect()` and would abort
+/// the process before a window can open (AppImage catalog test, xkbcommon-dl 0.4.2).
+#[cfg(x11_platform)]
+pub(crate) fn xkb_x11() -> Option<&'static xkb::x11::XkbCommonX11> {
+    xkbcommon_x11_option()
+}
 
 #[inline(always)]
 pub fn reset_dead_keys() {
@@ -97,8 +103,9 @@ impl Context {
 
     #[cfg(feature = "x11")]
     pub fn from_x11_xkb(xcb: *mut xcb_connection_t) -> Result<Self, Error> {
+        let xkb_x11 = xkb_x11().ok_or(Error::XKBNotFound)?;
         let result = unsafe {
-            (XKBXH.xkb_x11_setup_xkb_extension)(
+            (xkb_x11.xkb_x11_setup_xkb_extension)(
                 xcb,
                 1,
                 2,
@@ -115,7 +122,7 @@ impl Context {
         }
 
         let mut this = Self::new()?;
-        this.core_keyboard_id = unsafe { (XKBXH.xkb_x11_get_core_keyboard_device_id)(xcb) };
+        this.core_keyboard_id = unsafe { (xkb_x11.xkb_x11_get_core_keyboard_device_id)(xcb) };
         this.set_keymap_from_x11(xcb);
         Ok(this)
     }

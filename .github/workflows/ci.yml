@@ -233,9 +233,10 @@ jobs:
 
   appimage:
     name: AppImage build / headless smoke
-    # Pinned to the glibc 2.39 baseline so packaging and the smoke run prove
-    # the release binary still starts on Ubuntu 24.04.
-    runs-on: ubuntu-24.04
+    # Pinned to the glibc 2.35 baseline so packaging and the smoke run prove
+    # the release binary still starts on Ubuntu 22.04 (the AppImage catalog's
+    # oldest supported LTS).
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
 
@@ -243,7 +244,8 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-install.sh \
             pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev \
+            libwayland-dev libgl1-mesa-dev
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -254,8 +256,8 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release -p muninn-app
 
-      - name: Check glibc floor
-        run: sh scripts/ci/check-glibc.sh --binary target/release/muninn --max GLIBC_2.39
+      - name: Check glibc floor (binary)
+        run: sh scripts/ci/check-glibc.sh --binary target/release/muninn --max GLIBC_2.35
 
       - name: Build AppImage
         env:
@@ -267,10 +269,25 @@ jobs:
             --arch x86_64 \
             --output dist
 
+      - name: Check glibc floor (AppImage payload)
+        run: |
+          set -eu
+          out=dist/Muninn-0.0.0-ci-x86_64.AppImage
+          [ -f "$out" ] || { printf 'missing AppImage: %s\n' "$out" >&2; exit 1; }
+          chmod +x "$out"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$out" --appimage-extract
+          sh scripts/ci/check-glibc.sh --dir squashfs-root --max GLIBC_2.35
+          for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
+            [ -e "squashfs-root/usr/lib/$lib" ] || {
+              printf 'bundled library missing: %s\n' "$lib" >&2
+              exit 1
+            }
+          done
+
       - name: Headless smoke (no FUSE)
         run: |
           set -eu
-          out=dist/muninn_v0.0.0-ci_linux_x86_64.AppImage
+          out=dist/Muninn-0.0.0-ci-x86_64.AppImage
           [ -f "$out" ] || { printf 'missing AppImage: %s\n' "$out" >&2; exit 1; }
           version=$(APPIMAGE_EXTRACT_AND_RUN=1 "$out" --version)
           printf 'version: %s\n' "$version"

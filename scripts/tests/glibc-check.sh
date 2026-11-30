@@ -132,4 +132,44 @@ for args in '' '--binary' '--max' '--binary x' '--max GLIBC_2.39' '--bogus'; do
 done
 pass "missing or unknown arguments exit 2 with usage"
 
+# --- --dir scans every ELF and reports the overall maximum --------------------
+DIR="$TMP/appdir"
+mkdir -p "$DIR/usr/lib" "$DIR/usr/bin"
+# ELF magic so the walker accepts the files; the fake readelf supplies versions.
+printf '\177ELF dir-bin\n' > "$DIR/usr/bin/muninn"
+printf '\177ELF dir-lib\n' > "$DIR/usr/lib/libxkbcommon-x11.so.0"
+printf 'not elf\n' > "$DIR/usr/lib/notes.txt"
+
+status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$VV"   run_check "$TMP/dir.out" sh "$CHECK" --dir "$DIR" --max GLIBC_2.39)
+[ "$status" -eq 0 ] || { cat "$TMP/dir.out" >&2; fail "--dir at the policy was rejected (exit $status)"; }
+grep -q 'usr/bin/muninn' "$TMP/dir.out" || fail "--dir pass did not name the binary"
+grep -q 'libxkbcommon-x11.so.0' "$TMP/dir.out" || fail "--dir pass did not name a bundled library"
+grep -q 'overall maximum GLIBC_2.39' "$TMP/dir.out" || fail "--dir pass did not report the overall maximum"
+pass "--dir scans ELF files and passes at the policy"
+
+status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$ABOVE"   run_check "$TMP/dir-above.out" sh "$CHECK" --dir "$DIR" --max GLIBC_2.35)
+[ "$status" -ne 0 ] || { cat "$TMP/dir-above.out" >&2; fail "--dir accepted a file above the policy"; }
+grep -q 'GLIBC_2.43' "$TMP/dir-above.out" || fail "--dir failure did not name the measured maximum"
+grep -q 'GLIBC_2.35' "$TMP/dir-above.out" || fail "--dir failure did not name the policy"
+grep -qi 'drift' "$TMP/dir-above.out" || fail "--dir failure did not explain the runner/baseline implication"
+pass "--dir fails when any ELF is above the policy"
+
+# --binary and --dir together still accept a below-policy tree.
+status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$VV"   run_check "$TMP/both.out" sh "$CHECK" --binary "$BINARY" --dir "$DIR" --max GLIBC_2.39)
+[ "$status" -eq 0 ] || { cat "$TMP/both.out" >&2; fail "--binary plus --dir at the policy was rejected"; }
+pass "--binary and --dir can be combined"
+
+# --- a missing or empty --dir fails ------------------------------------------
+status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$VV"   run_check "$TMP/dir-missing.out" sh "$CHECK" --dir "$TMP/no-such-dir" --max GLIBC_2.35)
+[ "$status" -ne 0 ] || { cat "$TMP/dir-missing.out" >&2; fail "a missing --dir was accepted"; }
+grep -q 'not found' "$TMP/dir-missing.out" || fail "missing --dir error was unclear"
+pass "a missing --dir fails"
+
+empty="$TMP/empty-dir"
+mkdir -p "$empty"
+status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$VV"   run_check "$TMP/dir-empty.out" sh "$CHECK" --dir "$empty" --max GLIBC_2.35)
+[ "$status" -ne 0 ] || { cat "$TMP/dir-empty.out" >&2; fail "an empty --dir was accepted"; }
+grep -qi 'no ELF' "$TMP/dir-empty.out" || fail "empty --dir error was unclear"
+pass "an empty --dir fails"
+
 printf 'All check-glibc fixture tests passed.\n'

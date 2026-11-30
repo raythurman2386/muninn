@@ -56,7 +56,7 @@ them and draws the result as a searchable graph with Write/Read/
 Graph modes and autosave."""
 section = "utils"
 priority = "optional"
-depends = "libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libwayland-client0, libgl1"
+depends = "libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libxcb-xkb1, libwayland-client0, libgl1"
 assets = [
     ["target/release/muninn", "usr/bin/", "755"],
     ["../../assets/muninn.desktop", "usr/share/applications/", "644"],

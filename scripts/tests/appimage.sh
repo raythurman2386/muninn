@@ -67,6 +67,13 @@ printf 'muninn 0.0.0\n'
 EOF
 chmod 755 "$BIN"
 
+# Dummy libraries so the bundling step can be checked offline.
+LIBDIR="$TMP/libs"
+mkdir -p "$LIBDIR"
+for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
+  printf 'fake %s\n' "$lib" > "$LIBDIR/$lib"
+done
+
 LOG="$TMP/fake.log"
 COPY="$TMP/appdir-copy"
 CACHE="$TMP/cache"
@@ -81,6 +88,7 @@ run_build() {
   MUNINN_FAKE_LOG="$LOG" \
   MUNINN_FAKE_APPDIR_COPY="$COPY" \
   MUNINN_APPIMAGE_CACHE="$CACHE" \
+  MUNINN_APPIMAGE_LIB_DIR="$LIBDIR" \
     sh "$BUILD" "$@"
 }
 
@@ -89,7 +97,7 @@ TAG=v0.0.0-ci
 run_build --binary "$BIN" --tag "$TAG" --arch x86_64 --output "$OUT" \
   > "$TMP/build.out" 2>&1 || { cat "$TMP/build.out" >&2; fail "build failed"; }
 
-expected="muninn_v0.0.0-ci_linux_x86_64.AppImage"
+expected="Muninn-0.0.0-ci-x86_64.AppImage"
 [ -f "$OUT/$expected" ] || fail "expected output $OUT/$expected was not created"
 grep -q "$OUT/$expected" "$TMP/build.out" || fail "final path was not printed"
 
@@ -117,7 +125,12 @@ cmp -s "$ROOT/assets/muninn.desktop" "$COPY/usr/share/applications/muninn.deskto
 cmp -s "$ROOT/LICENSE" "$COPY/usr/share/licenses/muninn/LICENSE" || fail "LICENSE was not copied"
 grep -q 'usr/bin' "$COPY/AppRun" || fail "AppRun does not prepend usr/bin to PATH"
 grep -q 'exec muninn "\$@"' "$COPY/AppRun" || fail "AppRun does not exec muninn with arguments"
-pass "AppDir layout, invocation and output filename"
+grep -q 'LD_LIBRARY_PATH' "$COPY/AppRun" || fail "AppRun does not set LD_LIBRARY_PATH for bundled libraries"
+for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
+  [ -f "$COPY/usr/lib/$lib" ] || fail "bundled library missing: $lib"
+  cmp -s "$LIBDIR/$lib" "$COPY/usr/lib/$lib" || fail "bundled $lib is not a copy of the fixture"
+done
+pass "AppDir layout, invocation, bundled libraries and output filename"
 
 # --- bad arch is rejected -----------------------------------------------------
 BAD_OUT="$TMP/bad-arch-out"
@@ -138,5 +151,14 @@ if run_build --binary "$TMP/no-such-binary" --tag "$TAG" --arch x86_64 --output 
 fi
 grep -q 'binary not found' "$TMP/missing.out" || fail "missing binary error was unclear"
 pass "missing binary fails clearly"
+
+# --- missing required libraries are rejected ---------------------------------
+MISSING_OUT="$TMP/missing-libs-out"
+if MUNINN_APPIMAGETOOL="$FAKEBIN/appimagetool"   MUNINN_APPIMAGE_RUNTIME="$RUNTIME_FIXTURE"   MUNINN_FAKE_LOG="$LOG"   MUNINN_FAKE_APPDIR_COPY="$COPY"   MUNINN_APPIMAGE_CACHE="$CACHE"   MUNINN_APPIMAGE_LIB_DIR="$TMP/empty-libs"   sh "$BUILD" --binary "$BIN" --tag "$TAG" --arch x86_64 --output "$MISSING_OUT"     > "$TMP/missing-libs.out" 2>&1; then
+  cat "$TMP/missing-libs.out" >&2
+  fail "missing libraries were accepted"
+fi
+grep -q 'required libraries not found' "$TMP/missing-libs.out" || fail "missing-library error was unclear"
+pass "missing required libraries fail clearly"
 
 printf 'All AppImage fixture tests passed.\n'
