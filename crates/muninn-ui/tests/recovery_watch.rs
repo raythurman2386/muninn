@@ -57,14 +57,23 @@ impl Drop for TestEnv {
 fn wait_for_new_note(s: &mut State, tx: &mut Tx) {
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut t = 2.7;
+    let mut nudge = 0u32;
     // Poll for the side effects (the watcher may autosave a dirty buffer), but
     // only the note being indexed ends the wait: `poll` returning true means
     // *some* change, not this one (#172).
     while s.vault.resolve("New").is_none() {
         assert!(
             Instant::now() < deadline,
-            "the watcher never reported the new note within 15 s"
+            "the watcher never reported the new note within 45 s"
         );
+        // Windows directory mtimes have coarse ticks; rewriting the same file
+        // often does not move them. Create and remove a unique non-note file
+        // each wait so the folder mtime advances reliably under parallel load
+        // (the same nudge the snapshot unit test uses).
+        nudge += 1;
+        let sentinel = s.vault.root.join(format!(".watch-nudge-{nudge}.tmp"));
+        fs::write(&sentinel, b"").expect("nudge the directory mtime");
+        let _ = fs::remove_file(&sentinel);
         let _ = poll(s, t, tx);
         std::thread::sleep(Duration::from_millis(100));
         t += 2.0;

@@ -240,6 +240,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         }
         MsgKey::AutostartRegFailed => "Impossible d’exécuter reg.exe\u{a0}: {0}",
         MsgKey::AutostartRegExit => "reg.exe s’est terminé avec {0}",
+        MsgKey::AutostartManagedByWindows => {
+            "Le démarrage à la connexion est géré par Windows\u{a0}; utilisez Paramètres > Applications > Démarrage."
+        }
         MsgKey::KanbanQuitRefused => {
             "Kanban non enregistré et aucune copie de récupération n’a pu être écrite\u{a0}: {0}. Utilisez Enregistrer une copie ou corrigez le dossier, puis quittez à nouveau."
         }

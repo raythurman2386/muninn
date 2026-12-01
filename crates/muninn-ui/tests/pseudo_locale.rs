@@ -44,7 +44,9 @@ use muninn_i18n::{
     theme_label, trash_empty, trash_summary, tray_error, unsaved_saves, version,
     welcome_vault_created,
 };
-use muninn_ui::{LanguageChoice, Settings, SettingsTab, State, ThemeMode, on_key, poll, view};
+use muninn_ui::{
+    LanguageChoice, Settings, SettingsTab, State, ThemeMode, display_path, on_key, poll, view,
+};
 use rune::{Env, Runtime};
 
 /// The typed query below, drawn back by the palette's search field. It is user
@@ -771,7 +773,9 @@ fn allowlisted(text: &str) -> Option<&'static str> {
     if is_fixture_note(trimmed) {
         return Some("the test vault's note title, path or body (file data)");
     }
-    if std::path::Path::new(trimmed).starts_with(std::env::temp_dir()) {
+    // The UI shortens paths under the home dir to `~/...`, so a temp vault on
+    // Windows is drawn as `~/AppData/Local/Temp/...`, not the raw absolute path.
+    if trimmed.starts_with(&display_path(&std::env::temp_dir())) {
         return Some("the test vault's folder path (file data)");
     }
     None

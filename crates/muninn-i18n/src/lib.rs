@@ -3628,3 +3628,9 @@ pub fn autostart_reg_failed(error: impl std::fmt::Display) -> String {
 pub fn autostart_reg_exit(status: impl std::fmt::Display) -> String {
     with_error(MsgKey::AutostartRegExit, status)
 }
+
+/// Packaged MSIX builds defer "start at login" to Windows Settings instead of
+/// writing the registry Run key, which is virtualized inside the package.
+pub fn autostart_managed_by_windows() -> String {
+    phrase_current(MsgKey::AutostartManagedByWindows, &[])
+}

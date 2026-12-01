@@ -215,6 +215,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         }
         MsgKey::AutostartRegFailed => "No se pudo ejecutar reg.exe: {0}",
         MsgKey::AutostartRegExit => "reg.exe terminó con {0}",
+        MsgKey::AutostartManagedByWindows => {
+            "El inicio al iniciar sesión lo gestiona Windows; use Configuración > Aplicaciones > Inicio."
+        }
         MsgKey::KanbanQuitRefused => {
             "El kanban no se guardó y no se pudo escribir ninguna copia de recuperación: {0}. Usa Guardar copia o corrige la carpeta y vuelve a salir."
         }

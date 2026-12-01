@@ -276,6 +276,7 @@ messages! {
     BoardRenamedEmbedsFailed => "msg.error.board_renamed_embeds_failed", 2;
     AutostartRegFailed => "msg.error.autostart_reg_failed", 1;
     AutostartRegExit => "msg.error.autostart_reg_exit", 1;
+    AutostartManagedByWindows => "msg.error.autostart_managed_by_windows", 0;
     KanbanQuitRefused => "msg.error.kanban_quit_refused", 1;
     KanbanCouldNotSaveCopy => "msg.error.kanban_could_not_save_copy", 1;
     CouldNotDo => "msg.error.could_not_do", 2;

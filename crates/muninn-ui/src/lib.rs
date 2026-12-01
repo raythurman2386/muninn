@@ -123,7 +123,7 @@ pub use tray::{
 };
 #[cfg(feature = "native")]
 pub use update::{AvailableUpdate, CheckOutcome, InstallMethod, InstallProbe, ReleasesClient};
-pub use view::view;
+pub use view::{display_path, view};
 
 /// Effect-slot marks the graph view mints and the `muninn-app` compositor paints.
 ///

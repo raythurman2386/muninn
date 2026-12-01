@@ -24,11 +24,11 @@ wgpu.workspace = true
 [dev-dependencies]
 muninn-core = { workspace = true, features = ["test-support"] }
 
-# The Windows console helper (src/win_console.rs) calls Win32 FFI, which needs
-# `unsafe`. The workspace uses `forbid`, which cannot be relaxed per module, so
-# mirror the workspace lints here with `unsafe_code = "deny"`; that still fails
-# any unsafe code in this crate except in win_console.rs, the only module that
-# opts out locally. All other lints are unchanged.
+# The Windows helpers (src/win_console.rs and src/win_pkg.rs) call Win32 FFI,
+# which needs `unsafe`. The workspace uses `forbid`, which cannot be relaxed per
+# module, so mirror the workspace lints here with `unsafe_code = "deny"`; that
+# still fails any unsafe code in this crate except in those two modules, which
+# opt out locally. All other lints are unchanged.
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"
