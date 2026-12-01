@@ -427,6 +427,9 @@ fn settings_page_opens_by_shortcut_changes_persist_and_returns_focus() {
     );
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
+    // Hosts running Omarchy have a fourth theme stop; this test asserts the
+    // three-stop control a non-Omarchy user sees.
+    rt.state.disable_omarchy_theme();
     rt.frame(0.0);
 
     // Typing focus is the invoker: the page must take it and give it back.
@@ -454,15 +457,15 @@ fn settings_page_opens_by_shortcut_changes_persist_and_returns_focus() {
         "Settings is no longer a dialog"
     );
 
-    // Theme lives on the Appearance tab (the third tab); it is a segmented
-    // control whose fourth segment is Light.
+    // Theme lives on the Appearance tab (the third tab). With no Omarchy
+    // palette the control has three stops, so Light is the last one.
     let (x, y) = rt.find("settings-tabs/segment2").expect("Appearance tab");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     for _ in 0..4 {
         rt.frame(1.0 / 60.0);
     }
-    let (x, y) = rt.find("settings-theme/segment3").expect("Light segment");
+    let (x, y) = rt.find("settings-theme/segment2").expect("Light segment");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);

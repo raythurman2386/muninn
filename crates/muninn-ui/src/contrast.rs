@@ -176,7 +176,10 @@ fn selected_surfaces(kit: &Kit) -> [Color; 2] {
 /// The colour `fg` must reach to clear `floor` on every surface: repair
 /// against whichever surface is worst, then verify, because moving an ink
 /// can change which surface is worst.
-fn on_surfaces(fg: Color, surfaces: &[Color], floor: f32) -> Color {
+///
+/// Public because the accent override ([`crate::accent::apply`]) repairs its
+/// inks against the same surfaces with the same rule.
+pub fn on_surfaces(fg: Color, surfaces: &[Color], floor: f32) -> Color {
     let mut fg = fg;
     for _ in 0..8 {
         let worst = surfaces

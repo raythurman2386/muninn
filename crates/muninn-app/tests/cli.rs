@@ -140,6 +140,85 @@ fn list_links_prints_sorted_referrer_target_lines() {
 }
 
 #[test]
+fn theme_flag_overrides_the_persisted_appearance_in_a_real_process() {
+    // Rune consumes `--theme` for its own tooling, so a unit test of `cli()`
+    // alone cannot catch the bug where the app never saw the flag. Drive the
+    // real binary and read the painted root fill from its headless tree.
+    let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
+    let dir = tmp.path().with_extension("theme-home");
+    let config = dir.join("config/muninn");
+    std::fs::create_dir_all(&config).expect("config dir");
+    std::fs::write(
+        config.join("settings.json"),
+        format!(
+            "{{\"theme\":\"dark\",\"last_vault\":\"{}\"}}",
+            tmp.path().display()
+        ),
+    )
+    .expect("settings");
+
+    let tree = |theme: &str| {
+        let path = dir.join(format!("{theme}.json"));
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_muninn"))
+            .args([
+                "--vault",
+                tmp.path().to_str().expect("utf8 vault"),
+                "--tree",
+                path.to_str().expect("utf8 tree"),
+                "--scene",
+                "notes",
+                "--size",
+                "800x600",
+                "--at",
+                "1",
+                "--theme",
+                theme,
+            ])
+            .env("HOME", &dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("MUNINN_OMARCHY_COLORS", "")
+            .output()
+            .expect("run binary");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let tree: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("tree")).expect("tree json");
+        tree["elements"]
+            .as_array()
+            .expect("elements")
+            .iter()
+            .find(|element| element["key"] == "root")
+            .and_then(|root| root["fill"].as_str())
+            .expect("root fill")
+            .to_owned()
+    };
+
+    assert_eq!(tree("dark"), "#161616ff");
+    assert_eq!(
+        tree("light"),
+        "#ffffffff",
+        "--theme light must win over saved dark"
+    );
+}
+
+#[test]
+fn an_invalid_theme_flag_is_rejected_by_the_app() {
+    let output = run(&["--theme=wobble"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--theme needs one of"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn help_names_the_new_commands() {
     let output = run(&["--help"]);
     let text = stdout(&output);

@@ -162,6 +162,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsAppearanceThemeTitle => "Tema",
         Key::SettingsAppearanceThemeFollowing => "Siguiendo el tema del sistema de Omarchy",
+        Key::SettingsAppearanceAccentTitle => "Color de acento",
+        Key::SettingsAppearanceAccentCaption => {
+            "Elige el color de acento de botones, anillos de foco y enlaces. Cada opción mantiene el texto y los iconos legibles en todas las superficies."
+        }
+        Key::SettingsAppearanceAccentBlue => "Azul",
+        Key::SettingsAppearanceAccentEmerald => "Esmeralda",
+        Key::SettingsAppearanceAccentAmber => "Ámbar",
+        Key::SettingsAppearanceAccentRose => "Rosa",
+        Key::SettingsAppearanceAccentViolet => "Violeta",
         Key::SettingsAppearanceLanguageTitle => "Idioma",
         Key::SettingsAppearanceLanguageCaption => {
             "La opción Sistema sigue el idioma de tu sistema operativo y recurre al inglés cuando ningún paquete de idioma coincide."

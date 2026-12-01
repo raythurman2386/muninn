@@ -36,10 +36,12 @@ expect "$css text/css" "$h" '^content-type: text/css'
 expect "$css immutable" "$h" '^cache-control: public, max-age=31536000, immutable'
 expect "$css gzip" "$h" '^content-encoding: gzip'
 
-h=$(hdr "$BASE/assets/fonts/InterVariable-latin.woff2")
-expect "font 200" "$h" '^HTTP/[0-9.]+ 200'
-expect "font font/woff2" "$h" '^content-type: font/woff2'
-expect "font cache 1h" "$h" '^cache-control: public, max-age=3600'
+for font in GeistVariable GeistMonoVariable; do
+  h=$(hdr "$BASE/assets/fonts/$font.woff2")
+  expect "$font 200" "$h" '^HTTP/[0-9.]+ 200'
+  expect "$font font/woff2" "$h" '^content-type: font/woff2'
+  expect "$font cache 1h" "$h" '^cache-control: public, max-age=3600'
+done
 
 h=$(hdr "$BASE/assets/img/dark/preview-1600.webp")
 expect "still image/webp" "$h" '^content-type: image/webp'

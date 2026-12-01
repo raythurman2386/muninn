@@ -35,13 +35,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use muninn_core::{Vault, parse_links};
+use muninn_ui::fonts::{FAMILIES, FONTS};
 use muninn_ui::{
     Mode, NativeAutostart, SHOW_SHORTCUT, Scope, Settings, SettingsTab, ShortcutPort, State,
     ThemeMode, TrayAction, TrayFactory, TrayPort, on_key, poll as poll_ui, tray_action, tray_spec,
     view,
 };
 use rune::AppSpec;
-use rune_theme_opencode as theme;
 
 mod fx;
 mod instance;
@@ -109,8 +109,11 @@ fn main() {
         }
         return;
     }
-    let args = rune::extra_args();
-    match cli(args) {
+    // Rune claims `--theme` for its own headless appearance flag, so it is not
+    // in `extra_args()`. Muninn's session override needs the raw arguments;
+    // the app's other flags are there too, so one parse sees all of them.
+    let args = raw_args();
+    match cli(&args) {
         Cli::Check(path) => {
             let mut out = std::io::stdout().lock();
             std::process::exit(check_vault(&path, &mut out));
@@ -128,14 +131,14 @@ fn main() {
             *THEME.lock().expect("theme lock") = session_theme;
         }
     }
-    TRACE.store(has_flag(args, "--trace-autosave"), Ordering::Relaxed);
+    TRACE.store(has_flag(&args, "--trace-autosave"), Ordering::Relaxed);
     let headless = rune::is_headless();
     // #42: one windowed Muninn per session. Taken before Rune or a GPU
     // context starts, so a second launch exits at once; held until exit.
-    let instance = if headless || has_flag(args, "--new-instance") {
+    let instance = if headless || has_flag(&args, "--new-instance") {
         None
     } else {
-        claim_instance(args)
+        claim_instance(&args)
     };
     // Match the shipped `muninn.desktop` (`StartupWMClass` + hicolor icon) so
     // the OS can associate this window with the logo.
@@ -148,8 +151,8 @@ fn main() {
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
     let spec = AppSpec::<State> {
-        fonts: theme::FONTS,
-        families: theme::FAMILIES,
+        fonts: FONTS,
+        families: FAMILIES,
         min_size: Some((840.0, 560.0)),
         scenes: scenes(),
         poll: Some(poll),
@@ -489,6 +492,14 @@ fn cli(args: &[String]) -> Cli {
     Cli::Run(theme)
 }
 
+/// Every process argument, including the flags Rune parses for itself.
+fn raw_args() -> Vec<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|arg| arg == flag)
 }
@@ -503,12 +514,12 @@ fn flag_value(args: &[String], flag: &str) -> Result<Option<PathBuf>, String> {
                 Some(value) if !value.starts_with('-') && !value.is_empty() => {
                     Ok(Some(PathBuf::from(value)))
                 }
-                _ => Err(format!("{flag} needs a vault folder")),
+                _ => Err(format!("{flag} needs a value")),
             };
         }
         if let Some(value) = args[i].strip_prefix(&joined) {
             return if value.is_empty() {
-                Err(format!("{flag} needs a vault folder"))
+                Err(format!("{flag} needs a value"))
             } else {
                 Ok(Some(PathBuf::from(value)))
             };

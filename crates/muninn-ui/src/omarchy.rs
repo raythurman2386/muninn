@@ -9,9 +9,9 @@
 //!
 //! When the file is missing or unparsable — the app is not running under
 //! Omarchy — the callers fall back to `rune-theme-opencode`, so non-Omarchy
-//! systems see no change. Fonts, type scale, radii, motion and glyphs stay
-//! the OpenCode theme's in both cases; only the [`Kit`] palette follows
-//! Omarchy. Set `MUNINN_OMARCHY_COLORS` to a palette file (or `""` to
+//! systems see no change. Muninn's own fonts (see [`crate::fonts`]), the
+//! OpenCode type scale, radii, motion and glyphs stay the same in both cases;
+//! only the [`Kit`] palette follows Omarchy. Set `MUNINN_OMARCHY_COLORS` to a palette file (or `""` to
 //! disable) to override the path, e.g. in tests.
 
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ use rune::Color;
 use rune_kit::{Kit, PaletteFocus, PaletteSeed, StateColors};
 
 use crate::State;
+use crate::accent::AccentChoice;
 use crate::contrast::mix_oklab;
 use crate::settings::ThemeMode;
 
@@ -257,25 +258,39 @@ pub fn signature(_path: &std::path::Path) -> (Option<SystemTime>, u64, u64) {
     (None, 0, 0)
 }
 
-/// Whether the window is currently following the shared Omarchy palette:
-/// Omarchy mode, lookup enabled, and the file yields a kit. The theme button
-/// hides in exactly this state — Omarchy is the system theme, not a switcher
-/// stop; the switcher only appears for diverged or non-Omarchy sessions.
+/// Whether a usable shared palette is present for this session: lookup is
+/// enabled and the file parses into a kit. `None` from [`load`] is the normal
+/// non-Omarchy case. Used to hide Omarchy from every switcher surface — the
+/// button, its label, and the Settings segmented control.
 #[must_use]
-pub fn is_following(s: &State) -> bool {
-    s.theme == ThemeMode::Omarchy
-        && !s.omarchy_disabled
+pub fn available(s: &State) -> bool {
+    !s.omarchy_disabled
         && load(&s.omarchy_path)
             .and_then(|colors| colors.kit())
             .is_some()
+}
+
+/// Whether the window is currently following the shared Omarchy palette:
+/// Omarchy mode and a usable palette file. The theme button hides in exactly
+/// this state — Omarchy is the system theme, not a switcher stop; the switcher
+/// only appears for diverged or non-Omarchy sessions.
+#[must_use]
+pub fn is_following(s: &State) -> bool {
+    s.theme == ThemeMode::Omarchy && available(s)
 }
 
 /// The owned [`Kit`] for the current theme choice. OpenCode's light/dark kits
 /// are `&'static`; the Omarchy kit is built on the fly, hence an owned value.
 /// Every kit is repaired to the WCAG floors first (#72): the dependency's
 /// palette is not ours to edit, and an Omarchy theme can be arbitrarily dim.
+/// The user's accent is applied to OpenCode and follow-system kits. A kit
+/// followed from Omarchy keeps its own accent so the shared theme stays
+/// cohesive — Omarchy already carries a complete palette.
 #[must_use]
 pub fn resolve_kit(s: &State, system_dark: bool) -> Kit {
+    // One lookup: a followed Omarchy palette owns its accent; every other
+    // source (including Omarchy mode with no palette) uses the user's pick.
+    let accent = (!is_following(s)).then_some(s.accent);
     let kit = match s.theme {
         ThemeMode::Dark => rune_theme_opencode::kit(true).clone(),
         ThemeMode::Light => rune_theme_opencode::kit(false).clone(),
@@ -284,17 +299,24 @@ pub fn resolve_kit(s: &State, system_dark: bool) -> Kit {
             if !s.omarchy_disabled
                 && let Some(kit) = load(&s.omarchy_path).and_then(|colors| colors.kit())
             {
-                return legible(kit);
+                return legible(kit, accent);
             }
             rune_theme_opencode::kit(system_dark).clone()
         }
     };
-    legible(kit)
+    legible(kit, accent)
 }
 
-/// [`resolve_kit`]'s last step: raise secondary and status inks to the WCAG
-/// floors the audit measured them below.
-fn legible(mut kit: Kit) -> Kit {
+/// [`resolve_kit`]'s last step: put the user's accent on the kit when it is
+/// ours to set, then raise secondary and status inks to the WCAG floors the
+/// audit measured them below. `None` means the kit's own accent is preserved
+/// (a followed Omarchy palette). `kit.dark` is the appearance the kit actually
+/// resolved to, so an accent's dark/light ink follows it.
+fn legible(mut kit: Kit, accent: Option<AccentChoice>) -> Kit {
+    let dark = kit.dark;
+    if let Some(choice) = accent {
+        crate::accent::apply(&mut kit, choice, dark);
+    }
     crate::contrast::enforce_kit(&mut kit);
     kit
 }
@@ -302,9 +324,17 @@ fn legible(mut kit: Kit) -> Kit {
 /// Version key for `rune::memo` call sites that paint from the kit: content
 /// changes (preview, graph grid) must rebuild when the palette changes, and
 /// the memo's own environment join only covers `system_dark`.
+///
+/// The first field packs the palette source and the accent choice
+/// (`theme.id() * 8 + accent.id()`, both small enums), so switching accent
+/// rebuilds every memo that paints from the kit just as switching theme does.
 #[must_use]
 pub fn kit_id(s: &State, effective_dark: bool) -> (u8, u64, bool) {
-    (s.theme.id(), s.omarchy_rev, effective_dark)
+    (
+        s.theme.id() * 8 + s.accent.id(),
+        s.omarchy_rev,
+        effective_dark,
+    )
 }
 
 #[cfg(test)]
@@ -403,6 +433,30 @@ green = "#064e3b"
             OmarchyColors::parse("background = \"#141414\"\nforeground = \"#e1e1e1\"\n")
                 .expect("parse");
         assert!(no_accent.kit().is_none());
+    }
+
+    #[test]
+    fn accent_changes_the_resolved_kit_and_its_memo_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "muninn-accent-kit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let mut s = State::with_state_home(dir.clone(), dir.join("state"));
+        s.disable_omarchy_theme();
+        s.theme = ThemeMode::Dark;
+        s.accent = AccentChoice::Blue;
+        let blue = resolve_kit(&s, true);
+        let blue_id = kit_id(&s, true);
+        s.accent = AccentChoice::Emerald;
+        let emerald = resolve_kit(&s, true);
+        assert_ne!(blue.c.bg_accent, emerald.c.bg_accent);
+        assert_eq!(emerald.c.bg_accent, AccentChoice::Emerald.surface());
+        assert_ne!(blue_id, kit_id(&s, true), "memo paints must rebuild");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

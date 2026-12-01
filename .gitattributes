@@ -11,7 +11,9 @@
 *.webp binary
 *.avif binary
 *.woff2 binary
-# Upstream font licences are kept byte-for-byte (CRLF).
-site/assets/fonts/*-LICENSE.txt -text
+*.ttf binary
+# Upstream font licences are kept byte-for-byte.
+site/public/assets/fonts/*-LICENSE.txt -text
+assets/fonts/*-OFL.txt -text
 # Kanban fixtures keep CRLF, a byte-order mark and a missing final newline.
 crates/muninn-core/tests/fixtures/kanban/** -text
