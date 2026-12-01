@@ -8,6 +8,9 @@ Limits: description 10,000 characters (plain text, no URLs), short description 1
 keywords up to 7, 40 characters each. Privacy policy URL goes in the listing's Properties page:
 `https://muninn.ravenwoodsoftware.dev/privacy/`.
 
+The public listing is not live yet, so the website/README currently say "listing pending". Once
+the Store URL resolves, replace those notes with `https://apps.microsoft.com/detail/9N74QH5Q77TR`.
+
 At least one screenshot is required, 1366×768 or larger PNG, uploaded for each language. The
 `docs/*.png` stills are 2360×1560; resize or recapture at 1366×768 before uploading.
 
