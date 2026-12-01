@@ -101,6 +101,9 @@ foreach ($scale in $scales) {
     Save-Scaled -Name $name -Width $w -Height $h -Crop
 }
 
+# Microsoft Store listing tile icon (square, 300x300).
+Save-Scaled -Name 'StoreTile-300x300' -Width 300 -Height 300
+
 # Taskbar / Start use exact target sizes, in both plated and unplated forms.
 foreach ($size in @(16, 24, 32, 48, 256)) {
     Save-Scaled -Name "Square44x44Logo.targetsize-$size" -Width $size -Height $size
