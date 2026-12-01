@@ -13,8 +13,9 @@
 //! A missing last vault folder is created empty on first run.
 //!
 //! `--check` and `--list-links` are headless vault inspectors; they return
-//! before any Rune window or GPU context exists. `--trace` adds every autosave
-//! tick to `$XDG_STATE_HOME/muninn/session.log`. `--theme omarchy|system|dark|light`
+//! before any Rune window or GPU context exists. `--trace-autosave` adds every
+//! autosave tick to `$XDG_STATE_HOME/muninn/session.log` (bare `--trace` is
+//! Rune's own tooling flag and takes a file). `--theme omarchy|system|dark|light`
 //! overrides the persisted theme for this session only (Omarchy is the
 //! default: follow the shared Omarchy palette, else the system appearance).
 //!
@@ -61,8 +62,8 @@ fn is_packaged() -> bool {
     false
 }
 
-/// `--trace` is parsed before Rune starts, but `init` is a plain function
-/// pointer; this carries the flag between them.
+/// `--trace-autosave` is parsed before Rune starts, but `init` is a plain
+/// function pointer; this carries the flag between them.
 static TRACE: AtomicBool = AtomicBool::new(false);
 
 /// `--theme` is carried the same way: an unsaved session override that does
@@ -127,7 +128,7 @@ fn main() {
             *THEME.lock().expect("theme lock") = session_theme;
         }
     }
-    TRACE.store(has_flag(args, "--trace"), Ordering::Relaxed);
+    TRACE.store(has_flag(args, "--trace-autosave"), Ordering::Relaxed);
     let headless = rune::is_headless();
     // #42: one windowed Muninn per session. Taken before Rune or a GPU
     // context starts, so a second launch exits at once; held until exit.
@@ -523,7 +524,7 @@ fn print_help(out: &mut impl std::io::Write) {
         "Muninn {} — a local-first Markdown vault\n\
          \n\
          Usage:\n  \
-         muninn [--vault PATH] [--trace] [--theme omarchy|system|dark|light] [--new-instance]\n  \
+         muninn [--vault PATH] [--trace-autosave] [--theme omarchy|system|dark|light] [--new-instance]\n  \
          muninn --check <vault>\n  \
          muninn --list-links <vault>\n  \
          muninn --help\n  \
@@ -532,7 +533,7 @@ fn print_help(out: &mut impl std::io::Write) {
          Options:\n  \
          --vault PATH     Open this vault (else $MUNINN_VAULT, the last vault, ~/Muninn)\n  \
          --theme MODE     Session theme override: omarchy (default), system, dark, light\n  \
-         --trace          Log every autosave tick to the session log\n  \
+         --trace-autosave Log every autosave tick to the session log\n  \
          --new-instance   Start a separate app even when Muninn is already running\n  \
          --check          Headless: exit 0 if clean, 1 for broken links/duplicates, 2 if unreadable\n  \
          --list-links     Headless: one `referrer -> target` line per wikilink, sorted\n  \

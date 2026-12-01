@@ -936,7 +936,7 @@ pub struct State {
     pub vault_field: TextEdit,
     /// X-01: append-only session log (`$XDG_STATE_HOME/muninn/session.log`).
     pub(crate) log_path: PathBuf,
-    /// X-01: `--trace` logs every autosave tick as well as the normal events.
+    /// X-01: `--trace-autosave` logs every autosave tick as well as the normal events.
     pub trace: bool,
     /// DES-03: `MUNINN_REDUCED_MOTION=1` was set at startup. It forces
     /// reduced motion on whatever the Settings choice is; read the resolved
@@ -1937,7 +1937,7 @@ impl State {
     #[cfg(not(feature = "native"))]
     pub(crate) fn log_event(&self, _event: &str, _detail: &str) {}
 
-    /// Log a verbose event only with `--trace`.
+    /// Log a verbose event only with `--trace-autosave`.
     pub fn trace_log(&self, event: &str, detail: &str) {
         if self.trace {
             self.log_event(event, detail);
