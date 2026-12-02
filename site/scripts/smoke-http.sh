@@ -25,6 +25,7 @@ expect "/ no server version" "$h" '^server: nginx\s*$'
 body=$(curl -sS "$BASE/")
 expect "/ is the Astro build" "$body" '/_astro/[^"]+\.css'
 expect "/ has the Umami tag once" "$(grep -o 'umami-app.ravenwoodsoftware.dev/script.js' <<<"$body" | wc -l)" '^1$'
+expect "/ links the Microsoft Store" "$body" 'apps.microsoft.com/detail/9N74QH5Q77TR'
 
 h=$(hdr -H 'Accept-Encoding: gzip' "$BASE/")
 expect "/ gzip" "$h" '^content-encoding: gzip'
@@ -181,6 +182,7 @@ expect "/download/ 200" "$h" '^HTTP/[0-9.]+ 200'
 expect "/download/ text/html" "$h" '^content-type: text/html'
 download=$(curl -sS "$BASE/download/")
 expect "/download/ has the heading" "$download" 'Download Muninn'
+expect "/download/ links the Microsoft Store" "$download" 'apps.microsoft.com/detail/9N74QH5Q77TR'
 expect "/download/ names the Linux glibc requirement" "$download" 'glibc 2.35'
 expect "/download/ says Ubuntu 22.04 can run both builds" "$download" 'Ubuntu 22.04 LTS and newer can run both builds'
 expect "/download/ has a checksum" "$download" 'SHA-256'
