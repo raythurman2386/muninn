@@ -146,7 +146,7 @@ fn help_names_the_new_commands() {
     assert_eq!(output.status.code(), Some(0));
     assert!(text.contains("--check"), "{text}");
     assert!(text.contains("--list-links"), "{text}");
-    assert!(text.contains("--trace"), "{text}");
+    assert!(text.contains("--trace-autosave"), "{text}");
     assert!(text.contains("--new-instance"), "{text}");
 }
 
@@ -242,7 +242,7 @@ fn a_missing_check_path_prints_our_usage() {
     assert_eq!(output.status.code(), Some(2));
     assert!(text.contains("--check"), "{text}");
     assert!(text.contains("--list-links"), "{text}");
-    assert!(text.contains("--trace"), "{text}");
+    assert!(text.contains("--trace-autosave"), "{text}");
 }
 
 /// GK MF-C (#43): `--version` / `-V` print `muninn <version>` and exit 0
