@@ -581,11 +581,70 @@ fn the_picker_lists_system_and_every_shipped_endonym() {
     });
     frame(&mut rt);
     assert!(!rt.state.language_select_open, "Escape closes the listbox");
+    assert!(
+        rt.state.settings_open,
+        "Escape peels the listbox, not the Settings page under it"
+    );
     assert_eq!(
         rt.state.ui_language(),
         LanguageChoice::Language(Lang::Es),
         "Escape keeps the previous choice"
     );
+}
+
+#[test]
+fn leaving_appearance_never_leaves_a_stale_language_listbox() {
+    let _guard = LanguageGuard::enter();
+    let (_vault, config, _state_home, state) = fixture("picker-lifecycle");
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        s.open_settings();
+        s.set_settings_tab(SettingsTab::Appearance);
+    });
+    frame(&mut rt);
+
+    let open = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find("settings-language").expect("language trigger");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame(rt);
+        assert!(rt.state.language_select_open);
+    };
+
+    // Switching tabs closes the listbox with the page that owned it.
+    open(&mut rt);
+    rt.update(|s, _| s.set_settings_tab(SettingsTab::Vaults));
+    frame(&mut rt);
+    assert!(
+        !rt.state.language_select_open,
+        "tab switch closes the listbox"
+    );
+
+    // Closing Settings closes it too, and reopening Appearance does not
+    // resurrect it from a stale flag.
+    rt.update(|s, _| s.set_settings_tab(SettingsTab::Appearance));
+    frame(&mut rt);
+    open(&mut rt);
+    rt.update(|s, _| s.close_settings());
+    frame(&mut rt);
+    assert!(
+        !rt.state.language_select_open,
+        "closing Settings closes the listbox"
+    );
+    rt.update(|s, _| {
+        s.open_settings();
+        s.set_settings_tab(SettingsTab::Appearance);
+    });
+    frame(&mut rt);
+    assert!(
+        rt.find("settings-language-content").is_none(),
+        "the listbox stays closed when Appearance is reopened"
+    );
+
+    let _ = fs::remove_dir_all(config);
 }
 
 #[test]
