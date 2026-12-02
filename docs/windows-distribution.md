@@ -273,12 +273,12 @@ Pattern from `release/0.12.3` (#344 → `v0.12.3`) and `post/0.12.3` (#345):
 
 The Store submission itself stays manual and is not part of the workflow: see S4 above.
 
-**Status:** PR #346 was merged, `v0.13.0` was tagged and its Release workflow completed successfully
-with 12 assets including `Muninn-0.13.0.0-x64-unsigned-store.msix`. The post-tag PR (#347) refreshes
-the site snapshot and AUR recipe. **It does not add the Store link yet:** on 2026-11-30
-<https://apps.microsoft.com/detail/9N74QH5Q77TR> returned HTTP 410 (`ProductNotFound`), so the
-listing is not public. Add the link (README row, `/download/` callout, landing-page note) when that
-URL resolves; the README carries a "listing pending" row until then.
+**Status (2026-12-02):** PR #346 was merged and `v0.13.0` shipped 12 assets including
+`Muninn-0.13.0.0-x64-unsigned-store.msix`; the post-tag PR (#347) refreshed the site snapshot and AUR
+recipe. **The Store listing is live:** <https://apps.microsoft.com/detail/9N74QH5Q77TR> resolves and
+shows **Muninn Notes**, so the README row, the `/download/` callout and the landing-page note carry
+the link (the three edits deferred on 2026-11-30 when the URL still returned HTTP 410). Remaining:
+the clean-VM install/uninstall matrix and Store-managed updates, tracked in #349.
 
 ## 8. References
 
