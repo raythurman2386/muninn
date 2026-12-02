@@ -31,14 +31,14 @@ body:has(.download-page) .nav a[aria-current="page"] { color: var(--text-base); 
   text-wrap: balance;
 }
 .download-lede {
-  margin: 20px 0 0;
+  margin: 18px 0 0;
   color: var(--text-muted);
   font-size: clamp(16px, 1.6vw, 18px);
   line-height: 1.6;
   text-wrap: pretty;
 }
 .download-meta {
-  margin: 16px 0 0;
+  margin: 14px 0 0;
   color: var(--text-muted);
   font-size: 14px;
 }
@@ -46,12 +46,12 @@ body:has(.download-page) .nav a[aria-current="page"] { color: var(--text-base); 
 
 .callouts {
   display: grid;
-  gap: 12px;
-  margin: 0 0 clamp(32px, 5vw, 56px);
+  gap: 10px;
+  margin: 0 0 clamp(28px, 4vw, 44px);
 }
 .callout {
   margin: 0;
-  padding: 16px 18px;
+  padding: 14px 16px;
   border: 1px solid var(--border-base);
   border-radius: var(--r-lg);
   background: var(--layer-01);

@@ -26,6 +26,7 @@ body=$(curl -sS "$BASE/")
 expect "/ is the Astro build" "$body" '/_astro/[^"]+\.css'
 expect "/ has the Umami tag once" "$(grep -o 'umami-app.ravenwoodsoftware.dev/script.js' <<<"$body" | wc -l)" '^1$'
 expect "/ links the Microsoft Store" "$body" 'apps.microsoft.com/detail/9N74QH5Q77TR'
+expect "/ Windows tile links to the Store" "$body" 'href="https://apps.microsoft.com/detail/9N74QH5Q77TR"[^>]*>.*Microsoft Store'
 
 h=$(hdr -H 'Accept-Encoding: gzip' "$BASE/")
 expect "/ gzip" "$h" '^content-encoding: gzip'
@@ -88,6 +89,7 @@ expect "404 is branded" "$body404" 'Page not found'
 h=$(hdr "$BASE/")
 expect "/ CSP header" "$h" '^content-security-policy:'
 expect "/ CSP default-src self" "$h" "content-security-policy:.*default-src 'self'"
+if grep -qi 'unsafe-inline' <<<"$h"; then echo "FAIL / CSP has no unsafe-inline"; fail=1; else echo "ok   / CSP has no unsafe-inline"; fi
 if grep -qiE "content-security-policy:.*unsafe-inline" <<<"$h"; then echo "FAIL / CSP contains unsafe-inline"; fail=1; else echo "ok   / CSP has no unsafe-inline"; fi
 expect "/ CSP allows Umami" "$h" "content-security-policy:.*umami-app\\.ravenwoodsoftware\\.dev"
 expect "/ permissions-policy" "$h" '^permissions-policy: camera=\(\), microphone=\(\), geolocation=\(\), payment=\(\), usb=\(\)'
@@ -183,6 +185,7 @@ expect "/download/ text/html" "$h" '^content-type: text/html'
 download=$(curl -sS "$BASE/download/")
 expect "/download/ has the heading" "$download" 'Download Muninn'
 expect "/download/ links the Microsoft Store" "$download" 'apps.microsoft.com/detail/9N74QH5Q77TR'
+expect "/download/ has the Store badge" "$download" '/assets/img/ms-store-badge-(dark|light)\.svg'
 expect "/download/ names the Linux glibc requirement" "$download" 'glibc 2.35'
 expect "/download/ says Ubuntu 22.04 can run both builds" "$download" 'Ubuntu 22.04 LTS and newer can run both builds'
 expect "/download/ has a checksum" "$download" 'SHA-256'

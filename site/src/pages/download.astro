@@ -58,9 +58,6 @@ function kindLabel(kind: string, name: string): string {
 
       <div class="callouts">
         <p class="callout">
-          <strong>Windows users:</strong> install <a href="https://apps.microsoft.com/detail/9N74QH5Q77TR">Muninn Notes from the Microsoft Store</a> for a signed, one-click install with automatic updates. The portable zip below stays available.
-        </p>
-        <p class="callout">
           <strong>Linux x86_64 and arm64 need glibc 2.35 or newer.</strong>{' '}Ubuntu 22.04 LTS and newer can run both builds.
           On a system that is too old, or on any other platform, <a href={SOURCE_URL}>build from source</a>.
         </p>
@@ -79,6 +76,19 @@ function kindLabel(kind: string, name: string): string {
               <span class="os-detected" data-detected-label hidden>Your system</span>
             </div>
             {card.notes.map((note) => <p class="os-note">{note}</p>)}
+            {card.id === 'windows-x86_64' && (
+              <article class="asset asset-recommended">
+                <p class="recommended-label">Recommended</p>
+                <p class="asset-name">Muninn Notes — signed, auto-updating install</p>
+                <div class="store-badge">
+                  <a class="store-badge" href="https://apps.microsoft.com/detail/9N74QH5Q77TR" aria-label="Get Muninn Notes from the Microsoft Store">
+                          <img class="only-dark" src="/assets/img/ms-store-badge-dark.svg" width="161" height="44" alt="">
+                          <img class="only-light" src="/assets/img/ms-store-badge-light.svg" width="161" height="44" alt="">
+                        </a>
+                </div>
+                <p class="os-note">The portable <code>.zip</code> below is the same app, without a Store install.</p>
+              </article>
+            )}
             {card.assets.map((asset) => {
               const verify = sha256sumCommand(asset);
               const label = kindLabel(asset.kind, asset.name);

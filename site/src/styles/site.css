@@ -107,8 +107,8 @@ h1 .soft { color: var(--text-muted); }
 .lede { margin: 28px auto 0; max-width: 620px; color: var(--text-muted); font-size: clamp(17px, 1.6vw, 19px); line-height: 1.6; text-wrap: pretty; }
 .lede code { font-size: 0.84em; }
 
-.cta { margin-top: 36px; display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; align-items: center; }
-.downloads { display: flex; gap: 8px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; justify-content: center; }
+.cta { margin-top: 36px; display: flex; flex-direction: column; gap: 18px; align-items: center; }
+.downloads { display: flex; gap: 10px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; justify-content: center; }
 .dl {
   display: inline-flex; align-items: center; gap: 10px; height: 44px; padding: 0 14px 0 16px;
   border: 1px solid var(--border-strong); border-radius: var(--r-lg);
@@ -126,7 +126,10 @@ h1 .soft { color: var(--text-muted); }
 .btn-primary { background: var(--bg-inverse); color: var(--text-inverse); }
 .btn-primary:hover { opacity: 0.88; }
 .btn-primary:active { transform: translateY(1px); }
-.dl-note { margin: 18px auto 0; max-width: 560px; color: var(--text-muted); font-size: 14px; line-height: 1.55; }
+.dl-note { margin: 20px auto 0; max-width: 640px; color: var(--text-muted); font-size: 14px; line-height: 1.6; }
+.dl-subnote { margin-top: 10px; color: var(--text-faint); font-size: 13px; }
+.dl-source { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--border-base); border-radius: var(--r-md); color: var(--text-muted); font-size: 13px; text-decoration: none; }
+.dl-source:hover { background: var(--hover); color: var(--text-base); }
 
 /* Product frames */
 .frame { margin: 0; }
@@ -359,4 +362,28 @@ body:has(.not-found) main {
   margin: 32px auto 0;
   display: flex;
   justify-content: center;
+}
+
+.store-badge {
+  display: inline-block;
+  line-height: 0;
+}
+
+.store-badge img {
+  display: block;
+  width: auto;
+  height: 44px;
+}
+
+.asset-recommended {
+  border-color: var(--accent, #4a90d9);
+}
+
+.recommended-label {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent, #4a90d9);
 }
