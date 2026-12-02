@@ -36,6 +36,7 @@ use muninn_i18n::{Key as TextKey, Lang, LocaleTag, t};
 
 use crate::BoardSession;
 use crate::BoardView;
+use crate::accent::AccentChoice;
 
 use crate::{Mode, Scope};
 
@@ -107,17 +108,24 @@ impl ThemeMode {
         }
     }
 
-    /// The next mode for the theme button's cycle: System → Dark → Light →
-    /// System. Omarchy is the system default, not a switcher stop; from
-    /// Omarchy the cycle diverges to System.
+    /// Choices when no Omarchy palette is available: the shared file is just
+    /// the system appearance in that case, so Omarchy is not a switcher stop.
+    pub const WITHOUT_OMARCHY: [ThemeMode; 3] =
+        [ThemeMode::Follow, ThemeMode::Dark, ThemeMode::Light];
+
+    /// The next stop for the theme button, from the same table the Settings
+    /// segmented control shows. When no Omarchy palette exists, Omarchy is
+    /// absent from the table, so the first click reaches a real choice (Dark)
+    /// instead of a no-op System stop.
     #[must_use]
-    pub fn next(self) -> ThemeMode {
-        match self {
-            ThemeMode::Omarchy => ThemeMode::Follow,
-            ThemeMode::Follow => ThemeMode::Dark,
-            ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Follow,
-        }
+    pub fn next_visible(self, omarchy_available: bool) -> ThemeMode {
+        let stops: &[ThemeMode] = if omarchy_available {
+            &Self::ALL
+        } else {
+            &Self::WITHOUT_OMARCHY
+        };
+        let at = stops.iter().position(|mode| *mode == self).unwrap_or(0);
+        stops[(at + 1) % stops.len()]
     }
 
     #[must_use]
@@ -679,6 +687,9 @@ impl GraphEffectIntensity {
 pub struct Settings {
     /// Which palette the window follows; restored by [`State`](crate::State).
     pub theme: ThemeMode,
+    /// Settings › Appearance › Accent. Defaults to [`AccentChoice::Blue`], so
+    /// old files and fresh installs keep today's accent tokens.
+    pub accent: AccentChoice,
     /// Collapsed sidebar folders (vault-relative, `""` for the root).
     pub collapsed: Vec<String>,
     /// Most recently opened vault, if any.
@@ -770,6 +781,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Omarchy,
+            accent: AccentChoice::Blue,
             collapsed: Vec::new(),
             last_vault: None,
             selected_rel: None,
@@ -871,6 +883,7 @@ impl Settings {
         };
         let mut value = json!({
             "theme": self.theme.as_key(),
+            "accent": self.accent.as_key(),
             "collapsed": self.collapsed,
             "last_vault": self
                 .last_vault
@@ -936,6 +949,7 @@ impl Settings {
     fn from_value(value: &Value) -> Settings {
         let mut settings = Settings {
             theme: parse_theme_mode(value.get("theme").and_then(Value::as_str)),
+            accent: AccentChoice::from_key(value.get("accent").and_then(Value::as_str)),
             ..Settings::default()
         };
         if let Some(items) = value.get("collapsed").and_then(Value::as_array) {
@@ -1226,6 +1240,7 @@ mod tests {
         let home = temp_config("round-trip");
         let settings = Settings {
             theme: ThemeMode::Dark,
+            accent: AccentChoice::Emerald,
             collapsed: vec!["folder".to_owned(), String::new()],
             last_vault: Some(PathBuf::from("/tmp/notes")),
             selected_rel: Some("folder/Alpha.md".to_owned()),
@@ -1343,6 +1358,46 @@ mod tests {
         assert_eq!(empty.skip_version, None);
         assert_eq!(empty.update_etag, None);
         assert_eq!(empty.update_failures, u32::MAX);
+    }
+
+    #[test]
+    fn accent_defaults_to_blue_and_old_files_keep_it() {
+        assert_eq!(Settings::default().accent, AccentChoice::Blue);
+        let old = Settings::from_value(&serde_json::json!({ "theme": "dark" }));
+        assert_eq!(old.accent, AccentChoice::Blue);
+        // A wrong type, an empty string and a value from a newer build all
+        // decode as Blue rather than refusing to start.
+        for value in [
+            serde_json::json!({ "accent": "teal" }),
+            serde_json::json!({ "accent": "" }),
+            serde_json::json!({ "accent": 3 }),
+            serde_json::json!({ "accent": null }),
+        ] {
+            assert_eq!(
+                Settings::from_value(&value).accent,
+                AccentChoice::Blue,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn accent_round_trips_through_disk() {
+        let home = temp_config("accent");
+        for choice in AccentChoice::ALL {
+            let settings = Settings {
+                accent: choice,
+                ..Settings::default()
+            };
+            settings.save_to(&home).expect("save");
+            let text = fs::read_to_string(settings_path(&home)).expect("read");
+            assert!(
+                text.contains(&format!("\"accent\": \"{}\"", choice.as_key())),
+                "{text}"
+            );
+            assert_eq!(Settings::load_from(&home).accent, choice);
+        }
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -1928,6 +1983,18 @@ mod tests {
         // Without a store the model stays in memory and the save succeeds: a
         // settings write must never interrupt editing.
         assert!(web_save(None, &settings).is_ok());
+    }
+
+    #[test]
+    fn theme_cycle_skips_omarchy_when_there_is_no_palette() {
+        assert_eq!(ThemeMode::Omarchy.next_visible(false), ThemeMode::Dark);
+        assert_eq!(ThemeMode::WITHOUT_OMARCHY.len(), 3);
+        assert_eq!(ThemeMode::Follow.next_visible(false), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.next_visible(false), ThemeMode::Light);
+        assert_eq!(ThemeMode::Light.next_visible(false), ThemeMode::Follow);
+        // With a palette, the button disappears while following; the cycle
+        // still names its stops for completeness.
+        assert_eq!(ThemeMode::Omarchy.next_visible(true), ThemeMode::Follow);
     }
 
     #[test]

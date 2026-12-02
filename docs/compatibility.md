@@ -131,7 +131,7 @@ All flags below are parsed in `crates/muninn-app/src/main.rs` and guarded by
 | `--list-links <vault>` | Exit **0** with one sorted `referrer -> target` line per wikilink, unresolved targets prefixed `missing:`; exit **2** on an unreadable vault. |
 | `--vault PATH` | Open this vault (wins over `$MUNINN_VAULT`, the last vault and `~/Muninn`). |
 | `--theme omarchy\|system\|dark\|light` | Session-only theme override; does not change the persisted preference. |
-| `--trace` | Add autosave ticks to the session log. |
+| `--trace-autosave` | Add autosave ticks to the session log. Bare `--trace` is Rune's own `--trace FILE` tooling flag. |
 | `--new-instance` | Start a second app even when one is already running. |
 | Bad/missing value for `--theme`, `--check` or `--list-links` | Print help on stderr and exit **2** (`Cli::Error` in `main.rs`; test `a_missing_check_path_prints_our_usage`). |
 

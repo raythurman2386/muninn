@@ -46,7 +46,6 @@ muninn-sync = { workspace = true, default-features = false, features = ["web"] }
 # the slice-5 gate measures. `hot` and `native-file-dialog` stay off (off by
 # default) so no devtools or native dialog code reaches the bundle.
 rune = { workspace = true, features = ["webgl"], optional = true }
-rune-theme-opencode = { workspace = true, optional = true }
 # The spec Rune's own wasm crates resolve (Cargo.lock: 0.2.130); the build
 # script reads the exact version from the lock and checks the CLI matches.
 wasm-bindgen = "0.2"
@@ -100,7 +99,7 @@ workspace = true
 # The sync worker crate turns it off and enables `worker` instead, which keeps
 # the page's UI and Rune out of the worker's wasm.
 default = ["page"]
-page = ["dep:muninn-ui", "dep:rune", "dep:rune-theme-opencode"]
+page = ["dep:muninn-ui", "dep:rune"]
 # Compile the browser sync worker's shared surface (slice 8a): sync XHR, the
 # OPFS state home, the Atomics sleeper, the run Web Lock and the shared OPFS
 # primitives. Off by default so the page bundle does not carry machinery it

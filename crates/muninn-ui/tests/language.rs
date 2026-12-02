@@ -21,7 +21,7 @@ use muninn_ui::{
     LanguageChoice, Settings, SettingsTab, State, TRAY_SHOW, TrayFactory, TrayPort, on_key, poll,
     tray_supported, view,
 };
-use rune::{Env, Runtime, TrayItem};
+use rune::{Env, Key as RuneKey, KeyEvent, Mods, Runtime, TrayItem};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 static LANGUAGE: Mutex<()> = Mutex::new(());
@@ -437,7 +437,7 @@ fn set_ui_language_flips_both_seams_persists_and_redraws() {
 #[test]
 fn the_picker_lists_system_and_every_shipped_endonym() {
     let _guard = LanguageGuard::enter();
-    let (_vault, _config, _state_home, state) = fixture("picker");
+    let (_vault, config, _state_home, state) = fixture("picker");
     let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
@@ -450,7 +450,23 @@ fn the_picker_lists_system_and_every_shipped_endonym() {
 
     assert!(
         rt.find("settings-language").is_some(),
-        "the Appearance tab has a language control"
+        "the Appearance tab has a language dropdown trigger"
+    );
+    assert!(
+        rt.find("settings-language-trigger").is_some(),
+        "the trigger carries the Select's anchor key"
+    );
+    let (x, y) = rt.find("settings-language").expect("language trigger");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frame(&mut rt);
+    assert!(
+        rt.state.language_select_open,
+        "pressing the trigger opens the listbox"
+    );
+    assert!(
+        rt.find("settings-language-content").is_some(),
+        "the listbox is mounted at the root"
     );
     let texts = drawn(&rt);
     assert!(
@@ -489,15 +505,146 @@ fn the_picker_lists_system_and_every_shipped_endonym() {
         "the Portuguese pack is listed: {texts:?}"
     );
 
-    // The picker is System followed by the shipped endonyms: the explicit
-    // choice for French is one segment past Spanish, and the control has a
-    // usable size for the longer endonym.
+    // The control has a usable size for the longer endonym, and the list is
+    // System followed by the shipped endonyms in order.
     let control = rt
         .elements()
         .into_iter()
         .find(|element| element.key.as_deref() == Some("settings-language"))
         .expect("language control");
     assert!(control.visible[2] > 0.0 && control.visible[3] > 0.0);
+    let options: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| {
+            element
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("option"))
+        })
+        .filter_map(|element| element.label)
+        .collect();
+    assert_eq!(
+        options.first().map(String::as_str),
+        Some(t(Key::SettingsAppearanceLanguageSystem)),
+        "System leads the list: {options:?}"
+    );
+    assert_eq!(
+        options.iter().skip(1).cloned().collect::<Vec<_>>(),
+        Lang::SHIPPED
+            .iter()
+            .map(|lang| lang.endonym().to_owned())
+            .collect::<Vec<_>>(),
+        "the shipped endonyms follow in order: {options:?}"
+    );
+
+    // Picking an option persists it and closes the listbox.
+    let spanish = rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("option"))
+                && element.label.as_deref() == Some("Español")
+        })
+        .expect("Spanish option");
+    let (x, y) = (
+        spanish.rect[0] + spanish.rect[2] / 2.0,
+        spanish.rect[1] + spanish.rect[3] / 2.0,
+    );
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frame(&mut rt);
+    assert_eq!(rt.state.ui_language(), LanguageChoice::Language(Lang::Es));
+    assert_eq!(
+        Settings::load_from(&config).ui_language,
+        LanguageChoice::Language(Lang::Es),
+        "a dropdown choice is written straight to settings.json"
+    );
+    assert!(
+        !rt.state.language_select_open,
+        "choosing closes the listbox"
+    );
+    assert!(rt.find("settings-language-content").is_none());
+
+    // Escape dismisses a reopened listbox without changing the choice.
+    let (x, y) = rt.find("settings-language").expect("language trigger");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frame(&mut rt);
+    assert!(rt.state.language_select_open);
+    rt.key(KeyEvent {
+        key: RuneKey::Escape,
+        mods: Mods::default(),
+    });
+    frame(&mut rt);
+    assert!(!rt.state.language_select_open, "Escape closes the listbox");
+    assert!(
+        rt.state.settings_open,
+        "Escape peels the listbox, not the Settings page under it"
+    );
+    assert_eq!(
+        rt.state.ui_language(),
+        LanguageChoice::Language(Lang::Es),
+        "Escape keeps the previous choice"
+    );
+}
+
+#[test]
+fn leaving_appearance_never_leaves_a_stale_language_listbox() {
+    let _guard = LanguageGuard::enter();
+    let (_vault, config, _state_home, state) = fixture("picker-lifecycle");
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt.update(|s, _| {
+        s.open_settings();
+        s.set_settings_tab(SettingsTab::Appearance);
+    });
+    frame(&mut rt);
+
+    let open = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find("settings-language").expect("language trigger");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame(rt);
+        assert!(rt.state.language_select_open);
+    };
+
+    // Switching tabs closes the listbox with the page that owned it.
+    open(&mut rt);
+    rt.update(|s, _| s.set_settings_tab(SettingsTab::Vaults));
+    frame(&mut rt);
+    assert!(
+        !rt.state.language_select_open,
+        "tab switch closes the listbox"
+    );
+
+    // Closing Settings closes it too, and reopening Appearance does not
+    // resurrect it from a stale flag.
+    rt.update(|s, _| s.set_settings_tab(SettingsTab::Appearance));
+    frame(&mut rt);
+    open(&mut rt);
+    rt.update(|s, _| s.close_settings());
+    frame(&mut rt);
+    assert!(
+        !rt.state.language_select_open,
+        "closing Settings closes the listbox"
+    );
+    rt.update(|s, _| {
+        s.open_settings();
+        s.set_settings_tab(SettingsTab::Appearance);
+    });
+    frame(&mut rt);
+    assert!(
+        rt.find("settings-language-content").is_none(),
+        "the listbox stays closed when Appearance is reopened"
+    );
+
+    let _ = fs::remove_dir_all(config);
 }
 
 #[test]

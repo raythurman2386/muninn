@@ -6,6 +6,12 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **The autosave trace flag no longer collides with Rune's tooling.** The app flag is now
+  `--trace-autosave`; bare `--trace` is Rune's own `--trace FILE` flag and no longer fails the
+  process with `--trace needs a value`.
+
 ## [0.13.0] - 2026-11-30
 
 ### Added

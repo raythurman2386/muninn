@@ -16,8 +16,10 @@ on #240.
   (`app.rs:983`), with `fit_content_height` for inline embedding.
 - A hidden **semantic DOM layer** mirrors headings, links and buttons over the
   canvas, so screen readers and browser Find-in-page work on a GPU-drawn UI.
-- Web clipboard (copy events, PNG), web fonts (Inter, cut + full faces,
-  staged loading), `Key::ContextMenu` and `OsCursor` all work on web.
+- Web clipboard (copy events, PNG), web fonts (Geist + Geist Mono variable
+  faces, self-hosted on the marketing site; OpenMono supplies box-drawing
+  glyphs neither Geist face has), `Key::ContextMenu` and `OsCursor` all work
+  on web.
 - `rune-gpu` has WebGPU/WebGL health checks and a fallback path.
 - `rune/scripts/web-build.sh` is a complete packaging path: `wasm-bindgen`
   CLI, optional `wasm-opt`, generated HTTPS-ready HTML, a `--dev --watch`

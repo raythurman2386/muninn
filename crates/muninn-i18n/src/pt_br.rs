@@ -160,6 +160,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsEditorTemplatePlaceholder => "Markdown inserido no topo de cada nota nova",
         Key::SettingsAppearanceThemeTitle => "Tema",
         Key::SettingsAppearanceThemeFollowing => "Seguindo o tema do sistema Omarchy",
+        Key::SettingsAppearanceAccentTitle => "Cor de destaque",
+        Key::SettingsAppearanceAccentCaption => {
+            "Escolha a cor de destaque de botões, anéis de foco e links. Cada opção mantém texto e ícones legíveis em todas as superfícies."
+        }
+        Key::SettingsAppearanceAccentBlue => "Azul",
+        Key::SettingsAppearanceAccentEmerald => "Esmeralda",
+        Key::SettingsAppearanceAccentAmber => "Âmbar",
+        Key::SettingsAppearanceAccentRose => "Rosa",
+        Key::SettingsAppearanceAccentViolet => "Violeta",
         Key::SettingsAppearanceLanguageTitle => "Idioma",
         Key::SettingsAppearanceLanguageCaption => {
             "A opção Sistema segue o idioma do seu sistema operacional e recorre ao inglês quando nenhum pacote de idioma corresponde."

@@ -6,7 +6,7 @@ use rune::{
     text_input,
 };
 use rune_kit::{
-    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, Switch, TextArea,
+    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, Select, Switch, TextArea,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -23,6 +23,7 @@ use muninn_i18n::{
 #[cfg(feature = "native")]
 use muninn_i18n::{login_item_error, tray_error, update_available};
 
+use crate::accent::AccentChoice;
 use crate::{
     BurnSpace, DeleteConfirm, GraphEffectIntensity, GraphEffects, LanguageChoice, LockPromptKind,
     MenuTarget, Mode, PaletteItem, ReduceMotion, SettingsTab, State, ThemeMode,
@@ -43,6 +44,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .set([k.c.text_accent.r, k.c.text_accent.g, k.c.text_accent.b]);
     s.fx_muted
         .set([k.c.text_muted.r, k.c.text_muted.g, k.c.text_muted.b]);
+    // A Select's listbox is built where its trigger lives but mounted at the
+    // root, the way Rune's `kit::root` mounts overlays. This vec collects those
+    // layers while the page is built and they are appended last, above the
+    // window's other modal layers.
+    let mut layer = Vec::new();
     let mut base = row()
         .key("root")
         .w_full()
@@ -82,7 +88,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             el()
         })
-        .child(main_column(s, &k));
+        .child(main_column(s, &k, &mut layer));
     // #135: a delete outside the graph burns the note's sidebar row instead.
     // The row rect is in window points (the sidebar is not inside the main
     // column), so the ghost rides above both columns at the root, whose origin
@@ -113,7 +119,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.lock_prompt.is_some() {
         base = base.child(lock_prompt_layer(s, &k));
     }
-    base
+    // Settings' language listbox (scrim + anchored list) sits above the page
+    // and owns Escape/outside presses through Rune's modal focus stack.
+    base.children(layer)
 }
 
 fn sidebar(s: &State, k: &Kit) -> El {
@@ -270,7 +278,14 @@ fn sidebar(s: &State, k: &Kit) -> El {
     // system theme, not a cycle stop. A diverged (pinned/system) or
     // non-Omarchy session keeps the button.
     if !crate::omarchy::is_following(s) {
-        brand = brand.child(theme_button(k, s.theme));
+        // Without a palette file Omarchy is just System: don't label the
+        // button with a mode that isn't offered in Settings.
+        let shown = if s.theme == ThemeMode::Omarchy && !crate::omarchy::available(s) {
+            ThemeMode::Follow
+        } else {
+            s.theme
+        };
+        brand = brand.child(theme_button(k, shown));
     }
 
     let search = row()
@@ -1146,11 +1161,11 @@ const SETTINGS_PAD_X: f32 = 28.0;
 /// and each tab's body is still keyed `settings-tab-<name>`, so a later
 /// section (sync, graph effects) lands by editing one function rather than
 /// the page shell.
-fn settings_panel(s: &State, k: &Kit) -> El {
+fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let content = match s.settings_tab {
         SettingsTab::Vaults => settings_vaults_tab(s, k),
         SettingsTab::Editor => settings_editor_tab(s, k),
-        SettingsTab::Appearance => settings_appearance_tab(s, k),
+        SettingsTab::Appearance => settings_appearance_tab(s, k, layer),
         SettingsTab::Graph => settings_graph_tab(s, k),
         SettingsTab::Sync => settings_sync_tab(s, k),
         SettingsTab::Kanban => crate::kanban_settings::app_tab(s, k),
@@ -1445,42 +1460,21 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
         ))
 }
 
-/// Appearance tab: language, theme, the optional tray icon, start at login
-/// and the global shortcut.
-fn settings_appearance_tab(s: &State, k: &Kit) -> El {
-    let theme = if crate::omarchy::is_following(s) {
-        text(t(TextKey::SettingsAppearanceThemeFollowing))
-            .key("settings-theme-note")
-            .font(k.ty.ui_compact)
-            .color(k.c.text_muted)
-            .wrap()
-    } else {
-        let labels: Vec<&str> = ThemeMode::ALL.iter().map(|mode| mode.label()).collect();
-        SegmentedControl::new(&labels, Some(s.theme.id() as usize))
-            .label(t(TextKey::SettingsAppearanceThemeTitle))
-            // Each segment as wide as its widest label, so "Omarchy" and
-            // "System" no longer truncate at the default 232 pt width.
-            .fit()
-            .on_pick(|s: &mut State, index, _: &mut Tx| {
-                if let Some(mode) = ThemeMode::ALL.get(index) {
-                    s.set_theme(*mode);
-                }
-            })
-            .build(k)
-            .key("settings-theme")
-    };
+/// Appearance tab: language, theme and accent side by side, the optional tray
+/// icon, start at login and the global shortcut.
+fn settings_appearance_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    // One palette lookup per frame drives both the "Following Omarchy" note
+    // and the theme switcher's stop list. `is_following` is exactly this test.
+    let omarchy = crate::omarchy::available(s);
+    let theme = settings_theme_control(s, k, omarchy);
+    let pair = settings_appearance_pair(s, k, omarchy, theme);
     #[cfg_attr(not(feature = "native"), allow(unused_mut))]
     let mut tab = col()
         .key("settings-tab-appearance")
         .w_full()
-        .gap(18.0)
-        .child(settings_language_section(s, k))
-        .child(settings_section(
-            k,
-            t(TextKey::SettingsAppearanceThemeTitle),
-            None,
-            theme,
-        ));
+        .gap(14.0)
+        .child(settings_language_section(s, k, layer))
+        .child(pair);
     // native: tray icon and close-to-tray.
     #[cfg(feature = "native")]
     {
@@ -1490,11 +1484,162 @@ fn settings_appearance_tab(s: &State, k: &Kit) -> El {
         .child(settings_updates_section(s, k))
 }
 
-/// Appearance › Language: System plus every shipped language, named by its
-/// endonym (which is never translated). The control is a segmented control
-/// like Theme, so one shipped language still leaves a usable System/English
-/// pair rather than a disabled list.
-fn settings_language_section(s: &State, k: &Kit) -> El {
+/// The theme control: a "following" note while a shared Omarchy palette owns
+/// the appearance, otherwise the same stop list the title-bar button cycles.
+fn settings_theme_control(s: &State, k: &Kit, omarchy: bool) -> El {
+    if s.theme == ThemeMode::Omarchy && omarchy {
+        return text(t(TextKey::SettingsAppearanceThemeFollowing))
+            .key("settings-theme-note")
+            .font(k.ty.ui_compact)
+            .color(k.c.text_muted)
+            .wrap();
+    }
+    // No palette file means no Omarchy choice: same three stops as the button.
+    let modes: &'static [ThemeMode] = if omarchy {
+        &ThemeMode::ALL
+    } else {
+        &ThemeMode::WITHOUT_OMARCHY
+    };
+    let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
+    let selected = modes.iter().position(|mode| *mode == s.theme).unwrap_or(0);
+    SegmentedControl::new(&labels, Some(selected))
+        .label(t(TextKey::SettingsAppearanceThemeTitle))
+        // Each segment as wide as its widest label, so "System" and the other
+        // names no longer truncate at the default 232 pt width.
+        .fit()
+        .on_pick(move |s: &mut State, index, _: &mut Tx| {
+            if let Some(mode) = modes.get(index) {
+                s.set_theme(*mode);
+            }
+        })
+        .build(k)
+        .key("settings-theme")
+}
+
+/// The two colour cards: full width when only one applies, side by side when
+/// the main column has room, stacked when it does not. A followed Omarchy
+/// theme carries its own accent, so no second picker is offered.
+fn settings_appearance_pair(s: &State, k: &Kit, omarchy: bool, theme: El) -> El {
+    // The Accent card is taller (caption + swatches); centring the shorter
+    // theme control in the paired row keeps both cards' content balanced.
+    let theme_control = el()
+        .key("settings-theme-control")
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .center_y()
+        .child(theme.w_full());
+    let theme_card = settings_section(
+        k,
+        t(TextKey::SettingsAppearanceThemeTitle),
+        None,
+        theme_control,
+    )
+    .key("settings-theme-card");
+    if s.theme == ThemeMode::Omarchy && omarchy {
+        return theme_card.w_full();
+    }
+    let accent_card = settings_section(
+        k,
+        t(TextKey::SettingsAppearanceAccentTitle),
+        Some(t(TextKey::SettingsAppearanceAccentCaption)),
+        settings_accent_control(s, k),
+    )
+    .key("settings-accent-card");
+    // Same wide-layout boundary `main` uses before it drops the links rail:
+    // below it the column is a sidebar plus padding narrower than the window.
+    if s.window_width >= 980.0 {
+        row()
+            .key("settings-appearance-pair")
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(theme_card.grow(1.0))
+            .child(accent_card.grow(1.0))
+    } else {
+        col()
+            .key("settings-appearance-pair")
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(theme_card)
+            .child(accent_card)
+    }
+}
+
+/// Appearance › Accent: one swatch per preset, each named by its localized
+/// label. The dot is the preset's own surface; the kit's `bg_accent` and focus
+/// tokens mark the picked one, so the selection is obvious without the view
+/// re-deriving any colour from the resolved kit.
+fn settings_accent_control(s: &State, k: &Kit) -> El {
+    let mut swatches = row()
+        .key("settings-accent")
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .flex_wrap()
+        .role("radiogroup")
+        .focus_group()
+        .label(t(TextKey::SettingsAppearanceAccentTitle));
+    for (index, choice) in AccentChoice::ALL.iter().enumerate() {
+        let label = choice.label();
+        let selected = s.accent == *choice;
+        swatches = swatches.child(
+            pressable(k, format!("settings-accent/option{index}"))
+                .w(64.0)
+                .h(56.0)
+                .px(4.0)
+                .py(5.0)
+                .gap(4.0)
+                .center()
+                .role("radio")
+                .focusable(true)
+                .focus_selected(selected)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .label(label)
+                .help(label)
+                .position_in_set(index + 1, AccentChoice::ALL.len())
+                .on_press(move |s: &mut State| s.set_accent(*choice))
+                .child(
+                    el().size(20.0, 20.0)
+                        .radius(10.0)
+                        .fill(choice.surface())
+                        .border(
+                            if selected { 2.0 } else { 1.0 },
+                            if selected {
+                                k.c.bg_accent
+                            } else {
+                                k.c.border_muted
+                            },
+                        )
+                        .center()
+                        .child(
+                            icon(k.glyph.check_small, 12.0)
+                                .color(k.c.submit_fg)
+                                .opacity(if selected { 1.0 } else { 0.0 }),
+                        ),
+                )
+                .child(
+                    text(label)
+                        .font(k.ty.caption())
+                        .color(if selected {
+                            k.c.text_base
+                        } else {
+                            k.c.text_muted
+                        })
+                        .wrap(),
+                ),
+        );
+    }
+    swatches
+}
+
+/// Appearance › Language: a real dropdown, System plus every shipped
+/// language named by its endonym (which is never translated). The trigger
+/// keeps the `settings-language` key; Rune's Select builds the listbox into
+/// `layer`, which `view` mounts at the root so it owns Escape/outside presses.
+fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let title = t(TextKey::SettingsAppearanceLanguageTitle);
     let mut labels: Vec<&str> = Vec::with_capacity(1 + Lang::SHIPPED.len());
     labels.push(LanguageChoice::System.label());
     labels.extend(
@@ -1502,17 +1647,48 @@ fn settings_language_section(s: &State, k: &Kit) -> El {
             .iter()
             .map(|lang| LanguageChoice::Language(*lang).label()),
     );
-    let control = SegmentedControl::new(&labels, Some(s.ui_language().index()))
-        .label(t(TextKey::SettingsAppearanceLanguageTitle))
-        .fit()
-        .on_pick(|s: &mut State, index, _: &mut Tx| {
-            s.set_ui_language(LanguageChoice::from_index(index));
+    // A test-only locale (Pseudo) has no picker stop. Showing its endonym on
+    // the trigger would draw a non-catalog string, so leave the field unset
+    // for any choice outside the shipped list; real choices are always in it.
+    let wanted = s.ui_language().label();
+    let current = labels.iter().find(|label| **label == wanted).copied();
+    let choose = labels.clone();
+    let trigger = Select::new("settings-language", &labels)
+        .current(current)
+        .label(title)
+        // A flag left over from a dismissed page must not reopen the listbox.
+        .open(
+            s.language_select_open && s.settings_open && s.settings_tab == SettingsTab::Appearance,
+        )
+        .on_toggle_tx(|s: &mut State, tx: &mut Tx| {
+            s.toggle_language_select();
+            tx.instant();
         })
-        .build(k)
+        .on_close_tx(|s: &mut State, tx: &mut Tx| {
+            s.close_language_select();
+            tx.instant();
+        })
+        .on_choose(move |s: &mut State, picked: &str, tx: &mut Tx| {
+            let index = choose
+                .iter()
+                .position(|label| *label == picked)
+                .unwrap_or(0);
+            s.set_ui_language(LanguageChoice::from_index(index));
+            s.close_language_select();
+            tx.instant();
+        })
+        .build(k, layer)
+        // Test/a11y continuity: the trigger itself keeps the old element key.
         .key("settings-language");
+    // `Select` anchors its listbox on `{key}-trigger` and returns focus there;
+    // this transparent wrapper carries that key around the keyed trigger.
+    let control = el()
+        .key("settings-language-trigger")
+        .min_w(0.0)
+        .child(trigger);
     settings_section(
         k,
-        t(TextKey::SettingsAppearanceLanguageTitle),
+        title,
         Some(t(TextKey::SettingsAppearanceLanguageCaption)),
         control,
     )
@@ -2971,9 +3147,9 @@ fn main_body(s: &State, k: &Kit) -> El {
 /// M3 wrapper around [`main`]: Settings and Help take the whole main column
 /// while the sidebar stays, and a first-run welcome banner sits above the
 /// ordinary page.
-fn main_column(s: &State, k: &Kit) -> El {
+fn main_column(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     if s.settings_open {
-        return settings_panel(s, k);
+        return settings_panel(s, k, layer);
     }
     if s.help {
         return help_panel(s, k);
