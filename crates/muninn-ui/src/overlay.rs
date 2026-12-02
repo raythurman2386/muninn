@@ -24,6 +24,9 @@ pub(crate) const KANBAN_CHORD: &str = if cfg!(target_os = "macos") {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     Palette,
+    /// Appearance's language listbox. Above the Settings page it belongs to,
+    /// so Escape dismisses the dropdown first and leaves the page open.
+    SettingsLanguageSelect,
     Settings,
     Help,
     Complete,
@@ -435,6 +438,9 @@ impl State {
             return;
         }
         self.settings_open = false;
+        // A listbox belongs to the page: never reopen it when the page is
+        // opened again.
+        self.close_language_select();
         self.vault_field.focused = false;
         // native: hide a revealed sync key and drop field focus.
         #[cfg(feature = "native")]
@@ -465,6 +471,7 @@ impl State {
     /// focus once its tab is hidden.
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
         if self.settings_tab != tab {
+            self.close_language_select();
             self.vault_field.focused = false;
             // native: same rule for the Sync tab: no hidden field keeps focus,
             // and a revealed host key is hidden again.
@@ -559,6 +566,12 @@ impl State {
         if self.palette.is_some() {
             return Some(Layer::Palette);
         }
+        if self.language_select_open
+            && self.settings_open
+            && self.settings_tab == SettingsTab::Appearance
+        {
+            return Some(Layer::SettingsLanguageSelect);
+        }
         if self.settings_open {
             return Some(Layer::Settings);
         }
@@ -648,6 +661,7 @@ impl State {
     pub fn dismiss_layer(&mut self, layer: Layer) {
         match layer {
             Layer::Palette => self.close_palette(),
+            Layer::SettingsLanguageSelect => self.close_language_select(),
             Layer::Settings => self.close_settings(),
             Layer::Help => self.close_help(),
             Layer::Complete => self.dismiss_complete(),

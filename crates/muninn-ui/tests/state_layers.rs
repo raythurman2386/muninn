@@ -8,7 +8,7 @@
 use muninn_core::testing::TempVault;
 use muninn_ui::{
     ContextMenu, FolderPrompt, FolderRename, FolderRenameConfirm, Layer, MenuTarget, MoveConfirm,
-    NamePrompt, RenameConfirm, RenamePrompt, State,
+    NamePrompt, RenameConfirm, RenamePrompt, SettingsTab, State,
 };
 
 fn state() -> (TempVault, State) {
@@ -27,6 +27,15 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
                 state.open_palette();
             } else {
                 state.close_palette();
+            }
+        }
+        Layer::SettingsLanguageSelect => {
+            if on {
+                state.settings_open = true;
+                state.settings_tab = SettingsTab::Appearance;
+                state.language_select_open = true;
+            } else {
+                state.close_language_select();
             }
         }
         Layer::Settings => state.settings_open = on,
@@ -180,8 +189,9 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
     }
 }
 
-const ESCAPE_ORDER: [Layer; 23] = [
+const ESCAPE_ORDER: [Layer; 24] = [
     Layer::Palette,
+    Layer::SettingsLanguageSelect,
     Layer::Settings,
     Layer::Help,
     Layer::NoteLock,

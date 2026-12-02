@@ -3,6 +3,7 @@
 //! The binary in `muninn-app` only wires these into `rune::run`; everything that can be
 //! tested headlessly lives here.
 
+pub mod accent;
 #[cfg(feature = "native")]
 mod autostart;
 mod board_camera;
@@ -21,6 +22,7 @@ mod camera;
 pub mod contrast;
 mod doc_sync;
 mod focus;
+pub mod fonts;
 mod global_shortcut;
 mod graph_view;
 #[cfg(feature = "native")]

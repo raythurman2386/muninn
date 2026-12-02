@@ -46,6 +46,7 @@ use muninn_i18n::{
 use muninn_i18n::{not_a_file, path_gone};
 use rune::{Drag, Key, KeyEvent, Phase, TextEdit};
 
+use crate::accent::AccentChoice;
 use crate::camera::{Camera, CameraGlide};
 use crate::lock_session::{LockRevs, NoteSessions, RevStatus, UnlockError};
 use crate::mode::{Mode, Scope};
@@ -742,6 +743,10 @@ pub struct State {
     pub dragging: Option<(usize, [f32; 2])>,
     /// Which palette source the window follows (see [`ThemeMode`]).
     pub theme: ThemeMode,
+    /// User-picked accent, mirrored from settings the way `theme` is. The kit
+    /// handed to `view` already carries it (`omarchy::resolve_kit` applies it),
+    /// so the UI reads this only to show the selected swatch.
+    pub accent: AccentChoice,
     /// Omarchy palette file watched for live theme switches.
     pub omarchy_path: PathBuf,
     /// Content hash of the palette file at the last check (0 when missing).
@@ -918,6 +923,9 @@ pub struct State {
     /// The Settings page's selected tab. Ephemeral: never persisted, and
     /// reset to the first tab whenever Settings opens.
     pub settings_tab: crate::overlay::SettingsTab,
+    /// Appearance › Language's dropdown is open. Session UI only: the Select
+    /// listbox is mounted at the root so it owns the keyboard while it is up.
+    pub language_select_open: bool,
     /// Where focus was when the Settings page opened, so closing it returns
     /// typing to the same field.
     pub(crate) settings_return_editor: bool,
@@ -1076,6 +1084,7 @@ impl State {
             None
         };
         let theme = settings.theme;
+        let accent = settings.accent;
         let collapsed: HashSet<String> = settings.collapsed.iter().cloned().collect();
         let restore_mode = settings.mode;
         let restore_scope = settings.scope;
@@ -1237,6 +1246,7 @@ impl State {
             pan_at_press: [0.0; 2],
             dragging: None,
             theme,
+            accent,
             omarchy_path: crate::omarchy::colors_path(),
             omarchy_rev: 0,
             omarchy_mtime: None,
@@ -1311,6 +1321,7 @@ impl State {
             help: false,
             settings_open: false,
             settings_tab: crate::overlay::SettingsTab::Vaults,
+            language_select_open: false,
             settings_return_editor: false,
             settings_return_search: false,
             note_template_field,
@@ -3513,6 +3524,37 @@ impl State {
         self.save_settings();
     }
 
+    /// The accent from Settings. The resolved kit already paints with it; this
+    /// mirror is only for the Settings swatches and state assertions.
+    #[must_use]
+    pub fn accent(&self) -> AccentChoice {
+        self.settings.accent
+    }
+
+    /// Set and persist the accent. The next `view` resolves the chosen kit, so
+    /// every palette source (OpenCode, follow-system and Omarchy) repaints.
+    pub fn set_accent(&mut self, choice: AccentChoice) {
+        self.accent = choice;
+        self.settings.accent = choice;
+        self.save_settings();
+    }
+
+    /// Open or close the Appearance › Language dropdown. The listbox is a root
+    /// layer while this is true; a stale flag cannot reopen it on another tab.
+    pub fn set_language_select_open(&mut self, open: bool) {
+        self.language_select_open = open;
+    }
+
+    /// The Select's trigger press toggles its own listbox.
+    pub fn toggle_language_select(&mut self) {
+        self.language_select_open = !self.language_select_open;
+    }
+
+    /// Escape or an outside press dismisses the listbox.
+    pub fn close_language_select(&mut self) {
+        self.language_select_open = false;
+    }
+
     /// The UI language choice from Settings (not the resolved language).
     #[must_use]
     pub fn ui_language(&self) -> LanguageChoice {
@@ -3715,9 +3757,12 @@ impl State {
         self.system_reduced_motion.set(reduced);
     }
 
-    /// Advance the theme button's cycle (Omarchy → System → Dark → Light).
+    /// Advance the theme button's cycle. With no Omarchy palette, Omarchy is
+    /// indistinguishable from System, so it is skipped: System → Dark →
+    /// Light → System.
     pub fn cycle_theme(&mut self) {
-        self.set_theme(self.theme.next());
+        let omarchy = crate::omarchy::available(self);
+        self.set_theme(self.theme.next_visible(omarchy));
     }
 
     /// The Omarchy palette file that `poll` watches. Overridable in tests and
@@ -7695,6 +7740,49 @@ pub(crate) fn wall_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_button_cycles_without_an_omarchy_stop() {
+        let dir = std::env::temp_dir().join(format!("muninn-theme-cycle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = State::with_state_home(dir.clone(), dir.join("state"));
+        s.disable_omarchy_theme();
+        // The default mode still persists as Omarchy, but with no palette it
+        // looks like System: the first click has to reach a real choice.
+        assert_eq!(s.theme, ThemeMode::Omarchy);
+        s.cycle_theme();
+        assert_eq!(s.theme, ThemeMode::Dark);
+        s.cycle_theme();
+        assert_eq!(s.theme, ThemeMode::Light);
+        s.cycle_theme();
+        assert_eq!(s.theme, ThemeMode::Follow);
+        s.cycle_theme();
+        assert_eq!(s.theme, ThemeMode::Dark);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn omarchy_reappears_when_a_palette_file_is_installed() {
+        let dir = std::env::temp_dir().join(format!("muninn-omarchy-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mut s = State::with_state_home(dir.clone(), dir.join("state"));
+        // The host this test runs on may itself have an Omarchy palette.
+        s.set_omarchy_path(dir.join("missing.toml"));
+        assert!(!crate::omarchy::available(&s));
+        assert!(!crate::omarchy::is_following(&s));
+
+        let palette = dir.join("colors.toml");
+        std::fs::write(
+            &palette,
+            "background = \"#141414\"\nforeground = \"#e1e1e1\"\naccent = \"#34d399\"\n",
+        )
+        .expect("palette");
+        s.set_omarchy_path(palette);
+        assert!(crate::omarchy::available(&s));
+        assert!(crate::omarchy::is_following(&s));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reduced_motion_flag_accepts_documented_values() {

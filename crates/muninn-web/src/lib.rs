@@ -81,9 +81,9 @@ mod web {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use muninn_ui::fonts::{FAMILIES, FONTS};
     use muninn_ui::{Settings, State, config_home, poll, view};
     use rune::AppSpec;
-    use rune_theme_opencode as theme;
 
     use crate::{SAMPLE_ROOT, SAMPLE_SOURCES};
 
@@ -220,8 +220,8 @@ mod web {
             }
 
             let spec = AppSpec::<State> {
-                fonts: theme::FONTS,
-                families: theme::FAMILIES,
+                fonts: FONTS,
+                families: FAMILIES,
                 poll: Some(poll_and_flush),
                 on_key: Some(muninn_ui::on_key),
                 ..AppSpec::new("Muninn", (1180.0, 780.0), init, view)

@@ -167,6 +167,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsEditorTemplatePlaceholder => "Markdown inséré en tête de chaque nouvelle note",
         Key::SettingsAppearanceThemeTitle => "Thème",
         Key::SettingsAppearanceThemeFollowing => "Thème système d’Omarchy",
+        Key::SettingsAppearanceAccentTitle => "Couleur d’accent",
+        Key::SettingsAppearanceAccentCaption => {
+            "Choisissez la couleur d’accent des boutons, des anneaux de focus et des liens. Chaque choix garde le texte et les icônes lisibles sur toutes les surfaces."
+        }
+        Key::SettingsAppearanceAccentBlue => "Bleu",
+        Key::SettingsAppearanceAccentEmerald => "Émeraude",
+        Key::SettingsAppearanceAccentAmber => "Ambre",
+        Key::SettingsAppearanceAccentRose => "Rose vif",
+        Key::SettingsAppearanceAccentViolet => "Violette",
         Key::SettingsAppearanceLanguageTitle => "Langue",
         Key::SettingsAppearanceLanguageCaption => {
             "Système suit la langue de votre système d’exploitation et revient à l’anglais si aucun pack de langue ne correspond."
