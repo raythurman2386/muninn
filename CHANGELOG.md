@@ -6,11 +6,34 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-03
+
+### Added
+
+- **Five persisted accent presets** (Blue, Emerald, Amber, Rose, Violet) with WCAG AA repair of
+  accent text, icon and focus tokens on every surface; Blue keeps the existing look. An followed
+  Omarchy palette keeps its own accent and hides the accent panel. **Geist and Geist Mono are
+  self-hosted** across the native app, the wasm build and the marketing site (OpenMono remains a
+  silent fallback for box-drawing glyphs).
+
+### Changed
+
+- The Language segmented control is a **dismissible dropdown**; Theme and Accent cards pair on wide
+  layouts and stack on narrow ones. The Omarchy theme stop is hidden when no palette file exists.
+- The marketing site now presents **Microsoft Store as the Windows path**: the hero Windows tile
+  opens the live Store listing and `/download/` carries the official badge inside a "Recommended"
+  Windows card. The hero CTA and callouts were re-spaced to remove clutter.
+- `sigstore/cosign-installer` 4.1.3 → 4.1.4 (installs Cosign 3.1.5); the release signing command is
+  unchanged.
+
 ### Fixed
 
 - **The autosave trace flag no longer collides with Rune's tooling.** The app flag is now
   `--trace-autosave`; bare `--trace` is Rune's own `--trace FILE` flag and no longer fails the
   process with `--trace needs a value`.
+- The `--theme` session override is applied after Rune parses CLI flags (it used to be consumed
+  before the app saw it). The CLI theme test is skipped when no GPU adapter is available instead
+  of failing on headless runners.
 
 ## [0.13.0] - 2026-11-30
 
