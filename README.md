@@ -142,7 +142,7 @@ The `.AppImage` is a single file that mounts its own read-only image and runs fr
 installs nothing: there is no install receipt, no `$PREFIX` and no uninstall step — delete the file
 to remove it. Download the `.AppImage` for your architecture from the latest release, make it
 executable and run it. Replace `<VERSION>` with the release version **without** the leading `v`
-(for example `0.13.0`, giving `Muninn-0.13.0-x86_64.AppImage`):
+(for example `0.14.0`, giving `Muninn-0.14.0-x86_64.AppImage`):
 
 ```sh
 curl -fsSLO https://github.com/raythurman2386/muninn/releases/latest/download/Muninn-<VERSION>-x86_64.AppImage
