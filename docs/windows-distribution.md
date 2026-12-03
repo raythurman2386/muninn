@@ -1,14 +1,15 @@
 # Windows distribution brainstorm: Store, winget and a clean installer
 
-Status: **brainstorm / decision input**, not an agreed plan. Written from the repository at
-`0.12.3` plus the open issues (#239, #252, #255) and current Microsoft guidance (checked
-2026-11-30). Nothing here has been submitted to Partner Center or winget-pkgs; the work so far
-is local only.
+Status: **decisions and VM checklist**, updated 2026-12-03. The Store package shipped in v0.13.0
+and the **listing is live** (<https://apps.microsoft.com/detail/9N74QH5Q77TR>); the remaining work
+below is the clean-VM verification matrix and the Store-CLI update decision (#349). Nothing has
+been submitted to winget-pkgs.
 
 ### Provisional decisions (2026-11-30)
 
-- **Store:** individual developer account (verification in progress). Submit an **unsigned
-  MSIX** — the Store re-signs it, so no code-signing certificate is needed for this channel.
+- **Store:** individual developer account, verified; the unsigned **MSIX was submitted and the
+  listing is live**. The Store re-signed it, so no code-signing certificate was needed for this
+  channel.
 - **Direct/winget:** MSIX is the chosen format, but the signing spend is on hold. A signed
   sideload MSIX is still required for winget; until that decision is made, winget is deferred and
   the zip remains the downloadable Windows asset.
@@ -26,7 +27,7 @@ is local only.
 | Windows console smoke | `ci.yml` job `windows-console` | Extend with install/uninstall checks on the VM |
 | Release assets | zip (exe + docs + `assets/` + sample `vault/`), four tarballs, two `.deb`, two AppImages, `install.sh`, `checksums.txt` + cosign bundle, GitHub attestations | New artifacts must join checksums, attestation and the asset glob list in the same job; the installer only needs the exe (icon/version are embedded), so it can drop `assets/` and `vault/` |
 | Release mutability | tagged releases are refreshed with `gh release upload --clobber` (tag ruleset, not immutable releases) | **winget wants a version-specific, immutable URL + hash.** Plan a versioned asset name that is never rewritten, or accept hash-mismatch churn |
-| Asset-name contract | `docs/compatibility.md` §6 names `muninn_<TAG>_windows_x86_64.zip`; §9 marks installer UX "not stable"; `CONTRIBUTING.md` §Release lists 11 assets | New stable asset names must be added to the compatibility contract and the release checklist; the site already shows a Windows aarch64 card that `release.yml` does not build |
+| Asset-name contract | `docs/compatibility.md` §6 names `muninn_<TAG>_windows_x86_64.zip`; §9 marks installer UX "not stable"; `CONTRIBUTING.md` §Release lists 12 assets | New stable asset names must be added to the compatibility contract and the release checklist; the site already shows a Windows aarch64 card that `release.yml` does not build |
 | Settings / instance state | `%LOCALAPPDATA%\muninn` and config dir; single instance via lock/info files + local TCP | Works under MSIX full-trust virtualization; test with a packaged identity |
 | Vault | `--vault` / `$MUNINN_VAULT` / "last vault" / `~/Muninn` | Keep `~/Muninn` outside the package: install files are read-only under `WindowsApps`, and uninstall must not delete notes |
 | Autostart | `muninn-ui/src/autostart.rs` writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` via `reg.exe`, pointing at `current_exe()` | **Breaks in MSIX**: registry writes are virtualized and the exe path under `WindowsApps` is not a valid Run target. Needs a packaged path (StartupTask) or feature gating |
@@ -208,8 +209,8 @@ Azure Artifact Signing (~$120/year) is kept in the table for that later decision
 
 Answered (2026-11-30):
 
-- Store account: **individual**, verification in progress. Unsigned MSIX is acceptable for Store
-  submission because the Store re-signs packages; no certificate purchase is needed for it.
+- Store account: **individual, verified**; the listing is live. The unsigned MSIX was accepted
+  because the Store re-signs packages; no certificate purchase was needed for it.
 - Reserved Store name: **Muninn Notes**. Keep the user-facing Start/taskbar name as `Muninn`
   (`-StartName Muninn`); no product rebranding is needed. The exact Partner Center identity values
   are kept in gitignored `.huginn/msix-identity.json` for local builds.

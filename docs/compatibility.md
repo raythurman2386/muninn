@@ -154,8 +154,9 @@ Release artifacts are named by `.github/workflows/release.yml` as
 `muninn_<TAG>_macos_aarch64.tar.gz`, `muninn_<TAG>_windows_x86_64.zip`, plus Linux `.deb` packages
 (`muninn_<VERSION>-1_amd64.deb` / `_arm64.deb`). `scripts/build-appimage.sh` normalises its output
 to `Muninn-<VERSION>-<arch>.AppImage` (no `linux` in the file name; the catalog asks for that), and
-`scripts/build-msix.ps1` produces `Muninn-<VERSION>-x64-unsigned-store.msix` (plus
-`Muninn-<VERSION>-x64-signed.msix` when signing secrets are configured). Releases through v0.12.0 keep their published `muninn_v<VERSION>_linux_<arch>.AppImage` assets; those historical names are not rewritten.
+`scripts/build-msix.ps1` produces `Muninn-<VERSION4>-x64-unsigned-store.msix` (plus
+`Muninn-<VERSION4>-x64-signed.msix` when signing secrets are configured), where `<VERSION4>` is
+the Appx four-part version, e.g. `0.14.0.0`. Releases through v0.12.0 keep their published `muninn_v<VERSION>_linux_<arch>.AppImage` assets; those historical names are not rewritten.
 
 Published release tags are immutable (a `v*` tag is never deleted or moved, so `--version TAG`
 always names the same version), while release assets may be refreshed in place by a rerun: the
