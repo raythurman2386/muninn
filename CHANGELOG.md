@@ -6,6 +6,16 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Rune pin moved to `f3e914e`** (from `68d1f4dc`). This is the first pin with Rune's Android host (activity/JNI bridge, touch and gestures, IME, insets, clipboard and TalkBack); desktop and web behaviour is otherwise unchanged. The eight vendored crate patches were refreshed, and Muninn's X11 `libxkbcommon-x11` fallback notice was reapplied to the new `winit` copy. Focus-mode's headless motion test now asserts its observable state because Rune no longer reports a newly mounted pinned chip's presence fade as `moving` ([anomalyco/rune#3478](https://github.com/anomalyco/rune/issues/3478)).
+
+### Fixed
+
+- The Kanban date picker no longer reopens on the edit after undoing an accepted date. Rune can deliver two edits for one undo; the dismissal marker now lasts until the card text actually changes.
+- Accepting a `#tag` completion no longer reopens the tag list over the inserted tag; the accepted position is remembered like an Escape dismissal.
+- Palette rows now drop the keyboard focus when they navigate somewhere with no text field, instead of handing it back to the field that opened the palette.
+
 ## [0.14.0] - 2026-12-03
 
 ### Added

@@ -532,7 +532,7 @@ impl ImportReport {
 
 /// X-01: the Rune revision pinned in the workspace `Cargo.toml`. Logged at
 /// startup and shown in diagnostics; update it with the pin together.
-pub(crate) const RUNE_REV: &str = "68d1f4dc";
+pub(crate) const RUNE_REV: &str = "f3e914e";
 
 pub struct State {
     pub vault: Vault,
@@ -2415,11 +2415,21 @@ impl State {
         let Some(item) = self.palette_items().get(index).cloned() else {
             return;
         };
-        self.close_palette();
+        // Running a row is a navigation, not an Escape: do not hand the
+        // keyboard back to the field that opened the palette. Rune may route
+        // a queued shell chord after this handler, and restoring search focus
+        // here would let that chord win over the new page's blur.
+        self.dismiss_palette();
         match item {
             PaletteItem::Recent(id) | PaletteItem::Note(id) => self.open_note(id),
             PaletteItem::Action(action) => self.palette_run_action(action, tx),
             PaletteItem::Kanban(id) => self.open_kanban(id),
+        }
+        // Rune rescues focus when the modal's field unmounts; a poll-time
+        // `tx.blur()` is too early for that. Drop it here, in the key/press
+        // handler, unless the chosen action deliberately took a text field.
+        if !self.is_typing() {
+            tx.blur();
         }
     }
 
@@ -3340,7 +3350,10 @@ impl State {
             .map_or(field.text.len(), |len| caret + len);
         field.set_selection(c.open.min(caret), tail);
         field.insert(&text);
-        self.tag_complete_dismissed = None;
+        // The accepted tag is a complete word at the caret. Rune f3e914e runs
+        // the completion detector again in the same frame, so remember the
+        // dismissal here as Escape does or the list reopens over `#work`.
+        self.tag_complete_dismissed = Some((c.open, field.focus));
         if !card {
             self.dirty_at.get_or_insert(self.now);
         }
