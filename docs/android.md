@@ -1,0 +1,63 @@
+# Native Android host
+
+`crates/muninn-android` is the native Android front end. It is a `cdylib`
+exporting `JNI_OnLoad` through `rune::android_main!`; Rune's pinned revision
+supplies the Kotlin `RuneActivity`/`RuneView` host, the JNI bridge, touch/IME,
+insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
+`muninn-ui` view — the same code the desktop and PWA use.
+
+## What is in this slice
+
+- The shared UI at a 360 dp floor: compact navigation, view-only Board, and
+  Rune's safe-area/keyboard insets. No desktop tray, autostart, self-update,
+  global shortcut or native file dialogs are linked.
+- An **app-private vault** under the Android app's home directory
+  (`files/Muninn`), with settings, recovery copies and sync state in sibling
+  directories. Atomic writes, mtime guarded saves, the watcher and the file
+  lease keep their POSIX semantics. The vault is deliberately *not* a
+  user-visible folder of `.md` files in this slice; export from Settings is the
+  durable copy.
+- A signed debug APK build script, `scripts/android-build.sh`, using the NDK,
+  Kotlin, `aapt2`, `d8`, `zipalign` and `apksigner` directly (no Gradle).
+
+The Kotlin host under `crates/muninn-android/android/java/dev/rune/` is copied
+verbatim from Rune `f3e914e863b5` (`crates/rune/android/src/main/java`), and
+`scripts/check_android_so.py` from the same revision. Keep both in step with
+the Rune pin; do not edit them locally.
+
+## Building
+
+Prerequisites: Android SDK platform and build-tools, NDK r28+, `kotlinc`, JDK
+`keytool`, and the Rust targets `aarch64-linux-android` / `x86_64-linux-android`.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+ANDROID_HOME=/path/to/sdk ANDROID_NDK_LATEST_HOME=/path/to/ndk \
+  scripts/android-build.sh --abi arm64-v8a
+```
+
+The APK lands in `target/android/muninn-android/arm64-v8a/`. The manifest targets
+API 36 (Play's current requirement) and uses Rune's `dev.rune.RuneActivity`
+with `adjustNothing`, letting the host map the software keyboard to
+`Cx::keyboard_inset()` instead of resizing the surface.
+
+## Not in this slice
+
+- **Sync.** No credential backend (keyring v1 has no Android backend), no
+  OAuth Custom Tab, no background work. The shared UI's GitHub/Drive surface is
+  present but cannot run a sync yet. This is the next stacked slice.
+- SAF document-tree vaults, biometrics, and background sync are deferred per
+  `docs/research/android/05-mobile-plan.md`.
+- No APK was built in the research/stack environment: no Android SDK or NDK is
+  installed there. The host crate is checked and unit-tested on the developer
+  machine; the APK gate runs in CI or on a machine with the SDK.
+
+## Verification on a device
+
+1. Install the debug APK; confirm the note list, five-mode bottom bar and the
+   view-only Board (pan, pinch, Fit).
+2. Turn the screen; type in the editor with the IME up; confirm the focused
+   field and completion list stay visible.
+3. Press system Back while a modal or text field is open, then again to leave.
+4. Force-stop and relaunch after typing; confirm recovery restored the buffer.
+5. Check TalkBack reaches the bottom bar, drawer and note overflow buttons.

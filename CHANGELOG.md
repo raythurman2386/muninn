@@ -8,6 +8,8 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Added
 
+- **A native Android host** (`crates/muninn-android`) using Rune's Kotlin activity and `android_main!`: the shared phone UI over an app-private vault, with an APK build script (`scripts/android-build.sh`). Sync, SAF vaults and background work are not included yet; see `docs/android.md`.
+
 - The browser build is now an installable PWA: manifest, icons, an app-shell service worker with build-stamped cache invalidation, and an honest storage-eviction note. Notes remain in OPFS, never in the service-worker cache.
 
 ### Changed

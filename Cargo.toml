@@ -8,6 +8,7 @@ members = [
     "crates/muninn-sync",
     "crates/muninn-ui",
     "crates/muninn-app",
+    "crates/muninn-android",
     "crates/muninn-web",
     "crates/muninn-sync-worker",
     "xtask",
