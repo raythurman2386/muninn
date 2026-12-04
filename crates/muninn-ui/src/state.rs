@@ -795,6 +795,8 @@ pub struct State {
     /// canvas gets the room; reopening it there holds for the session).
     pub sidebar_open: bool,
     pub sidebar_open_board: bool,
+    /// Phone-only: the notes sidebar is a drawer, not a permanent column.
+    pub phone_drawer: bool,
     /// #112: Focus mode is on. Session-only (never written to settings): the
     /// chrome hides, Write dims every paragraph but the caret's, and the caret's
     /// line stays centred. Read shows it too; Graph, Board and Kanban never do.
@@ -1267,6 +1269,7 @@ impl State {
             menu: None,
             sidebar_open: true,
             sidebar_open_board: false,
+            phone_drawer: false,
             focus_mode: false,
             focus_caret_seen: None,
             new_note_prompt: None,

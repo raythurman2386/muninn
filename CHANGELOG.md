@@ -8,6 +8,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Changed
 
+- **Phone-sized windows get a compact shell.** Below 600 pt the notes sidebar becomes a full-width drawer and the five modes move to a 48 pt bottom bar; the editor, reader, completion list and palette use the available width instead of desktop padding. The desktop shell is unchanged.
 - **Rune pin moved to `f3e914e`** (from `68d1f4dc`). This is the first pin with Rune's Android host (activity/JNI bridge, touch and gestures, IME, insets, clipboard and TalkBack); desktop and web behaviour is otherwise unchanged. The eight vendored crate patches were refreshed, and Muninn's X11 `libxkbcommon-x11` fallback notice was reapplied to the new `winit` copy. Focus-mode's headless motion test now asserts its observable state because Rune no longer reports a newly mounted pinned chip's presence fade as `moving` ([anomalyco/rune#3478](https://github.com/anomalyco/rune/issues/3478)).
 
 ### Fixed

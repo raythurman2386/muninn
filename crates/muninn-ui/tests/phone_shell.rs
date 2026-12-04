@@ -1,0 +1,158 @@
+//! Phone shell: below 600 pt the notes sidebar becomes a drawer and the
+//! five modes move to a thumb-reachable bottom bar. The desktop shell at
+//! 1180 pt must be unchanged.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use muninn_core::testing::TempVault;
+use muninn_ui::{Mode, Settings, State, on_key, poll, view};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn unique_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "muninn-phone-shell-{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    muninn_core::testing::remove_on_thread_exit(&dir);
+    dir
+}
+
+fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
+    let vault = TempVault::new(&[
+        ("Alpha.md", "# Alpha\n\nA note.\n"),
+        (
+            "Board.md",
+            "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] Ship\n",
+        ),
+    ]);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("state"),
+        unique_dir("config"),
+        Settings::default(),
+    );
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    // The root's on_drawn_layout publishes the real window size; the phone
+    // breakpoint applies on the next commit.
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    (vault, rt)
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn phone_shell_hides_the_desktop_sidebar_and_shows_a_bottom_bar() {
+    let (_vault, rt) = runtime((390.0, 780.0));
+    assert!(rt.state.compact());
+    assert!(
+        rt.find("phone-nav").is_some(),
+        "bottom navigation is mounted"
+    );
+    assert!(
+        rt.find("phone-notes").is_some(),
+        "notes drawer entry is mounted"
+    );
+    assert!(
+        rt.find("sidebar").is_none(),
+        "the permanent sidebar is gone"
+    );
+    for key in [
+        "mode-editor",
+        "mode-preview",
+        "mode-graph",
+        "mode-board",
+        "mode-kanban",
+    ] {
+        let button = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert!(
+            button.rect[2] >= 48.0,
+            "{key} is too narrow: {:?}",
+            button.rect
+        );
+        assert!(
+            button.rect[3] >= 48.0,
+            "{key} is too short: {:?}",
+            button.rect
+        );
+    }
+}
+
+#[test]
+fn phone_nav_switches_modes() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    click(&mut rt, "mode-graph");
+    assert_eq!(rt.state.mode, Mode::Graph);
+    click(&mut rt, "mode-kanban");
+    assert_eq!(rt.state.mode, Mode::Kanban);
+    click(&mut rt, "mode-editor");
+    assert_eq!(rt.state.mode, Mode::Editor);
+}
+
+#[test]
+fn notes_button_opens_and_closes_the_drawer() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    assert!(rt.find("phone-drawer").is_none(), "drawer starts closed");
+    click(&mut rt, "phone-notes");
+    assert!(
+        rt.find("phone-drawer").is_some(),
+        "notes button opens the drawer"
+    );
+    assert!(
+        rt.find("search").is_some(),
+        "the notes list is in the drawer"
+    );
+    click(&mut rt, "phone-drawer-close");
+    assert!(
+        rt.find("phone-drawer").is_none(),
+        "close control hides it again"
+    );
+}
+
+#[test]
+fn desktop_shell_is_unchanged() {
+    let (_vault, rt) = runtime((1180.0, 780.0));
+    assert!(!rt.state.compact());
+    assert!(
+        rt.find("sidebar").is_some(),
+        "desktop keeps its sidebar column"
+    );
+    assert!(rt.find("phone-nav").is_none(), "no bottom bar on desktop");
+}
+
+#[test]
+fn keyboard_modes_still_work_on_a_phone_sized_window() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    rt.key(KeyEvent {
+        key: Key::Command('3'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.mode, Mode::Graph);
+}
