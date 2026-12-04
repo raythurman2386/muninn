@@ -19,7 +19,7 @@
 #
 # Run from the workspace root. Produces a static, HTTPS-hostable folder.
 set -euo pipefail
-usage="usage: web-build.sh PACKAGE [--example NAME] [--out DIR] [--opt] [--dev] [--watch] [--no-html] [--names] [--out-name NAME] [--no-worker] [--no-faces]"
+usage="usage: web-build.sh PACKAGE [--example NAME] [--out DIR] [--opt] [--dev] [--watch] [--no-html] [--names] [--out-name NAME] [--no-worker] [--no-faces] [--no-pwa]"
 package=${1:?$usage}
 shift
 example=
@@ -30,6 +30,7 @@ watch=false
 html=true
 names=false
 faces=true
+pwa=true
 out_name=app
 # The page and the sync worker are two wasm-bindgen bundles: the page's
 # `app_bg.wasm` must not grow by the engine, and the worker needs a second
@@ -51,6 +52,7 @@ while (($#)); do
         --out-name) out_name=${2:?--out-name needs a name}; shift 2 ;;
         --no-worker) build_worker=false; shift ;;
         --no-faces) faces=false; shift ;;
+        --no-pwa) pwa=false; shift ;;
         -h|--help) echo "$usage"; exit 0 ;;
         *) echo "unknown option: $1" >&2; echo "$usage" >&2; exit 2 ;;
     esac
@@ -141,9 +143,12 @@ $marker
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="description" content="Muninn in the browser: the shared desktop UI over an OPFS-backed vault.">
+<meta name="theme-color" content="#0b0c0e">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon-192.png">
 <title>Muninn</title>
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none}#status{font:16px/1.5 system-ui;padding:24px;max-width:42rem}#status small{display:block;margin-top:12px;opacity:.7}</style>
-<div id="status">Loading the browser vault…<small>Edits are saved in this browser (OPFS); a second tab opens read-only.</small></div>
+<div id="status">Loading the browser vault…<small>Edits are saved in this browser (OPFS); a second tab opens read-only. Browsers may evict site data when storage is low — export a copy from Settings for long-term safekeeping.</small></div>
 $reload
 <script type="module">
 $import
@@ -153,6 +158,9 @@ try {
     if (!navigator.gpu && !document.createElement('canvas').getContext('webgl2'))
         throw new Error('Muninn needs WebGPU or WebGL2, and this browser (or page context) offers neither.');
     $load
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
 } catch (error) {
     document.querySelector('#status').textContent = String(error);
     console.error(error);
@@ -160,6 +168,23 @@ try {
 </script>
 </html>
 HTML
+}
+
+# Installable-PWA assets. The service worker's cache name is stamped with the
+# wasm hash so a new bundle invalidates the old shell. Only the app shell is
+# cached: notes live in OPFS and are never written into a CacheStorage entry.
+copy_pwa() {
+    mkdir -p "$out/icons"
+    cp -f "$root/web/manifest.webmanifest" "$out/manifest.webmanifest"
+    cp -f "$root/web/icons/icon-192.png" "$out/icons/icon-192.png"
+    cp -f "$root/web/icons/icon-512.png" "$out/icons/icon-512.png"
+    if [[ -f $out/${out_name}_bg.wasm ]]; then
+        local version
+        version=$(sha256sum "$out/${out_name}_bg.wasm" | cut -c1-12)
+        sed "s/__BUILD_VERSION__/$version/" "$root/web/sw.js" > "$out/sw.js"
+    else
+        cp -f "$root/web/sw.js" "$out/sw.js"
+    fi
 }
 
 # Rune's default fonts embed Inter cut to Latin, Greek and Cyrillic text and fetch the full faces from beside
@@ -295,6 +320,9 @@ build_once() {
         mv -f "$entry" "$out/"
     done
     rmdir "$next"
+    if $pwa; then
+        copy_pwa
+    fi
     if $html; then
         if [[ ! -e $out/index.html ]] || grep -qF "$marker" "$out/index.html"; then
             write_html

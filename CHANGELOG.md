@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- The browser build is now an installable PWA: manifest, icons, an app-shell service worker with build-stamped cache invalidation, and an honest storage-eviction note. Notes remain in OPFS, never in the service-worker cache.
+
 ### Changed
 
 - Touch devices get a visible overflow button on note and folder rows, opening the same actions a right-click menu offers. Rune's safe-area and software-keyboard insets now pad the phone layout so controls are not hidden behind system bars or the IME.

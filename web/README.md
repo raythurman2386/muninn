@@ -31,6 +31,22 @@ GitHub) and a few GB of disk for the Rust and wasm-bindgen build caches.
 Stage 2 contains only nginx and the static files; Rust and the source never
 reach the runtime image.
 
+## Installable PWA
+
+The generated folder is an installable, offline-capable web app: `index.html`
+links `manifest.webmanifest` (standalone display, 192/512 px icons from
+`assets/logo.svg`) and registers `sw.js`. The service worker caches only the
+**app shell** — HTML, wasm, JS, fonts and icons — with a cache name stamped
+from the wasm hash, so a new deploy discards the old shell. Notes are never in
+`CacheStorage`: they live in OPFS and sync through the worker. If the browser
+evicts site data under storage pressure, the app says so on the loading screen
+and Settings offers export/import as the durable copy.
+
+`scripts/web-build.sh` copies the manifest, icons and a version-stamped worker
+into the output; `--no-pwa` skips that for packaging experiments. nginx serves
+the manifest as `application/manifest+json` and `sw.js` as JavaScript with
+`Service-Worker-Allowed: /`, both revalidating.
+
 ## The sync worker
 
 The folder carries a second wasm-bindgen bundle beside the page: `worker.js`
