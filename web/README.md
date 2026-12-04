@@ -38,9 +38,10 @@ links `manifest.webmanifest` (standalone display, 192/512 px icons from
 `assets/logo.svg`) and registers `sw.js`. The service worker caches only the
 **app shell** — HTML, wasm, JS, fonts and icons — with a cache name stamped
 from the wasm hash, so a new deploy discards the old shell. Notes are never in
-`CacheStorage`: they live in OPFS and sync through the worker. If the browser
-evicts site data under storage pressure, the app says so on the loading screen
-and Settings offers export/import as the durable copy.
+`CacheStorage`: they live in OPFS and sync through the worker. The loading screen warns that browsers may evict site data under storage
+pressure and that export/import is the durable copy; `navigator.storage.persist()`
+requests persistence on first write, and a denial shows a notice. There is no
+active eviction detector yet.
 
 `scripts/web-build.sh` copies the manifest, icons and a version-stamped worker
 into the output; `--no-pwa` skips that for packaging experiments. nginx serves

@@ -506,14 +506,14 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
             .role("toolbar")
             .label(t(TextKey::BoardToolToolbar))
             .pin(Some(12.0), Some(12.0), None, None)
-            .h(52.0)
+            .h(56.0)
             .padding(4.0)
-            .gap(4.0)
+            .gap(8.0)
             .radius(8.0)
             .center_y()
             .fill(k.alpha(k.c.layer_02, 0.96))
             .border(1.0, k.c.border_base)
-            .child(tool_button(k, true, &HAND, "hand", None, 44.0).on_press_tx(
+            .child(tool_button(k, true, &HAND, "hand", None, 48.0).on_press_tx(
                 |s: &mut State, tx: &mut Tx| {
                     s.board_hand = true;
                     tx.blur();
@@ -522,7 +522,7 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
             .child(
                 row()
                     .key("board-fit")
-                    .size(44.0, 44.0)
+                    .size(48.0, 48.0)
                     .center()
                     .radius(8.0)
                     .fill(k.c.layer_01)

@@ -230,7 +230,7 @@ fn main() {
     // stack, which overflows with the phone shell's deeper tree; a spawned
     // thread can have its own 16 MB stack. Only headless exports pay for it.
     #[cfg(windows)]
-    if std::env::args().any(|arg| arg == "--tree" || arg == "--snap") {
+    if std::env::args_os().any(|arg| arg == "--tree" || arg == "--snap") {
         std::thread::Builder::new()
             .name("muninn-main".to_owned())
             .stack_size(16 * 1024 * 1024)

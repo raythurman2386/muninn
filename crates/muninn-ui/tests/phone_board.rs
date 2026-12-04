@@ -70,7 +70,7 @@ fn phone_board_mounts_only_view_controls() {
             .find(|e| e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key}"));
         assert!(
-            e.rect[2] >= 44.0 && e.rect[3] >= 44.0,
+            e.rect[2] >= 48.0 && e.rect[3] >= 48.0,
             "{key}: {:?}",
             e.rect
         );
@@ -95,6 +95,35 @@ fn phone_board_drag_pans_without_writing() {
         fs::read(&path).expect("board bytes"),
         before,
         "phone drag did not write"
+    );
+}
+
+#[test]
+fn editing_keys_cannot_write_on_phone() {
+    let (_vault, mut rt, path) = runtime(390.0);
+    let before = fs::read(&path).expect("board bytes");
+    rt.key(KeyEvent {
+        key: Key::Delete,
+        mods: Mods::default(),
+    });
+    frames(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Command('z'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    frames(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("d".into()),
+        mods: Mods::default(),
+    });
+    frames(&mut rt, 20);
+    assert_eq!(
+        fs::read(&path).expect("board bytes"),
+        before,
+        "no edit by key"
     );
 }
 

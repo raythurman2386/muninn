@@ -13,10 +13,13 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   global shortcut or native file dialogs are linked.
 - An **app-private vault** under the Android app's home directory
   (`files/Muninn`), with settings, recovery copies and sync state in sibling
-  directories. Atomic writes, mtime guarded saves, the watcher and the file
-  lease keep their POSIX semantics. The vault is deliberately *not* a
-  user-visible folder of `.md` files in this slice; export from Settings is the
-  durable copy.
+  directories. Android Auto Backup is disabled so notes are not uploaded by
+  default. Atomic writes, mtime guarded saves, the watcher and the file lease
+  keep their POSIX semantics. The vault is deliberately *not* a user-visible
+  folder of `.md` files in this slice; export from Settings is the durable copy.
+  The path comes from Android's `HOME` for the app; a future slice should ask
+  the host for `getFilesDir()` through JNI to cover secondary users/work
+  profiles explicitly.
 - A signed debug APK build script, `scripts/android-build.sh`, using the NDK,
   Kotlin, `aapt2`, `d8`, `zipalign` and `apksigner` directly (no Gradle).
 

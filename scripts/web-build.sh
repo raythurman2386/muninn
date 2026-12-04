@@ -178,13 +178,18 @@ copy_pwa() {
     cp -f "$root/web/manifest.webmanifest" "$out/manifest.webmanifest"
     cp -f "$root/web/icons/icon-192.png" "$out/icons/icon-192.png"
     cp -f "$root/web/icons/icon-512.png" "$out/icons/icon-512.png"
-    if [[ -f $out/${out_name}_bg.wasm ]]; then
-        local version
-        version=$(sha256sum "$out/${out_name}_bg.wasm" | cut -c1-12)
-        sed "s/__BUILD_VERSION__/$version/" "$root/web/sw.js" > "$out/sw.js"
-    else
-        cp -f "$root/web/sw.js" "$out/sw.js"
-    fi
+    cp -f "$root/web/sw.js" "$out/sw.js"
+}
+
+# Stamp the worker with a hash of the whole shell, not just the page wasm:
+# the sync worker is a separate bundle and can change on its own.
+stamp_sw() {
+    $pwa || return 0
+    local version
+    version=$(
+        find "$out" -type f ! -name sw.js ! -name .stamp ! -name '*.gz' -print0             | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12
+    )
+    sed "s/__BUILD_VERSION__/$version/" "$root/web/sw.js" > "$out/sw.js"
 }
 
 # Rune's default fonts embed Inter cut to Latin, Greek and Cyrillic text and fetch the full faces from beside
@@ -349,6 +354,7 @@ JS
     else
         rm -f "$out/reload.js" "$out/.stamp"
     fi
+    stamp_sw
     $dev || python3 -c 'import gzip,pathlib,sys; p=pathlib.Path(sys.argv[1]); b=p.read_bytes(); print(f"{p}: {len(b):,} bytes raw, {len(gzip.compress(b,mtime=0)):,} bytes gzip")' "$out/${out_name}_bg.wasm"
     echo "Built $profile in $((SECONDS - start)) s. Static folder: $out"
 }
@@ -367,12 +373,13 @@ JS
 build_worker_once() {
     local worker_out="$out/worker"
     rm -rf "$worker_out"
-    local args=("$worker_package" --out "$worker_out" --no-html --no-worker --no-faces --out-name "$worker_out_name")
+    local args=("$worker_package" --out "$worker_out" --no-html --no-worker --no-faces --no-pwa --out-name "$worker_out_name")
     $dev && args+=(--dev)
     $opt && args+=(--opt)
     $names && args+=(--names)
     bash "$0" "${args[@]}" || return 1
     write_worker_shim
+    stamp_sw
 }
 
 write_worker_shim() {
