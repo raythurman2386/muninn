@@ -1240,7 +1240,7 @@ fn surface(s: &State, k: &Kit) -> El {
             .key("board-surface-title")
             .font(k.ty.ui_medium)
             .color(k.c.text_base);
-        if s.board_open.is_some() {
+        if s.board_open.is_some() && !s.compact() {
             title_el
                 .label(t(TextKey::BoardPageTitleLabel))
                 .on_double_press(|s: &mut State| {
@@ -1497,6 +1497,13 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
         })
         .pointer_buttons([PointerButton::Primary])
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            // Phone Board is view-only: one-finger drag pans, and no drawing,
+            // moving, marquee or inline text edit can write the .excalidraw.
+            if s.compact() {
+                s.drag_board(d);
+                tx.live_only();
+                return;
+            }
             // #40 recheck B1: what this press changes (an edit, an editor
             // opened) reaches the recovery copy without more input.
             tx.wake_after(crate::board_safety::BOARD_EDIT_WAKE);
@@ -1526,6 +1533,10 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             }
         })
         .on_double_press_tx(|s: &mut State, tx: &mut Tx| {
+            if s.compact() {
+                s.fit_board();
+                return;
+            }
             // A double click while drawing is two clicks, and one on an
             // element selects it; only one on empty canvas fits.
             if s.board_tool.is_none() && s.board_selection().is_empty() {
@@ -1538,7 +1549,9 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             }
         })
         .child(world);
-    if let Some(editor) = crate::board_text::editor(s, open.cam.view()) {
+    if !s.compact()
+        && let Some(editor) = crate::board_text::editor(s, open.cam.view())
+    {
         canvas_el = canvas_el.child(editor);
     }
     if scene.bounds.is_none() {
@@ -1564,7 +1577,9 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
     if let Some(layer) = board_tools::preview(open, s.new_board_ink()) {
         canvas_el = canvas_el.child(layer);
     }
-    if let Some(layer) = crate::board_edit::overlay(open) {
+    if !s.compact()
+        && let Some(layer) = crate::board_edit::overlay(open)
+    {
         canvas_el = canvas_el.child(layer);
     }
     if let Some(status) = board_link_status(s, k) {
