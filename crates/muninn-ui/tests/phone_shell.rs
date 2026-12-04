@@ -142,6 +142,34 @@ fn desktop_shell_is_unchanged() {
 }
 
 #[test]
+fn sidebar_overflow_opens_the_note_menu() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    click(&mut rt, "phone-notes");
+    let id = rt.state.vault.notes[0].id;
+    click(&mut rt, &format!("note-menu-{id}"));
+    assert!(rt.state.menu.is_some(), "overflow button opened the menu");
+    assert!(rt.find("context-menu").is_some());
+}
+
+#[test]
+fn insets_keep_the_bottom_bar_above_the_keyboard() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    let before = rt.presented("phone-nav").expect("bottom bar").0;
+    rt.set_safe_area([12.0, 8.0, 16.0, 4.0]);
+    rt.set_keyboard_inset(200.0);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.safe_area.get(), [12.0, 8.0, 16.0, 4.0]);
+    assert_eq!(rt.state.keyboard_inset.get(), 200.0);
+    let after = rt.presented("phone-nav").expect("bottom bar").0;
+    assert!(
+        after[1] + after[3] <= before[1] + before[3] - 40.0,
+        "the bar lifts above the IME: before {before:?} after {after:?}"
+    );
+}
+
+#[test]
 fn keyboard_modes_still_work_on_a_phone_sized_window() {
     let (_vault, mut rt) = runtime((390.0, 780.0));
     rt.key(KeyEvent {
