@@ -801,6 +801,9 @@ pub struct State {
     /// chrome hides, Write dims every paragraph but the caret's, and the caret's
     /// line stays centred. Read shows it too; Graph, Board and Kanban never do.
     pub focus_mode: bool,
+    /// Set when Focus changes so this frame's poll does not snap the chrome
+    /// transitions the key just started (Rune merges poll tx after on_key).
+    pub focus_animating: bool,
     /// The caret position [`State::focus_centre_tick`] last centred, so one
     /// request is made per move and a wheel scroll is left alone.
     pub(crate) focus_caret_seen: Option<usize>,
@@ -1277,6 +1280,7 @@ impl State {
             sidebar_open_board: false,
             phone_drawer: false,
             focus_mode: false,
+            focus_animating: false,
             focus_caret_seen: None,
             new_note_prompt: None,
             new_note_field: TextEdit::new(""),

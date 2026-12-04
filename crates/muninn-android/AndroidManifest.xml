@@ -13,6 +13,7 @@
     <application
         android:label="Muninn"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:allowBackup="false"
         android:hasCode="true">
         <activity
             android:name="dev.rune.RuneActivity"

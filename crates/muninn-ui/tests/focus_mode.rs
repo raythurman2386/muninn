@@ -595,7 +595,7 @@ fn the_chord_and_palette_still_work_only_on_note_pages() {
 }
 
 #[test]
-fn focus_chrome_lands_under_either_motion_mode_with_no_motion_when_reduced() {
+fn reduced_motion_makes_the_focus_chrome_change_land_at_once() {
     for mode in [ReduceMotion::Off, ReduceMotion::On] {
         let tmp = temp_vault();
         let config = unique_dir("motion");
@@ -605,12 +605,6 @@ fn focus_chrome_lands_under_either_motion_mode_with_no_motion_when_reduced() {
         frames(&mut rt, 2);
         assert_eq!(rt.state.reduced_motion(), mode == ReduceMotion::On);
         assert!(rt.state.focus_active(), "the chord still enters Focus");
-        let exit = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("focus-exit"))
-            .expect("Focus keeps its exit chip");
-        assert_eq!(exit.opacity, 1.0, "the chip lands fully visible");
 
         let moving: Vec<String> = rt
             .elements()
@@ -623,12 +617,26 @@ fn focus_chrome_lands_under_either_motion_mode_with_no_motion_when_reduced() {
                 moving.is_empty(),
                 "reduced motion skips the slide and the fade: {moving:?}"
             );
+        } else {
+            assert!(
+                moving.iter().any(|key| key == "editor")
+                    && moving.iter().any(|key| key == "focus-exit"),
+                "with motion allowed the layout slides and the chip fades: {moving:?}"
+            );
         }
-        // Rune f3e914e no longer reports a presence-only fade on a newly
-        // mounted pinned element as `moving` in the headless runtime, so the
-        // old "motion allowed must be moving here" assertion is not valid at
-        // this pin (anomalyco/rune#3478). General control motion is still
-        // covered by tests/reduce_motion.rs.
+
+        // Both modes must land fully visible once the fade settles.
+        frames(&mut rt, 40);
+        let exit = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("focus-exit"))
+            .expect("Focus keeps its exit chip");
+        assert!(
+            (exit.opacity - 1.0).abs() < 1e-3,
+            "the chip lands fully visible: {}",
+            exit.opacity
+        );
         let _ = fs::remove_dir_all(&config);
     }
 }

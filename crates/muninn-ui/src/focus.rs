@@ -134,6 +134,7 @@ impl State {
         if self.settings_open || self.help {
             return;
         }
+        self.focus_animating = true;
         if self.focus_active() {
             self.leave_focus_mode();
         } else if self.mode.is_note_mode() {
@@ -156,6 +157,7 @@ impl State {
     /// again with the state it had before Focus, because Focus never changed
     /// it.
     pub fn leave_focus_mode(&mut self) {
+        self.focus_animating = true;
         self.focus_mode = false;
         self.focus_caret_seen = None;
     }
@@ -178,7 +180,8 @@ impl State {
     /// 600 pt the notes list becomes a drawer and modes move to a bottom bar.
     #[must_use]
     pub fn compact(&self) -> bool {
-        self.window_width > 0.0 && self.window_width < 600.0
+        self.window_height > 0.0 && self.window_height < 480.0
+            || self.window_width > 0.0 && self.window_width < 600.0
     }
 
     /// Open or close the phone's notes drawer. Closing it drops the sidebar's

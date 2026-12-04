@@ -66,7 +66,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pl(safe[3])
         .pr(safe[1])
         .pt(safe[0])
-        .pb(bottom_inset)
+        // On a phone the main column owns the bottom inset; padding both here
+        // and there would shrink the editor twice.
+        .pb(if s.compact() { 0.0 } else { bottom_inset })
         .on_drawn_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
             if (s.window_width - r[2]).abs() > 0.5 || (s.window_height - r[3]).abs() > 0.5 {
                 s.window_width = r[2];
@@ -2447,7 +2449,7 @@ fn sidebar_overflow_button(
 ) -> El {
     row()
         .key(key)
-        .size(44.0, 44.0)
+        .size(48.0, 48.0)
         .center()
         .radius(8.0)
         .role("button")
@@ -3038,6 +3040,8 @@ fn logo_mark(size: f32) -> El {
 
 fn main(s: &State, k: &Kit) -> El {
     let focus = s.focus_active();
+    // The root pads system bars on desktop; on a phone this column owns the
+    // bottom inset so it is applied once, not twice.
     let mut page = col()
         .key("main")
         .grow(1.0)
@@ -3075,7 +3079,7 @@ fn main(s: &State, k: &Kit) -> El {
     if focus {
         // The one piece of chrome Focus keeps: a faint way out with the
         // pointer, since the button that entered it went with the title bar.
-        page = page.child(focus_exit(k));
+        page = page.child(focus_exit(k, s.compact()));
     }
     page
 }
@@ -3088,7 +3092,7 @@ fn phone_nav(s: &State, k: &Kit) -> El {
         .key("phone-nav")
         .h(56.0)
         .w_full()
-        .gap(2.0)
+        .gap(8.0)
         .center()
         .fill(k.c.bg_deep)
         .child(phone_nav_button(
@@ -3138,6 +3142,26 @@ fn phone_nav(s: &State, k: &Kit) -> El {
     bar
 }
 
+fn compact_icon_button(
+    k: &Kit,
+    key: &'static str,
+    label: &str,
+    glyph: &'static rune::Icon,
+    action: impl Fn(&mut State) + Send + Sync + 'static,
+) -> El {
+    row()
+        .key(key)
+        .label(label)
+        .role("button")
+        .size(48.0, 48.0)
+        .center()
+        .radius(8.0)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(icon(glyph, 18.0).color(k.c.icon_muted))
+}
+
 fn phone_nav_button(
     k: &Kit,
     label: &str,
@@ -3149,8 +3173,10 @@ fn phone_nav_button(
     col()
         .key(key)
         .label(label)
+        .role("button")
+        .checked(active)
         .grow(1.0)
-        .h(48.0)
+        .h(52.0)
         .gap(2.0)
         .center()
         .radius(8.0)
@@ -3201,6 +3227,7 @@ fn phone_drawer(s: &State, k: &Kit) -> El {
                         .size(48.0, 48.0)
                         .center()
                         .radius(8.0)
+                        .role("button")
                         .press(k.c.pressed)
                         .label(t(TextKey::Close))
                         .on_press(|s: &mut State| s.toggle_phone_drawer())
@@ -5183,6 +5210,31 @@ fn topbar(s: &State, k: &Kit) -> El {
         bar = bar.child(focus_toggle(s, k));
     }
     if compact {
+        // The desktop put these behind chords and a sidebar; on a phone they
+        // need visible, thumb-sized entries.
+        bar = bar.child(compact_icon_button(
+            k,
+            "phone-palette",
+            t(TextKey::PaletteTitle),
+            &ic::MAGNIFYING_GLASS,
+            |s: &mut State| s.open_palette(),
+        ));
+        if s.mode.is_note_mode() {
+            bar = bar.child(compact_icon_button(
+                k,
+                "phone-focus",
+                t(TextKey::FocusEnter),
+                &FOCUS_EXPAND,
+                |s: &mut State| s.toggle_focus_mode(),
+            ));
+        }
+        bar = bar.child(compact_icon_button(
+            k,
+            "phone-settings",
+            t(TextKey::SettingsTitle),
+            &ic::SETTINGS_GEAR,
+            |s: &mut State| s.open_settings(),
+        ));
         return bar.child(title_col);
     }
     bar.child(history_button(
@@ -5291,10 +5343,17 @@ fn focus_toggle(s: &State, k: &Kit) -> El {
 /// right, so the mode can be left with the pointer after the title bar (and
 /// its button) went away. It enters on Rune's fade, which reduced motion
 /// makes instant along with every other chrome change.
-fn focus_exit(k: &Kit) -> El {
-    chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7))
-        .pin(None, Some(10.0), Some(12.0), None)
-        .radius(999.0)
+fn focus_exit(k: &Kit, compact: bool) -> El {
+    let mut exit = chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7)).pin(
+        None,
+        Some(10.0),
+        Some(12.0),
+        None,
+    );
+    if compact {
+        exit = exit.size(48.0, 48.0);
+    }
+    exit.radius(999.0)
         .fill(k.alpha(k.c.bg_base, 0.72))
         .label(t(TextKey::FocusExit))
         .help(focus_exit_help(crate::focus::FOCUS_CHORD))

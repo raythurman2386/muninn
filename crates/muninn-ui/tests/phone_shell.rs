@@ -170,6 +170,17 @@ fn insets_keep_the_bottom_bar_above_the_keyboard() {
 }
 
 #[test]
+fn landscape_phone_also_gets_the_compact_shell() {
+    let (_vault, rt) = runtime((800.0, 360.0));
+    assert!(
+        rt.state.compact(),
+        "a 360 pt-high landscape phone is compact"
+    );
+    assert!(rt.find("phone-nav").is_some());
+    assert!(rt.find("sidebar").is_none());
+}
+
+#[test]
 fn keyboard_modes_still_work_on_a_phone_sized_window() {
     let (_vault, mut rt) = runtime((390.0, 780.0));
     rt.key(KeyEvent {

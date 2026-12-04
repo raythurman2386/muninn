@@ -42,10 +42,12 @@ self.addEventListener("fetch", (event) => {
       fetch(request)
         .then((response) => {
           const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put("./index.html", copy));
-          return response;
+          // Keep the worker alive until the offline copy is written.
+          return caches.open(CACHE)
+            .then((cache) => cache.put("./index.html", copy))
+            .then(() => response);
         })
-        .catch(() => caches.match("./index.html"))
+        .catch(() => caches.match("./index.html").then((hit) => hit || Response.error()))
     );
     return;
   }

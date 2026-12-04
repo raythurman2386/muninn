@@ -270,9 +270,12 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if changed {
+    // Rune merges this tx into the same frame as `on_key` (#2406): a snap
+    // would suppress the chrome transitions a Focus key just started.
+    if changed && !s.focus_animating {
         tx.instant();
     }
+    s.focus_animating = false;
     changed
 }
 

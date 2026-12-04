@@ -42,6 +42,11 @@ if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
   echo "Android NDK not found (set ANDROID_NDK_LATEST_HOME or ANDROID_NDK_HOME)" >&2
   exit 1
 fi
+NDK_REV=$(sed -n 's/^Pkg.Revision=//p' "$NDK/source.properties" | tr -d '[:space:]')
+if [ -n "$NDK_REV" ] && [ "${NDK_REV%%.*}" -lt 28 ] 2>/dev/null; then
+  echo "NDK r28+ required for 16 KB page alignment (found r$NDK_REV)" >&2
+  exit 1
+fi
 PLATFORM_DIR="$(ls -1d "$SDK"/platforms/android-* 2>/dev/null | sort -V | tail -n 1)"
 BUILD_TOOLS="$(ls -1d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
 ANDROID_JAR="$PLATFORM_DIR/android.jar"
@@ -109,7 +114,10 @@ echo "Packaging APK..."
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 cp "$SO_PATH" "$OUT/apk/lib/$ABI/lib${LIB_STEM}.so"
 (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" classes.dex "lib/$ABI/lib${LIB_STEM}.so")
-"$BUILD_TOOLS/zipalign" -f -p 16 "$OUT/unaligned.apk" "$OUT/aligned.apk"
+# `-P 16` selects 16 KB page alignment of native libraries; `-p` alone is the
+# legacy 4 KB flag and its following number is byte alignment.
+"$BUILD_TOOLS/zipalign" -P 16 -f -v 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
+"$BUILD_TOOLS/zipalign" -c -P 16 -v 4 "$OUT/aligned.apk" >/dev/null
 
 KEYSTORE="$OUT/debug.keystore"
 keytool -genkeypair -noprompt -keystore "$KEYSTORE" -storepass android -keypass android \

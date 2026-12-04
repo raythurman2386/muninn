@@ -846,6 +846,23 @@ impl State {
         {
             return false;
         }
+        // Phone Board is view-only: keyboard nudges, Delete, tool letters and
+        // undo must not write the .excalidraw. Only camera keys survive.
+        if self.compact() {
+            match &e.key {
+                rune::Key::Left => self.pan_board(KEY_PAN, 0.0),
+                rune::Key::Right => self.pan_board(-KEY_PAN, 0.0),
+                rune::Key::Up => self.pan_board(0.0, KEY_PAN),
+                rune::Key::Down => self.pan_board(0.0, -KEY_PAN),
+                rune::Key::Text(t) if matches!(t.as_str(), "+" | "=") => self.zoom_board(KEY_ZOOM),
+                rune::Key::Text(t) if matches!(t.as_str(), "-" | "_") => {
+                    self.zoom_board(1.0 / KEY_ZOOM)
+                }
+                rune::Key::Text(t) if matches!(t.as_str(), "0" | "f" | "F") => self.fit_board(),
+                _ => return false,
+            }
+            return true;
+        }
         // Arrows move the selection (Shift: a bigger step); with nothing
         // selected they pan.
         let step = if e.mods.shift {
@@ -1227,10 +1244,10 @@ fn surface(s: &State, k: &Kit) -> El {
         ),
     };
     // #43: a double click on the open board's title renames it in place.
-    let renaming = s
-        .board_open
-        .as_ref()
-        .is_some_and(|open| s.renaming_board_at(&open.path, crate::BoardPlace::Header));
+    let renaming = !s.compact()
+        && s.board_open
+            .as_ref()
+            .is_some_and(|open| s.renaming_board_at(&open.path, crate::BoardPlace::Header));
     let title = if renaming {
         col()
             .w(320.0)
@@ -1267,7 +1284,7 @@ fn surface(s: &State, k: &Kit) -> El {
         _ => heading,
     };
     let heading = match s.board_open.as_ref().and_then(|open| open.conflict) {
-        Some(conflict) => heading.child(conflict_bar(
+        Some(conflict) if !s.compact() => heading.child(conflict_bar(
             k,
             "board",
             conflict,
@@ -1277,6 +1294,7 @@ fn surface(s: &State, k: &Kit) -> El {
                 State::board_discard,
             ],
         )),
+        Some(_) => heading,
         None => heading,
     };
     let body = match s.board_open.as_ref() {
@@ -1585,63 +1603,96 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
     if let Some(status) = board_link_status(s, k) {
         canvas_el = canvas_el.child(status);
     }
-    if let Some(prompt) = crate::board_note_link::prompt(s, k) {
+    if !s.compact()
+        && let Some(prompt) = crate::board_note_link::prompt(s, k)
+    {
         canvas_el = canvas_el.child(prompt);
     }
     canvas_el
         .child(board_tools::toolbar(s, k))
         // #69: the palette opens under the toolbar's colour button.
-        .child(crate::board_palette::panel(s, k))
+        .child(if s.compact() {
+            el()
+        } else {
+            crate::board_palette::panel(s, k)
+        })
         .child(board_controls(s, k))
         .child(board_hint(k))
 }
 
 fn board_controls(s: &State, k: &Kit) -> El {
     let zoom = s.board_view().map_or(1.0, |v| v.zoom);
-    row()
+    let compact = s.compact();
+    let mut bar = row()
         .key("board-controls")
         .pin(None, None, Some(12.0), Some(12.0))
-        .h(30.0)
+        .h(if compact { 52.0 } else { 30.0 })
         .padding(3.0)
-        .gap(2.0)
+        .gap(if compact { 8.0 } else { 2.0 })
         .radius(7.0)
         .center_y()
         .fill(k.alpha(k.c.layer_02, 0.96))
-        .border(1.0, k.c.border_base)
-        .child(control(k, &ic::MINUS, "board-zoom-out", |s: &mut State| {
+        .border(1.0, k.c.border_base);
+    bar = bar.child(control(
+        k,
+        &ic::MINUS,
+        "board-zoom-out",
+        if compact { 48.0 } else { 24.0 },
+        |s: &mut State| {
             s.zoom_board(1.0 / KEY_ZOOM);
-        }))
-        .child(
+        },
+    ));
+    if !compact {
+        bar = bar.child(
             text(format!("{:.0}%", zoom * 100.0))
                 .key("board-zoom")
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
                 .w(46.0),
-        )
-        .child(control(k, &ic::PLUS, "board-zoom-in", |s: &mut State| {
+        );
+    }
+    bar = bar.child(control(
+        k,
+        &ic::PLUS,
+        "board-zoom-in",
+        if compact { 48.0 } else { 24.0 },
+        |s: &mut State| {
             s.zoom_board(KEY_ZOOM);
-        }))
-        .child(control(k, &ic::EXPAND, "board-fit", |s: &mut State| {
-            s.fit_board()
-        }))
+        },
+    ));
+    if !compact {
+        // On a phone the labelled 48 pt Fit button in the tool shelf owns
+        // this action; a second `board-fit` key would be ambiguous to AT.
+        bar = bar.child(control(
+            k,
+            &ic::EXPAND,
+            "board-fit",
+            24.0,
+            |s: &mut State| s.fit_board(),
+        ));
+    }
+    bar
 }
 
 fn control(
     k: &Kit,
     glyph: &'static rune::Icon,
     key: &str,
+    target: f32,
     press: impl Fn(&mut State) + 'static,
 ) -> El {
     row()
         .key(key)
-        .size(24.0, 24.0)
-        .radius(5.0)
+        .role("button")
+        .label(t(TextKey::HelpBoardZoomAtPointer))
+        .size(target, target)
+        .radius(if target >= 44.0 { 8.0 } else { 5.0 })
         .center()
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
         .on_press(press)
-        .child(icon(glyph, 12.0).color(k.c.icon_muted))
+        .child(icon(glyph, if target >= 44.0 { 18.0 } else { 12.0 }).color(k.c.icon_muted))
 }
 
 /// #73: with a linked element selected, the hint above the canvas names the

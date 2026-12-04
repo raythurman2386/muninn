@@ -10,7 +10,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 - **A native Android host** (`crates/muninn-android`) using Rune's Kotlin activity and `android_main!`: the shared phone UI over an app-private vault, with an APK build script (`scripts/android-build.sh`). Sync, SAF vaults and background work are not included yet; see `docs/android.md`.
 
-- The browser build is now an installable PWA: manifest, icons, an app-shell service worker with build-stamped cache invalidation, and an honest storage-eviction note. Notes remain in OPFS, never in the service-worker cache.
+- The browser build is now an installable PWA: manifest, icons and an app-shell service worker whose cache is stamped from a hash of the whole shell (page and sync worker). The loading screen carries an honest storage-eviction note; notes remain in OPFS, never in the service-worker cache.
 
 ### Changed
 
@@ -19,7 +19,7 @@ All notable changes to Muninn are documented here. The format is based on
 - **Board is view-only on phone-sized windows.** The editing tools, palette, inline text editor and selection handles are not mounted; one-finger drag pans, pinch zooms and a large Fit button replaces the desktop chrome. No phone gesture writes the `.excalidraw` file.
 
 - **Phone-sized windows get a compact shell.** Below 600 pt the notes sidebar becomes a full-width drawer and the five modes move to a 48 pt bottom bar; the editor, reader, completion list and palette use the available width instead of desktop padding. The desktop shell is unchanged.
-- **Rune pin moved to `f3e914e`** (from `68d1f4dc`). This is the first pin with Rune's Android host (activity/JNI bridge, touch and gestures, IME, insets, clipboard and TalkBack); desktop and web behaviour is otherwise unchanged. The eight vendored crate patches were refreshed, and Muninn's X11 `libxkbcommon-x11` fallback notice was reapplied to the new `winit` copy. Focus-mode's headless motion test now asserts its observable state because Rune no longer reports a newly mounted pinned chip's presence fade as `moving` ([anomalyco/rune#3478](https://github.com/anomalyco/rune/issues/3478)).
+- **Rune pin moved to `f3e914e`** (from `68d1f4dc`). This is the first pin with Rune's Android host (activity/JNI bridge, touch and gestures, IME, insets, clipboard and TalkBack); desktop and web behaviour is otherwise unchanged. The eight vendored crate copies were refreshed from the new revision (only the `winit` copy carries a Muninn patch: the X11 `libxkbcommon-x11` fallback notice), and that patch was reapplied. A focus-mode fade regression under the new pin was traced to Muninn's poll calling `tx.instant()` in the same frame as the Focus key: Rune now merges a follow-up poll into that frame, and the snap suppressed the chrome transition. Poll now skips the snap when Focus just changed, so the original "motion animates / reduced motion lands at once" assertion passes again ([anomalyco/rune#3478](https://github.com/anomalyco/rune/issues/3478)).
 
 ### Fixed
 
