@@ -215,6 +215,12 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
         "muninn-sync-worker",
         BTreeSet::from(["muninn-core", "muninn-sync", "muninn-web"]),
     );
+    // The Android host: the same shared UI as the browser and desktop, with
+    // no native desktop integrations. Rune owns the activity/JNI bridge.
+    allowed.insert(
+        "muninn-android",
+        BTreeSet::from(["muninn-core", "muninn-i18n", "muninn-ui"]),
+    );
     allowed.insert("xtask", BTreeSet::new());
     allowed
 }

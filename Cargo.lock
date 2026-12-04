@@ -2460,6 +2460,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "muninn-android"
+version = "0.14.0"
+dependencies = [
+ "muninn-core",
+ "muninn-i18n",
+ "muninn-ui",
+ "rune",
+]
+
+[[package]]
 name = "muninn-app"
 version = "0.14.0"
 dependencies = [

@@ -1,0 +1,26 @@
+[package]
+name = "muninn-android"
+description = "Native Android host for the Muninn vault, built on Rune's Android activity."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+# `cdylib` for the APK's JNI_OnLoad library, `rlib` so the workspace can check
+# the host on a development machine without the Android target installed.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+muninn-core.workspace = true
+muninn-i18n.workspace = true
+# No desktop integration: tray, autostart, self-update, native dialogs and the
+# blocking sync transports have no Android meaning. The shared UI still brings
+# the notes, graph, view-only Board and Kanban.
+muninn-ui = { workspace = true, default-features = false }
+rune.workspace = true
+
+[lints]
+workspace = true
