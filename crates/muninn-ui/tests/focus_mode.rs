@@ -624,11 +624,10 @@ fn focus_chrome_lands_under_either_motion_mode_with_no_motion_when_reduced() {
                 "reduced motion skips the slide and the fade: {moving:?}"
             );
         }
-        // Rune f3e914e no longer reports a presence-only fade on a newly
-        // mounted pinned element as `moving` in the headless runtime, so the
-        // old "motion allowed must be moving here" assertion is not valid at
-        // this pin (anomalyco/rune#3478). General control motion is still
-        // covered by tests/reduce_motion.rs.
+        // Rune f3e914e mounts this chip at full opacity and reports no
+        // `moving` in the headless runtime, so the old "motion allowed must
+        // be moving here" assertion no longer holds (anomalyco/rune#3478).
+        // General control motion stays covered by tests/reduce_motion.rs.
         let _ = fs::remove_dir_all(&config);
     }
 }
