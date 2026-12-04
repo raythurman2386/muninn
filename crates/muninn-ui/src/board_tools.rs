@@ -42,7 +42,7 @@ use std::path::Path;
 
 use muninn_core::{Board, IdSource, Ink, ShapeKind, VaultStore};
 use muninn_i18n::{Key as TextKey, t};
-use rune::{Color, Cursor, Drag, El, Icon, Phase, Shape, Tx, canvas, icon, row};
+use rune::{Color, Cursor, Drag, El, Icon, Phase, Shape, Tx, canvas, icon, row, text};
 use rune_kit::Kit;
 
 use crate::board_scene::paint_item;
@@ -497,6 +497,49 @@ pub(crate) fn draft_shape(draft: &Draft, view: BoardView, ink: Ink<'_>, paper: C
 
 /// The toolbar pinned in the canvas's top-left corner.
 pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
+    // Phone Board is view-only. A short shelf of large pan/fit controls
+    // replaces the ten small editing tools; the canvas itself ignores edit
+    // gestures at this width, so no .excalidraw write can start here.
+    if s.compact() {
+        return row()
+            .key("board-toolbar")
+            .role("toolbar")
+            .label(t(TextKey::BoardToolToolbar))
+            .pin(Some(12.0), Some(12.0), None, None)
+            .h(52.0)
+            .padding(4.0)
+            .gap(4.0)
+            .radius(8.0)
+            .center_y()
+            .fill(k.alpha(k.c.layer_02, 0.96))
+            .border(1.0, k.c.border_base)
+            .child(tool_button(k, true, &HAND, "hand", None, 44.0).on_press_tx(
+                |s: &mut State, tx: &mut Tx| {
+                    s.board_hand = true;
+                    tx.blur();
+                },
+            ))
+            .child(
+                row()
+                    .key("board-fit")
+                    .size(44.0, 44.0)
+                    .center()
+                    .radius(8.0)
+                    .fill(k.c.layer_01)
+                    .press(k.c.pressed)
+                    .role("button")
+                    .label(t(TextKey::GraphActionFit))
+                    .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                        s.fit_board();
+                        tx.blur();
+                    })
+                    .child(
+                        text(t(TextKey::GraphActionFit))
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base),
+                    ),
+            );
+    }
     let mut bar = row()
         .key("board-toolbar")
         // #72: a named toolbar, so assistive technology announces the group
@@ -512,7 +555,7 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base);
     bar = bar.child(
-        tool_button(k, s.board_hand, &HAND, "hand", None).on_press_tx(
+        tool_button(k, s.board_hand, &HAND, "hand", None, 30.0).on_press_tx(
             |s: &mut State, tx: &mut Tx| {
                 s.set_board_hand(!s.board_hand);
                 tx.blur();
@@ -525,6 +568,7 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
         &SELECT,
         "select",
         None,
+        30.0,
     ));
     bar = bar.child(link_button(s, k));
     for tool in BoardTool::ALL {
@@ -534,12 +578,20 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
             tool.glyph(),
             tool.name(),
             Some(tool),
+            30.0,
         ));
     }
     bar.child(crate::board_palette::toggle(s, k))
 }
 
-fn tool_button(k: &Kit, on: bool, glyph: &'static Icon, name: &str, tool: Option<BoardTool>) -> El {
+fn tool_button(
+    k: &Kit,
+    on: bool,
+    glyph: &'static Icon,
+    name: &str,
+    tool: Option<BoardTool>,
+    target: f32,
+) -> El {
     // #72: hand and select are not `BoardTool`s, so name them here; the drawn
     // tools carry their own label and help.
     let (label, help) = match tool {
@@ -558,8 +610,8 @@ fn tool_button(k: &Kit, on: bool, glyph: &'static Icon, name: &str, tool: Option
         .checked(on)
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
-        .size(30.0, 30.0)
-        .radius(6.0)
+        .size(target, target)
+        .radius(if target >= 44.0 { 8.0 } else { 6.0 })
         .center()
         .fill(if on {
             k.c.layer_03
