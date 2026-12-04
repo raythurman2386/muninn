@@ -36,6 +36,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
+    s.set_insets(
+        cx.safe_area(),
+        cx.keyboard_inset(),
+        cx.hover_none() || cx.touch_controls(),
+    );
     cx.reduced_motion(s.reduced_motion());
     let k = crate::omarchy::resolve_kit(s, cx.system_dark());
     // The FX compositor runs outside the view's borrow of `State`, so publish
@@ -49,11 +54,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // layers while the page is built and they are appended last, above the
     // window's other modal layers.
     let mut layer = Vec::new();
+    let safe = s.safe_area.get();
+    let bottom_inset = safe[2].max(s.keyboard_inset.get());
     let mut base = row()
         .key("root")
         .w_full()
         .h_full()
         .fill(k.c.bg_base)
+        // Edge-to-edge backgrounds, but no interactive control under system
+        // bars, cutouts or the software keyboard. Zero on desktop/headless.
+        .pl(safe[3])
+        .pr(safe[1])
+        .pt(safe[0])
+        .pb(bottom_inset)
         .on_drawn_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
             if (s.window_width - r[2]).abs() > 0.5 || (s.window_height - r[3]).abs() > 0.5 {
                 s.window_width = r[2];
@@ -529,6 +542,7 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
     let chevron = if collapsed { "▸" } else { "▾" };
     let toggle = folder.to_owned();
     let press_folder = folder.to_owned();
+    let overflow_folder = folder.to_owned();
     row()
         .key(format!("folder-header-{slug}"))
         .w_full()
@@ -569,6 +583,16 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
         )
         .child(folder_new_button(k, &slug, folder))
         .child(folder_new_folder_button(k, &slug, folder))
+        .child(if s.compact() {
+            sidebar_overflow_button(
+                k,
+                format!("folder-menu-{slug}"),
+                t(TextKey::MenuFolderActions),
+                move |s, x, y| s.open_folder_menu(&overflow_folder, x, y),
+            )
+        } else {
+            el()
+        })
         // #293: publish the header's window rect for drag hit-testing.
         .drawn_rect_into(&s.folder_header_rect(folder))
 }
@@ -750,6 +774,16 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
                 .key(format!("note-row-{id}-lock"))
                 .color(k.c.icon_muted)
                 .label(t(TextKey::LockedNoteBadge))
+        } else {
+            el()
+        })
+        .child(if s.compact() {
+            sidebar_overflow_button(
+                k,
+                format!("note-menu-{id}"),
+                t(TextKey::MenuNoteActions),
+                move |s, x, y| s.open_note_menu(id, x, y),
+            )
         } else {
             el()
         })
@@ -2402,6 +2436,35 @@ fn folder_field_row(s: &State, k: &Kit, key: &str, placeholder: &str, is_new: bo
         )
 }
 
+/// A visible overflow button for a sidebar row on touch devices, where there
+/// is no right button. It opens the same [`ContextMenu`] a secondary press
+/// does, anchored at the press point.
+fn sidebar_overflow_button(
+    k: &Kit,
+    key: String,
+    label: &'static str,
+    action: impl Fn(&mut State, f32, f32) + Send + Sync + 'static,
+) -> El {
+    row()
+        .key(key)
+        .size(44.0, 44.0)
+        .center()
+        .radius(8.0)
+        .role("button")
+        .label(label)
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let (x, y) = tx
+                .press_point()
+                .map(|p| (p.window_x, p.window_y))
+                .unwrap_or((0.0, 0.0));
+            action(s, x, y);
+        })
+        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(k.c.icon_muted))
+}
+
 /// The open right-click menu, rendered inline under the row that asked.
 /// Right-click opens it; Escape, an action, or Cancel closes it. Primary
 /// behaviour (open note / toggle folder) is untouched.
@@ -2975,7 +3038,16 @@ fn logo_mark(size: f32) -> El {
 
 fn main(s: &State, k: &Kit) -> El {
     let focus = s.focus_active();
-    let mut page = col().key("main").grow(1.0).h_full().min_w(0.0);
+    let mut page = col()
+        .key("main")
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .pb(if s.compact() {
+            s.keyboard_inset.get().max(s.safe_area.get()[2])
+        } else {
+            0.0
+        });
     // #112: Focus mode drops the note title bar (and with it the mode
     // switcher and the history buttons) so the note is the page.
     if !focus {

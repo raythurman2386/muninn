@@ -955,6 +955,12 @@ pub struct State {
     /// The OS reduce-motion preference as of the last view, which is the only
     /// place Rune reports it. `Cell` because `view` borrows `State` shared.
     pub(crate) system_reduced_motion: std::cell::Cell<bool>,
+    /// Rune's current safe-area insets `[top, right, bottom, left]` and the
+    /// software-keyboard overlap, published by `view` every frame. A phone
+    /// layout pads its root so no control sits under system bars or the IME.
+    pub safe_area: std::cell::Cell<[f32; 4]>,
+    pub keyboard_inset: std::cell::Cell<f32>,
+    pub touch: std::cell::Cell<bool>,
     /// Whether the last layout tick ran with reduced motion, so
     /// [`State::graph_step`] can reheat once when it turns off.
     graph_was_reduced: bool,
@@ -1336,6 +1342,9 @@ impl State {
             trace: false,
             reduced_motion_env,
             system_reduced_motion: std::cell::Cell::new(false),
+            safe_area: std::cell::Cell::new([0.0; 4]),
+            keyboard_inset: std::cell::Cell::new(0.0),
+            touch: std::cell::Cell::new(false),
             graph_was_reduced: false,
             // native: sync session.
             #[cfg(feature = "native")]
@@ -3771,6 +3780,15 @@ impl State {
     /// with what Rune reports; a host without a Rune view may call it too.
     pub fn set_system_reduced_motion(&self, reduced: bool) {
         self.system_reduced_motion.set(reduced);
+    }
+
+    /// Record the host's safe-area insets, software-keyboard overlap and
+    /// pointer posture. `view` calls this every frame before building the
+    /// tree; the cells let widget builders read them with only `&State`.
+    pub fn set_insets(&self, safe: [f32; 4], keyboard: f32, touch: bool) {
+        self.safe_area.set(safe);
+        self.keyboard_inset.set(keyboard);
+        self.touch.set(touch);
     }
 
     /// Advance the theme button's cycle. With no Omarchy palette, Omarchy is
