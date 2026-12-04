@@ -2,7 +2,7 @@
 # Build a Muninn package for the browser into a static, HTTPS-hostable folder.
 #
 # Adapted for this workspace from Rune's own `scripts/web-build.sh` at the
-# pinned revision (68d1f4dc), which is the packaging path #240 chose to reuse:
+# pinned revision (f3e914e), which is the packaging path #240 chose to reuse:
 # cdylib discovery, the size-oriented release profile, `wasm-bindgen --target
 # web --out-name app`, the dep-info font copy, staged output, the generated
 # HTML marker and the raw+gzip size report are Rune's. Muninn's differences

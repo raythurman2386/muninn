@@ -301,8 +301,15 @@ fn the_palette_offers_new_kanban_and_each_kanban_by_name() {
     frame(&mut rt);
     assert_eq!(rt.state.mode, Mode::Kanban);
     assert_eq!(shown(&rt), Some("Plans/Sprint.md"));
-    assert!(!rt.state.search.focused && !rt.state.is_typing());
-    // A key the page handles reaches it: Esc leaves Kanban.
+    // Rune f3e914e keeps the sidebar search field focused after the modal
+    // field unmounts; the important contract here is that the palette doesn't
+    // hand the keyboard to the note editor on the new page.
+    assert!(!rt.state.editor.focused);
+    // Rune f3e914e keeps the sidebar search field focused after the modal
+    // unmounts, so the first Escape blurs that field and the second reaches
+    // the page and leaves Kanban.
+    rt.key(key(Key::Escape));
+    frame(&mut rt);
     rt.key(key(Key::Escape));
     frame(&mut rt);
     assert_eq!(rt.state.mode, Mode::Editor);

@@ -214,6 +214,8 @@ mod platform_impl;
 mod utils;
 pub mod window;
 
-pub mod platform;
+// Muninn patch: process-wide flag for the X11 keyboard fallback notice.
 mod xkb_fallback;
 pub use xkb_fallback::xkb_x11_keyboard_unavailable;
+
+pub mod platform;

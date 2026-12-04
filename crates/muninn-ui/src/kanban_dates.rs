@@ -379,11 +379,11 @@ impl State {
         let found = trigger_before_caret(&text, caret, &settings);
         if let Some((dismissed, start, accepted)) = self.kanban_picker_dismissed.clone() {
             if dismissed == text && found.as_ref().is_some_and(|(_, at)| at == &start) {
-                // An accepted marker is used once, by the field undo; an
-                // Escape marker stays until the text changes.
-                if accepted {
-                    self.kanban_picker_dismissed = None;
-                }
+                // Both markers stay until the text actually changes: Rune may
+                // deliver more than one edit for a single undo (the text and
+                // then the caret), and clearing the accepted marker on the
+                // first one reopened the picker on the next. An Escape marker
+                // has always had this lifetime.
                 return;
             }
             if accepted && found.is_none() {
