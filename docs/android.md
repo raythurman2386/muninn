@@ -50,7 +50,11 @@ normally.
 The APK lands in `target/android/muninn-android/arm64-v8a/`. The manifest targets
 API 36 (Play's current requirement) and uses Rune's `dev.rune.RuneActivity`
 with `adjustNothing`, letting the host map the software keyboard to
-`Cx::keyboard_inset()` instead of resizing the surface.
+`Cx::keyboard_inset()` instead of resizing the surface. The committed
+`AndroidManifest.xml` is a template: `scripts/android-build.sh` generates a copy
+in the build output with `versionName` read from the workspace `Cargo.toml` and a
+semver-derived monotonic `versionCode` (`0.15.0` -> `1500`), and links that copy
+into the APK.
 
 The debug key is stable at `~/.android/muninn-debug.keystore` (recreated only
 if missing); the build prints its SHA-1 after signing. Register that SHA-1 with

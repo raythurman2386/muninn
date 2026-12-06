@@ -85,6 +85,16 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     }
 }
 
+fn open_drawer(rt: &mut Runtime<State>) {
+    click(rt, "phone-notes");
+    assert!(rt.find("phone-drawer").is_some(), "drawer is open");
+}
+
+fn assert_drawer_closed(rt: &Runtime<State>) {
+    assert!(rt.find("phone-drawer").is_none(), "the drawer closed");
+    assert!(!rt.state.phone_drawer, "the drawer state is dismissed");
+}
+
 #[test]
 fn phone_shell_hides_the_desktop_sidebar_and_shows_a_bottom_bar() {
     let (_vault, rt) = runtime((390.0, 780.0));
@@ -162,6 +172,80 @@ fn notes_button_opens_and_closes_the_drawer() {
 }
 
 #[test]
+fn opening_a_note_from_the_drawer_closes_it() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    // A field in the drawer must not keep the keyboard once the page shows.
+    click(&mut rt, "search-box");
+    assert!(
+        rt.state.search.focused,
+        "the drawer's search has the keyboard"
+    );
+    let id = rt.state.vault.notes[0].id;
+    click(&mut rt, &format!("note-row-{id}"));
+    assert_drawer_closed(&rt);
+    assert!(
+        !rt.state.search.focused,
+        "the hidden search let go of the keyboard"
+    );
+    assert_eq!(rt.state.selected, Some(id), "the picked note is loaded");
+}
+
+#[test]
+fn opening_help_from_the_drawer_closes_it() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    click(&mut rt, "help-open");
+    assert_drawer_closed(&rt);
+    assert!(rt.state.help, "Help is up");
+    assert!(
+        rt.find("help-panel").is_some(),
+        "the Help page is on screen, not behind the drawer"
+    );
+}
+
+#[test]
+fn opening_settings_from_the_drawer_closes_it() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    click(&mut rt, "settings-open");
+    assert_drawer_closed(&rt);
+    assert!(rt.state.settings_open, "Settings is up");
+    assert!(
+        rt.find("settings-panel").is_some(),
+        "the Settings page is on screen, not behind the drawer"
+    );
+}
+
+#[test]
+fn opening_a_search_result_from_the_drawer_closes_it() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    click(&mut rt, "search-box");
+    for ch in "Alpha".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_drawer_closed(&rt);
+    let alpha = rt
+        .state
+        .vault
+        .resolve("Alpha")
+        .expect("Alpha is a fixture note");
+    assert_eq!(rt.state.selected, Some(alpha), "the search result opened");
+}
+
+#[test]
 fn desktop_shell_is_unchanged() {
     let (_vault, rt) = runtime((1180.0, 780.0));
     assert!(!rt.state.compact());
@@ -170,6 +254,24 @@ fn desktop_shell_is_unchanged() {
         "desktop keeps its sidebar column"
     );
     assert!(rt.find("phone-nav").is_none(), "no bottom bar on desktop");
+}
+
+#[test]
+fn desktop_navigation_keeps_the_permanent_sidebar() {
+    let (_vault, mut rt) = runtime((1180.0, 780.0));
+    let id = rt.state.vault.notes[0].id;
+    for key in [
+        format!("note-row-{id}"),
+        "help-open".into(),
+        "settings-open".into(),
+    ] {
+        click(&mut rt, &key);
+        assert!(
+            rt.find("sidebar").is_some(),
+            "{key} is not a drawer on desktop"
+        );
+    }
+    assert!(rt.state.settings_open, "Settings opened on desktop");
 }
 
 #[test]

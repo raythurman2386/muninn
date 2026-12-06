@@ -380,14 +380,16 @@ impl State {
 
     /// DES-01: help overlay.
     pub fn open_help(&mut self) {
+        // #372: the Help button lives in the sidebar, which is a drawer on a
+        // phone. Help is a page behind it, so the drawer must go with it.
+        self.close_phone_drawer_for_navigation();
         self.help = true;
         self.dismiss_palette();
         self.menu = None;
         self.vault_field.focused = false;
         // The overlay owns the keyboard while it is up; typing must not edit the
         // hidden note underneath it.
-        self.editor.focused = false;
-        self.search.focused = false;
+        self.blur_text();
     }
 
     pub fn close_help(&mut self) {
@@ -409,6 +411,10 @@ impl State {
     /// which text field was typing before taking the keyboard and gives it
     /// back on [`Self::close_settings`].
     pub fn open_settings(&mut self) {
+        // #372: the gear lives in the sidebar, which is a drawer on a phone.
+        // Dismiss it even when Settings is already up: the gear can be pressed
+        // again with the drawer open over the page.
+        self.close_phone_drawer_for_navigation();
         if self.settings_open {
             return;
         }

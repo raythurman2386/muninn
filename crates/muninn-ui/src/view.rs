@@ -4180,7 +4180,14 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
 /// full shortcut map lives here, reachable from the sidebar `?` button,
 /// `Cmd/Ctrl+?`, or plain `?` when no text field owns the keyboard.
 fn help_panel(s: &State, k: &Kit) -> El {
-    let layout = help_layout(s.window_width);
+    let mut layout = help_layout(s.window_width);
+    if s.compact() {
+        // A phone has no permanent sidebar to discount, and one column is far
+        // too narrow for a side-by-side key column: keep the ~220pt strip from
+        // squeezing the description into a few words per line.
+        layout.stacked = true;
+        layout.key_width = 0.0;
+    }
     let mut sections = el()
         .key("help-sections")
         .w_full()

@@ -39,7 +39,7 @@ use muninn_i18n::{
     Key as TextKey, Lang, card_actions, card_actions_in_lane, card_label_in_lane, collapsed_cards,
     date_names, lane_actions, lane_cards, lane_region_label, t,
 };
-use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
+use rune::{Align, El, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Kit, Markdown, MarkdownStyle};
 use rune_theme_opencode::icons as ic;
 
@@ -150,7 +150,12 @@ pub(crate) fn list(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
         ));
     }
     let content = if sections.is_empty() {
-        empty_state(k, "kanban-list-empty", t(TextKey::KanbanViewNoLanes))
+        empty_state(
+            k,
+            "kanban-list-empty",
+            t(TextKey::KanbanViewNoLanes),
+            s.compact(),
+        )
     } else {
         col()
             .key("kanban-list")
@@ -431,7 +436,12 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
         ));
     }
     let content = if board.lanes().is_empty() {
-        empty_state(k, "kanban-table-empty-board", t(TextKey::KanbanViewNoLanes))
+        empty_state(
+            k,
+            "kanban-table-empty-board",
+            t(TextKey::KanbanViewNoLanes),
+            s.compact(),
+        )
     } else {
         col()
             .key("kanban-table")
@@ -786,18 +796,29 @@ fn empty_lane(k: &Kit, i: usize, filtered: bool) -> El {
 }
 
 /// An empty board's one line.
-fn empty_state(k: &Kit, key: &'static str, words: &'static str) -> El {
+fn empty_state(k: &Kit, key: &'static str, words: &'static str, compact: bool) -> El {
     let text_key = if key == "kanban-list-empty" {
         "kanban-list-empty-text"
     } else {
         "kanban-table-empty-text"
     };
-    col().key(key).w_full().padding(24.0).items_center().child(
-        text(words)
-            .key(text_key)
-            .font(k.ty.ui_compact)
-            .color(k.c.text_faint),
-    )
+    let words = text(words)
+        .key(text_key)
+        .font(k.ty.ui_compact)
+        .color(k.c.text_faint)
+        .align(Align::Center);
+    let words = if compact {
+        words.wrap_anywhere().w_full().min_w(0.0)
+    } else {
+        words
+    };
+    col()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .padding(24.0)
+        .items_center()
+        .child(words)
 }
 
 /// `text` flattened to one safe line. `split('\n')` and `trim` work on char
