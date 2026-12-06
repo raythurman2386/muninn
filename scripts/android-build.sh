@@ -104,9 +104,26 @@ kotlinc -cp "$ANDROID_JAR" -jvm-target 11 -d "$OUT/classes.jar" \
 KOTLINC_BIN="$(command -v kotlinc)"
 KOTLIN_HOME="$(cd "$(dirname "$KOTLINC_BIN")/.." && pwd)"
 D8_INPUTS=("$OUT/classes.jar")
-for stdlib in "$KOTLIN_HOME/lib/kotlin-stdlib.jar" "$KOTLIN_HOME/libexec/lib/kotlin-stdlib.jar"; do
-  if [ -f "$stdlib" ]; then D8_INPUTS+=("$stdlib"); break; fi
+# The stdlib is not linked into classes.jar by kotlinc. Layouts differ:
+# SDKMAN puts it under $KOTLIN_HOME/lib, distro packages under
+# /usr/share/kotlin/lib. Include the jdk7/jdk8 bridges the host may call.
+for stdlib in \
+  "$KOTLIN_HOME/lib/kotlin-stdlib.jar" \
+  "$KOTLIN_HOME/lib/kotlin-stdlib-jdk7.jar" \
+  "$KOTLIN_HOME/lib/kotlin-stdlib-jdk8.jar" \
+  "$KOTLIN_HOME/libexec/lib/kotlin-stdlib.jar" \
+  "$KOTLIN_HOME/libexec/lib/kotlin-stdlib-jdk7.jar" \
+  "$KOTLIN_HOME/libexec/lib/kotlin-stdlib-jdk8.jar" \
+  /usr/share/kotlin/lib/kotlin-stdlib.jar \
+  /usr/share/kotlin/lib/kotlin-stdlib-jdk7.jar \
+  /usr/share/kotlin/lib/kotlin-stdlib-jdk8.jar
+do
+  if [ -f "$stdlib" ]; then D8_INPUTS+=("$stdlib"); fi
 done
+if [ "${#D8_INPUTS[@]}" -eq 1 ]; then
+  echo "kotlin-stdlib.jar not found; the APK would crash with NoClassDefFoundError" >&2
+  exit 1
+fi
 "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 26 --output "$OUT/dex" "${D8_INPUTS[@]}"
 
 echo "Packaging APK..."

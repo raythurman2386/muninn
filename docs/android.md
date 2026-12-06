@@ -39,6 +39,11 @@ ANDROID_HOME=/path/to/sdk ANDROID_NDK_LATEST_HOME=/path/to/ndk \
   scripts/android-build.sh --abi arm64-v8a
 ```
 
+**Use `--release` on devices with PowerVR GPUs** (Pixel 10/11). A debug build
+emits SPIR-V debug info that PowerVR's Vulkan compiler aborts on with
+`spvcompiler: unexpected source language`; release builds omit it and launch
+normally.
+
 The APK lands in `target/android/muninn-android/arm64-v8a/`. The manifest targets
 API 36 (Play's current requirement) and uses Rune's `dev.rune.RuneActivity`
 with `adjustNothing`, letting the host map the software keyboard to
