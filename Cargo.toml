@@ -8,6 +8,7 @@ members = [
     "crates/muninn-sync",
     "crates/muninn-ui",
     "crates/muninn-app",
+    "crates/muninn-android",
     "crates/muninn-web",
     "crates/muninn-sync-worker",
     "xtask",
@@ -50,15 +51,17 @@ anydoc = "=0.2.5"
 
 # Rune is a young framework and is not published to crates.io. Pin the exact revision the app
 # was built and tested against. For local Rune development, run `./scripts/use-local-rune.sh`.
-# 68d1f4dc is the first rev with the full upstream RTL set (Rune #1059: `El::dir`, logical
+# f3e914e includes the full upstream RTL set (Rune #1059: `El::dir`, logical
 # `Align::{Start,End}`, mirrored containers, AccessKit direction) plus `Cx::locale` /
-# `Cx::system_languages` / `Runtime::set_languages` and the web `dir`/`lang` mirror (Rune #2053).
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "68d1f4dc45d3d5f08612e2a463a43c9e9b76432e" }
-rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "68d1f4dc45d3d5f08612e2a463a43c9e9b76432e", features = ["markdown"] }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "68d1f4dc45d3d5f08612e2a463a43c9e9b76432e" }
+# `Cx::system_languages` / `Runtime::set_languages` and the web `dir`/`lang` mirror (Rune #2053),
+# and the Android host landed after the old 68d1f4dc pin (#2689/#2712/#2713/#2728/#3249).
+# It is beyond the temporary Android compile break at b7c08e2 (#3247); do not pin inside that range.
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "f3e914e863b5f24ce363fd2d9af49fa19d985b78" }
+rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "f3e914e863b5f24ce363fd2d9af49fa19d985b78", features = ["markdown"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "f3e914e863b5f24ce363fd2d9af49fa19d985b78" }
 # Effect layers painted into `El::effect` slots (graph presets, the delete burn).
 # Same pinned revision as `rune`; the compositor in `muninn-app` owns the renderer.
-rune-fx = { git = "https://github.com/anomalyco/rune.git", rev = "68d1f4dc45d3d5f08612e2a463a43c9e9b76432e" }
+rune-fx = { git = "https://github.com/anomalyco/rune.git", rev = "f3e914e863b5f24ce363fd2d9af49fa19d985b78" }
 
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # The compositor in `muninn-app` talks to the device and pass types Rune hands it.

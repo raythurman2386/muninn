@@ -278,22 +278,22 @@ impl<T: 'static> EventLoop<T> {
         // Create a channel for sending user events.
         let (user_sender, user_channel) = mpsc::channel();
 
-        // Prefer the X11 xkbcommon module, but do not abort if it cannot be
-        // used: fall back to a core context so the window can still open.
-        // Keyboard input will not work in that fallback; tell the user on
-        // stderr (Muninn does not install a `log` backend, so `warn!` is silent).
-        let xkb_context = match Context::from_x11_xkb(xconn.xcb_connection().get_raw_xcb_connection())
-        {
-            Ok(context) => context,
-            Err(err) => {
-                crate::platform_impl::common::xkb::report_x11_keyboard_fallback(&err);
-                Context::new().unwrap_or_else(|core_err| {
-                    panic!(
-                        "libxkbcommon could not be loaded ({core_err}); install libxkbcommon0 (or use the official AppImage, which bundles the XKB libraries)"
-                    )
-                })
-            }
-        };
+        // Muninn patch: prefer X11 xkbcommon, but do not abort if it cannot be
+        // used — fall back to a core context so the window can still open.
+        // Keyboard input will not work in that fallback; report it on stderr
+        // (Muninn does not install a `log` backend, so `warn!` is silent).
+        let xkb_context =
+            match Context::from_x11_xkb(xconn.xcb_connection().get_raw_xcb_connection()) {
+                Ok(context) => context,
+                Err(err) => {
+                    crate::platform_impl::common::xkb::report_x11_keyboard_fallback(&err);
+                    Context::new().unwrap_or_else(|core_err| {
+                        panic!(
+                            "libxkbcommon could not be loaded ({core_err}); install libxkbcommon0 (or use the official AppImage, which bundles the XKB libraries)"
+                        )
+                    })
+                }
+            };
 
         let mut xmodmap = util::ModifierKeymap::new();
         xmodmap.reload_from_x_connection(&xconn);
@@ -332,6 +332,7 @@ impl<T: 'static> EventLoop<T> {
             randr_event_offset,
             ime_receiver,
             ime_event_receiver,
+            pending_ime_events: VecDeque::new(),
             xi2ext,
             xfiltered_modifiers: VecDeque::with_capacity(MAX_MOD_REPLAY_LEN),
             xmodmap,
@@ -450,6 +451,7 @@ impl<T: 'static> EventLoop<T> {
 
     fn has_pending(&mut self) -> bool {
         self.event_processor.poll()
+            || self.event_processor.has_pending_ime_events()
             || self.user_receiver.has_incoming()
             || self.redraw_receiver.has_incoming()
     }
@@ -531,6 +533,9 @@ impl<T: 'static> EventLoop<T> {
             callback(Event::Resumed, &self.event_processor.target);
         }
 
+        // Apply any IME requests/events queued in Resumed or buffered from the previous turn.
+        self.drain_ime(callback);
+
         // Process all pending events
         self.drain_events(callback);
 
@@ -582,10 +587,27 @@ impl<T: 'static> EventLoop<T> {
             }
         }
 
+        // Apply IME requests queued during UserEvent / RedrawRequested immediately so the
+        // replacement XIC is created, focused, and flushed before the loop sleeps in poll.
+        self.drain_ime(callback);
+
         // This is always the last event we dispatch before poll again
         {
             callback(Event::AboutToWait, &self.event_processor.target);
         }
+
+        // Apply any IME requests queued inside AboutToWait without dispatching callbacks after
+        // AboutToWait; resulting ImeEvents wake the next iteration via `has_pending`.
+        self.event_processor.process_ime_requests();
+    }
+
+    fn drain_ime<F>(&mut self, callback: &mut F)
+    where
+        F: FnMut(Event<T>, &RootAEL),
+    {
+        self.event_processor.drain_ime(|window_target, event| {
+            callback(event, window_target);
+        });
     }
 
     fn drain_events<F>(&mut self, callback: &mut F)

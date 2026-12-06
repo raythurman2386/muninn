@@ -131,6 +131,20 @@ impl State {
             self.editor.focused = false;
         }
         self.mode = mode;
+        // Phones have no Ctrl+5 and no sidebar row to pick from: entering the
+        // Kanban mode with nothing open should show the first board in the
+        // vault (the desktop keeps its explicit "select a note" empty page).
+        if self.compact() && mode == Mode::Kanban && self.kanban.is_none() {
+            let first = self
+                .vault
+                .notes
+                .iter()
+                .find(|note| note.is_kanban() && !note.is_locked())
+                .map(|note| note.id);
+            if let Some(id) = first {
+                self.open_kanban(id);
+            }
+        }
         // #112: Focus belongs to the note page. Opening Graph, Board or Kanban
         // leaves it, so coming back to Write shows the usual chrome rather
         // than a page that quietly hid it.

@@ -562,6 +562,10 @@ pub(crate) fn board_command(s: &mut State, e: &rune::KeyEvent) -> bool {
     if e.key == rune::Key::Enter {
         return s.open_board_note_link();
     }
+    // Phone Board is view-only: the editing chords must not be reachable.
+    if s.compact() {
+        return false;
+    }
     let rune::Key::Command(c) = &e.key else {
         return false;
     };

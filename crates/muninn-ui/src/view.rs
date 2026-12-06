@@ -36,6 +36,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
+    s.set_insets(
+        cx.safe_area(),
+        cx.keyboard_inset(),
+        cx.hover_none() || cx.touch_controls(),
+    );
     cx.reduced_motion(s.reduced_motion());
     let k = crate::omarchy::resolve_kit(s, cx.system_dark());
     // The FX compositor runs outside the view's borrow of `State`, so publish
@@ -49,11 +54,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // layers while the page is built and they are appended last, above the
     // window's other modal layers.
     let mut layer = Vec::new();
+    let safe = s.safe_area.get();
+    let bottom_inset = safe[2].max(s.keyboard_inset.get());
     let mut base = row()
         .key("root")
         .w_full()
         .h_full()
         .fill(k.c.bg_base)
+        // Edge-to-edge backgrounds, but no interactive control under system
+        // bars, cutouts or the software keyboard. Zero on desktop/headless.
+        .pl(safe[3])
+        .pr(safe[1])
+        .pt(safe[0])
+        // On a phone the main column owns the bottom inset; padding both here
+        // and there would shrink the editor twice.
+        .pb(if s.compact() { 0.0 } else { bottom_inset })
         .on_drawn_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
             if (s.window_width - r[2]).abs() > 0.5 || (s.window_height - r[3]).abs() > 0.5 {
                 s.window_width = r[2];
@@ -78,17 +93,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // (empty when hidden) so the main column keeps its place and the
         // toggle moves things at once instead of sliding them. #112: Focus
         // mode hides it the same way, without touching the choice underneath.
-        .child(if s.sidebar_visible() {
+        .child(if s.sidebar_visible() && !s.compact() {
             sidebar(s, &k)
         } else {
             el().key("sidebar-hidden")
         })
-        .child(if s.sidebar_visible() {
+        .child(if s.sidebar_visible() && !s.compact() {
             divider(&k)
         } else {
             el()
         })
         .child(main_column(s, &k, &mut layer));
+    // Phone: the notes list is a full-width drawer over the page, not a
+    // permanent column. It sits below the modal layers added further down.
+    if s.compact() && s.sidebar_visible() {
+        base = base.child(phone_drawer(s, &k));
+    }
     // #135: a delete outside the graph burns the note's sidebar row instead.
     // The row rect is in window points (the sidebar is not inside the main
     // column), so the ghost rides above both columns at the root, whose origin
@@ -524,6 +544,7 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
     let chevron = if collapsed { "▸" } else { "▾" };
     let toggle = folder.to_owned();
     let press_folder = folder.to_owned();
+    let overflow_folder = folder.to_owned();
     row()
         .key(format!("folder-header-{slug}"))
         .w_full()
@@ -564,6 +585,16 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
         )
         .child(folder_new_button(k, &slug, folder))
         .child(folder_new_folder_button(k, &slug, folder))
+        .child(if s.compact() {
+            sidebar_overflow_button(
+                k,
+                format!("folder-menu-{slug}"),
+                t(TextKey::MenuFolderActions),
+                move |s, x, y| s.open_folder_menu(&overflow_folder, x, y),
+            )
+        } else {
+            el()
+        })
         // #293: publish the header's window rect for drag hit-testing.
         .drawn_rect_into(&s.folder_header_rect(folder))
 }
@@ -678,7 +709,7 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     } else {
         links
     };
-    row()
+    let mut row = row()
         .key(format!("note-row-{id}"))
         .w_full()
         .h(48.0)
@@ -704,13 +735,16 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
         })
         .on_secondary_press(move |s: &mut State, press, _| {
             s.open_note_menu(id, press.x, press.y);
-        })
-        // #293: a press that travels is a drag onto a folder header; a short
-        // press stays the click above, and the row keeps its keyboard focus.
-        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+        });
+    // #293: on desktop a press that travels is a drag onto a folder header.
+    // On a phone the drag recognizer would swallow every finger scroll, so the
+    // gesture is not mounted at all and the note list scrolls normally.
+    if !s.compact() {
+        row = row.on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             s.drag_sidebar_note(id, d, tx);
-        })
-        .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+        });
+    }
+    row.child(el().size(6.0, 6.0).radius(3.0).fill(dot))
         .child(
             col()
                 .grow(1.0)
@@ -745,6 +779,16 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
                 .key(format!("note-row-{id}-lock"))
                 .color(k.c.icon_muted)
                 .label(t(TextKey::LockedNoteBadge))
+        } else {
+            el()
+        })
+        .child(if s.compact() {
+            sidebar_overflow_button(
+                k,
+                format!("note-menu-{id}"),
+                t(TextKey::MenuNoteActions),
+                move |s, x, y| s.open_note_menu(id, x, y),
+            )
         } else {
             el()
         })
@@ -1162,6 +1206,12 @@ const SETTINGS_PAD_X: f32 = 28.0;
 /// section (sync, graph effects) lands by editing one function rather than
 /// the page shell.
 fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let pad = if s.compact() { 16.0 } else { SETTINGS_PAD_X };
+    let bottom = if s.compact() {
+        s.keyboard_inset.get().max(s.safe_area.get()[2])
+    } else {
+        0.0
+    };
     let content = match s.settings_tab {
         SettingsTab::Vaults => settings_vaults_tab(s, k),
         SettingsTab::Editor => settings_editor_tab(s, k),
@@ -1176,7 +1226,7 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(settings_header(k))
+        .child(settings_header(s, k))
         .child(divider_h(k))
         // The tab strip is page navigation, not a dialog footer: it sits on
         // the page surface with one hairline under the header, and the cards
@@ -1186,9 +1236,9 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("settings-tab-strip")
                 .w_full()
                 .min_w(0.0)
-                .px(SETTINGS_PAD_X)
-                .pt(14.0)
-                .pb(6.0)
+                .px(pad)
+                .pt(if s.compact() { 10.0 } else { 14.0 })
+                .pb(if s.compact() { 10.0 } else { 6.0 })
                 .child(settings_tab_bar(s, k)),
         )
         // One inner scroll for every tab, the way `help-scroll` fills its
@@ -1208,10 +1258,10 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                         .key("settings-body")
                         .w_full()
                         .min_w(0.0)
-                        .px(SETTINGS_PAD_X)
-                        .pt(16.0)
-                        .pb(32.0)
-                        .gap(16.0)
+                        .px(pad)
+                        .pt(if s.compact() { 12.0 } else { 16.0 })
+                        .pb(32.0 + bottom)
+                        .gap(if s.compact() { 12.0 } else { 16.0 })
                         .child(
                             col()
                                 .key("settings-tab-content")
@@ -1229,30 +1279,36 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 /// [`close_button`] — the same text "Close" every page uses — with its Esc
 /// chord as help, so it reads as leaving a page rather than dismissing a
 /// dialog.
-fn settings_header(k: &Kit) -> El {
-    row()
-        .h(58.0)
-        .px(SETTINGS_PAD_X)
+fn settings_header(s: &State, k: &Kit) -> El {
+    let compact = s.compact();
+    let pad = if compact { 16.0 } else { SETTINGS_PAD_X };
+    let mut header = row()
+        .h(if compact { 64.0 } else { 58.0 })
+        .px(pad)
         .gap(10.0)
         .center_y()
         .child(
             text(t(TextKey::SettingsTitle))
                 .font(TextStyle::new(16.0, 600.0).lh(22.0))
                 .color(k.c.text_base),
-        )
-        .child(
+        );
+    if !compact {
+        header = header.child(
             text(t(TextKey::SettingsChangesSave))
                 .font(k.ty.caption())
                 .color(k.c.text_faint)
                 .truncate(),
-        )
-        .child(spacer())
-        .child(
-            close_button(k, "settings-close", |s: &mut State| {
-                s.close_settings();
-            })
-            .help(t(TextKey::SettingsClose)),
-        )
+        );
+    }
+    let close = close_button(k, "settings-close", |s: &mut State| {
+        s.close_settings();
+    })
+    .help(t(TextKey::SettingsClose));
+    header.child(spacer()).child(if compact {
+        close.h(48.0).px(16.0)
+    } else {
+        close
+    })
 }
 
 /// The six-section tab bar: one raised lane holds the segments, the way the
@@ -1267,7 +1323,7 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
-        .gap(2.0)
+        .gap(if s.compact() { 8.0 } else { 2.0 })
         .flex_wrap()
         .role("radiogroup")
         .focus_group()
@@ -1276,8 +1332,8 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
         let selected = s.settings_tab == *tab;
         bar = bar.child(
             pressable(k, format!("segment{index}"))
-                .h(30.0)
-                .px(14.0)
+                .h(if s.compact() { 48.0 } else { 30.0 })
+                .px(if s.compact() { 12.0 } else { 14.0 })
                 .center_y()
                 .radius(k.radius.md)
                 .fill(if selected {
@@ -1475,10 +1531,13 @@ fn settings_appearance_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(14.0)
         .child(settings_language_section(s, k, layer))
         .child(pair);
-    // native: tray icon and close-to-tray.
+    // native: tray icon and close-to-tray. No phone analogue exists.
     #[cfg(feature = "native")]
-    {
+    if !s.compact() {
         tab = tab.child(settings_tray_section(s, k));
+    }
+    if s.compact() {
+        return tab;
     }
     tab.child(settings_startup_section(s, k))
         .child(settings_updates_section(s, k))
@@ -2397,6 +2456,35 @@ fn folder_field_row(s: &State, k: &Kit, key: &str, placeholder: &str, is_new: bo
         )
 }
 
+/// A visible overflow button for a sidebar row on touch devices, where there
+/// is no right button. It opens the same [`ContextMenu`] a secondary press
+/// does, anchored at the press point.
+fn sidebar_overflow_button(
+    k: &Kit,
+    key: String,
+    label: &'static str,
+    action: impl Fn(&mut State, f32, f32) + Send + Sync + 'static,
+) -> El {
+    row()
+        .key(key)
+        .size(48.0, 48.0)
+        .center()
+        .radius(8.0)
+        .role("button")
+        .label(label)
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let (x, y) = tx
+                .press_point()
+                .map(|p| (p.window_x, p.window_y))
+                .unwrap_or((0.0, 0.0));
+            action(s, x, y);
+        })
+        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(k.c.icon_muted))
+}
+
 /// The open right-click menu, rendered inline under the row that asked.
 /// Right-click opens it; Escape, an action, or Cancel closes it. Primary
 /// behaviour (open note / toggle folder) is untouched.
@@ -2970,7 +3058,18 @@ fn logo_mark(size: f32) -> El {
 
 fn main(s: &State, k: &Kit) -> El {
     let focus = s.focus_active();
-    let mut page = col().key("main").grow(1.0).h_full().min_w(0.0);
+    // The root pads system bars on desktop; on a phone this column owns the
+    // bottom inset so it is applied once, not twice.
+    let mut page = col()
+        .key("main")
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .pb(if s.compact() {
+            s.keyboard_inset.get().max(s.safe_area.get()[2])
+        } else {
+            0.0
+        });
     // #112: Focus mode drops the note title bar (and with it the mode
     // switcher and the history buttons) so the note is the page.
     if !focus {
@@ -2992,12 +3091,172 @@ fn main(s: &State, k: &Kit) -> El {
         page = page.child(update_banner(s, k));
     }
     let mut page = page.child(main_body(s, k));
+    if s.compact() && !focus {
+        page = page.child(phone_nav(s, k));
+    }
     if focus {
         // The one piece of chrome Focus keeps: a faint way out with the
         // pointer, since the button that entered it went with the title bar.
-        page = page.child(focus_exit(k));
+        page = page.child(focus_exit(k, s.compact()));
     }
     page
+}
+
+/// Phone navigation: one thumb-reachable row for the five modes and the
+/// notes drawer. It reuses the desktop mode keys so the key-driven shortcuts
+/// and the smoke harness keep working on a phone-sized window.
+fn phone_nav(s: &State, k: &Kit) -> El {
+    let mut bar = row()
+        .key("phone-nav")
+        .h(56.0)
+        .w_full()
+        .gap(8.0)
+        .center()
+        .fill(k.c.bg_deep)
+        .child(phone_nav_button(
+            k,
+            t(TextKey::PaletteSectionNotes),
+            &rune_kit::shell::SIDEBAR,
+            "phone-notes",
+            s.compact() && s.sidebar_visible(),
+            |s: &mut State| s.toggle_phone_drawer(),
+        ));
+    for (label, glyph, key, mode) in [
+        (
+            t(TextKey::ModeWrite),
+            &ic::EDIT,
+            "mode-editor",
+            Mode::Editor,
+        ),
+        (
+            t(TextKey::ModeRead),
+            &ic::OUTLINE_EYE,
+            "mode-preview",
+            Mode::Preview,
+        ),
+        (t(TextKey::ModeGraph), &ic::SHARE, "mode-graph", Mode::Graph),
+        (
+            t(TextKey::ModeBoard),
+            &ic::DOT_GRID,
+            "mode-board",
+            Mode::Board,
+        ),
+        (
+            t(TextKey::ModeKanban),
+            &ic::CHECKLIST,
+            "mode-kanban",
+            Mode::Kanban,
+        ),
+    ] {
+        bar = bar.child(phone_nav_button(
+            k,
+            label,
+            glyph,
+            key,
+            s.mode == mode,
+            move |s| s.set_mode(mode),
+        ));
+    }
+    bar
+}
+
+fn compact_icon_button(
+    k: &Kit,
+    key: &'static str,
+    label: &str,
+    glyph: &'static rune::Icon,
+    action: impl Fn(&mut State) + Send + Sync + 'static,
+) -> El {
+    row()
+        .key(key)
+        .label(label)
+        .role("button")
+        .size(48.0, 48.0)
+        .center()
+        .radius(8.0)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+        .child(icon(glyph, 18.0).color(k.c.icon_muted))
+}
+
+fn phone_nav_button(
+    k: &Kit,
+    label: &str,
+    glyph: &'static rune::Icon,
+    key: &'static str,
+    active: bool,
+    action: impl Fn(&mut State) + Send + Sync + 'static,
+) -> El {
+    col()
+        .key(key)
+        .label(label)
+        .role("button")
+        .checked(active)
+        .grow(1.0)
+        .h(52.0)
+        .gap(2.0)
+        .center()
+        .radius(8.0)
+        .fill(if active {
+            k.c.layer_03
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .child(icon(glyph, 18.0).color(if active {
+            k.c.text_accent
+        } else {
+            k.c.icon_muted
+        }))
+        .child(text(label).font(k.ty.caption()).color(if active {
+            k.c.text_base
+        } else {
+            k.c.text_muted
+        }))
+        .on_press(action)
+}
+
+/// The notes drawer: the desktop sidebar, widened to the phone, with a
+/// labelled close control. Focus keeps fields behind it from owning the
+/// keyboard while it is closed (`State::toggle_phone_drawer`).
+fn phone_drawer(s: &State, k: &Kit) -> El {
+    col()
+        .key("phone-drawer")
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_base)
+        .child(
+            row()
+                .h(48.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(t(TextKey::PaletteSectionNotes))
+                        .font(k.ty.ui_medium)
+                        .grow(1.0),
+                )
+                .child(
+                    row()
+                        .key("phone-drawer-close")
+                        .size(48.0, 48.0)
+                        .center()
+                        .radius(8.0)
+                        .role("button")
+                        .press(k.c.pressed)
+                        .label(t(TextKey::Close))
+                        .on_press(|s: &mut State| s.toggle_phone_drawer())
+                        .child(
+                            text(t(TextKey::Close))
+                                .font(k.ty.small_medium)
+                                .color(k.c.text_base),
+                        ),
+                ),
+        )
+        .child(sidebar(s, k).w_full())
 }
 
 /// #134: the note page for a locked note that is not unlocked in this window.
@@ -3697,7 +3956,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
     }
     let mut card = col()
         .key("palette")
-        .w(560.0)
+        .w_full()
         .max_w(560.0)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
@@ -4952,18 +5211,48 @@ fn topbar(s: &State, k: &Kit) -> El {
                 .color(k.c.text_faint)
                 .truncate(),
         );
+    let compact = s.compact();
     let mut bar = row()
         .h(58.0)
-        .px(20.0)
-        .gap(12.0)
-        .center_y()
-        .child(sidebar_toggle(s, k));
+        .px(if compact { 12.0 } else { 20.0 })
+        .gap(if compact { 8.0 } else { 12.0 })
+        .center_y();
+    if !compact {
+        bar = bar.child(sidebar_toggle(s, k));
+    }
     // #186: Focus is the note page's own mode, so the button is offered only
     // where it can act. Leaving it out of the tree (rather than mounting an
     // empty slot) keeps the row's 12 pt gap from opening a hole on Graph,
     // Board and Kanban.
-    if s.mode.is_note_mode() {
+    if s.mode.is_note_mode() && !compact {
         bar = bar.child(focus_toggle(s, k));
+    }
+    if compact {
+        // Title first (it grows), actions on the right: the desktop put these
+        // behind chords and a sidebar, but a phone needs thumb-sized entries.
+        bar = bar.child(title_col).child(compact_icon_button(
+            k,
+            "phone-palette",
+            t(TextKey::PaletteTitle),
+            &ic::MAGNIFYING_GLASS,
+            |s: &mut State| s.open_palette(),
+        ));
+        if s.mode.is_note_mode() {
+            bar = bar.child(compact_icon_button(
+                k,
+                "phone-focus",
+                t(TextKey::FocusEnter),
+                &FOCUS_EXPAND,
+                |s: &mut State| s.toggle_focus_mode(),
+            ));
+        }
+        return bar.child(compact_icon_button(
+            k,
+            "phone-settings",
+            t(TextKey::SettingsTitle),
+            &ic::SETTINGS_GEAR,
+            |s: &mut State| s.open_settings(),
+        ));
     }
     bar.child(history_button(
         k,
@@ -5071,10 +5360,17 @@ fn focus_toggle(s: &State, k: &Kit) -> El {
 /// right, so the mode can be left with the pointer after the title bar (and
 /// its button) went away. It enters on Rune's fade, which reduced motion
 /// makes instant along with every other chrome change.
-fn focus_exit(k: &Kit) -> El {
-    chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7))
-        .pin(None, Some(10.0), Some(12.0), None)
-        .radius(999.0)
+fn focus_exit(k: &Kit, compact: bool) -> El {
+    let mut exit = chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7)).pin(
+        None,
+        Some(10.0),
+        Some(12.0),
+        None,
+    );
+    if compact {
+        exit = exit.size(48.0, 48.0);
+    }
+    exit.radius(999.0)
         .fill(k.alpha(k.c.bg_base, 0.72))
         .label(t(TextKey::FocusExit))
         .help(focus_exit_help(crate::focus::FOCUS_CHORD))
@@ -5343,7 +5639,8 @@ fn editor(s: &State, k: &Kit) -> El {
     if let Some(mark) = s.focus_caret_mark() {
         input = input.text_highlight(mark);
     }
-    let mut body = col().w_full().max_w(780.0).px(52.0).py(36.0).child(input);
+    let pad = if s.compact() { 16.0 } else { 52.0 };
+    let mut body = col().w_full().max_w(780.0).px(pad).py(36.0).child(input);
     if let Some(complete) = &s.complete
         && !complete.items.is_empty()
     {
@@ -5418,7 +5715,8 @@ pub(crate) fn complete_list(
     let mut list = col()
         .key(key)
         .mt(8.0)
-        .w(420.0)
+        .w_full()
+        .max_w(420.0)
         .gap(1.0)
         .padding(4.0)
         .radius(8.0)
@@ -5520,7 +5818,7 @@ fn preview(s: &State, k: &Kit) -> El {
                 col()
                     .w_full()
                     .max_w(744.0)
-                    .px(52.0)
+                    .px(if s.compact() { 16.0 } else { 52.0 })
                     .py(36.0)
                     .child(body)
                     .child(attachment_strip(s, id, k)),

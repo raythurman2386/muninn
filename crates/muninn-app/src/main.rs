@@ -70,7 +70,7 @@ static TRACE: AtomicBool = AtomicBool::new(false);
 /// not touch the persisted theme preference.
 static THEME: std::sync::Mutex<Option<ThemeMode>> = std::sync::Mutex::new(None);
 
-fn main() {
+fn run_app() {
     // In a GUI-subsystem release build, headless flags would print into the
     // void. Reattach to the parent console first so `--version`, `--help`,
     // `--check` and `--list-links` still write to the caller's terminal.
@@ -222,6 +222,25 @@ fn main() {
     })
     .run();
     drop(instance);
+}
+
+fn main() {
+    // Rune's headless `--tree` export builds the whole view tree in one
+    // synchronous pass. Windows gives a process main thread only 1 MB of
+    // stack, which overflows with the phone shell's deeper tree; a spawned
+    // thread can have its own 16 MB stack. Only headless exports pay for it.
+    #[cfg(windows)]
+    if std::env::args_os().any(|arg| arg == "--tree" || arg == "--snap") {
+        std::thread::Builder::new()
+            .name("muninn-main".to_owned())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(run_app)
+            .expect("spawn headless app thread")
+            .join()
+            .expect("headless app thread");
+        return;
+    }
+    run_app();
 }
 
 /// Become the running app, or hand this launch to the one already running

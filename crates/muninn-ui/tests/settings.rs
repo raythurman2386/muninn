@@ -698,11 +698,17 @@ fn settings_page_uses_the_main_column_and_wraps_its_tabs_when_narrow() {
         }
 
         let page = rt.presented("settings-panel").expect("settings page").0;
-        let search = rt.presented("search-box").expect("sidebar search").0;
-        assert!(
-            page[0] >= search[0] + search[2] - 1.0,
-            "the page starts after the sidebar at {width}pt: page {page:?} search {search:?}"
-        );
+        if rt.state.compact() {
+            // Below 600 pt the sidebar is a closed drawer: Settings owns the
+            // full width instead of starting after a permanent column.
+            assert!(page[0] <= 1.0, "the page fills the phone width: {page:?}");
+        } else {
+            let search = rt.presented("search-box").expect("sidebar search").0;
+            assert!(
+                page[0] >= search[0] + search[2] - 1.0,
+                "the page starts after the sidebar at {width}pt: page {page:?} search {search:?}"
+            );
+        }
         assert!(
             page[3] >= height - 1.0,
             "the page fills the window height at {width}pt: page {page:?}"
@@ -742,7 +748,11 @@ fn settings_page_uses_the_main_column_and_wraps_its_tabs_when_narrow() {
                 element.rect
             );
         }
-        if width < 840.0 {
+        if rt.state.compact() {
+            // The phone shell drops the permanent sidebar, so the page (and
+            // its tab strip) gets the full width and the tabs share a row.
+            assert_eq!(rows.len(), 1, "the tabs share one row on a phone: {rows:?}");
+        } else if width < 840.0 {
             assert!(
                 rows.len() > 1,
                 "the six tabs wrap in a narrow column: rows {rows:?}"

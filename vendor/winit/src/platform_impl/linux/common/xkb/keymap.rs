@@ -17,7 +17,7 @@ use xkbcommon_dl::{
 
 use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKey, NativeKeyCode, PhysicalKey};
 #[cfg(x11_platform)]
-use crate::platform_impl::common::xkb::xkb_x11;
+use crate::platform_impl::common::xkb::XKBXH;
 use crate::platform_impl::common::xkb::{XkbContext, XKBH};
 
 /// Map the raw X11-style keycode to the `KeyCode` enum.
@@ -598,8 +598,8 @@ pub fn keysym_to_key(keysym: u32) -> Key {
         keysyms::Caps_Lock => NamedKey::CapsLock,
         // keysyms::Shift_Lock => NamedKey::ShiftLock,
 
-        // keysyms::Meta_L => NamedKey::Meta,
-        // keysyms::Meta_R => NamedKey::Meta,
+        keysyms::Meta_L => NamedKey::Meta,
+        keysyms::Meta_R => NamedKey::Meta,
         keysyms::Alt_L => NamedKey::Alt,
         keysyms::Alt_R => NamedKey::Alt,
         keysyms::Super_L => NamedKey::Super,
@@ -939,9 +939,8 @@ impl XkbKeymap {
         xcb: *mut xcb_connection_t,
         core_keyboard_id: i32,
     ) -> Option<Self> {
-        let xkb_x11 = xkb_x11()?;
         let keymap = unsafe {
-            (xkb_x11.xkb_x11_keymap_new_from_device)(
+            ((*XKBXH)?.xkb_x11_keymap_new_from_device)(
                 context.as_ptr(),
                 xcb,
                 core_keyboard_id,

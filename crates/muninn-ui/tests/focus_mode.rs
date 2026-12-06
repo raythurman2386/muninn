@@ -602,8 +602,10 @@ fn reduced_motion_makes_the_focus_chrome_change_land_at_once() {
         let mut rt = runtime_with(&tmp, mode, &config);
         open_at(&mut rt, 0);
         rt.key(focus_chord());
-        rt.frame(1.0 / 60.0);
+        frames(&mut rt, 2);
         assert_eq!(rt.state.reduced_motion(), mode == ReduceMotion::On);
+        assert!(rt.state.focus_active(), "the chord still enters Focus");
+
         let moving: Vec<String> = rt
             .elements()
             .into_iter()
@@ -622,6 +624,19 @@ fn reduced_motion_makes_the_focus_chrome_change_land_at_once() {
                 "with motion allowed the layout slides and the chip fades: {moving:?}"
             );
         }
+
+        // Both modes must land fully visible once the fade settles.
+        frames(&mut rt, 40);
+        let exit = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("focus-exit"))
+            .expect("Focus keeps its exit chip");
+        assert!(
+            (exit.opacity - 1.0).abs() < 1e-3,
+            "the chip lands fully visible: {}",
+            exit.opacity
+        );
         let _ = fs::remove_dir_all(&config);
     }
 }

@@ -532,7 +532,7 @@ impl ImportReport {
 
 /// X-01: the Rune revision pinned in the workspace `Cargo.toml`. Logged at
 /// startup and shown in diagnostics; update it with the pin together.
-pub(crate) const RUNE_REV: &str = "68d1f4dc";
+pub(crate) const RUNE_REV: &str = "f3e914e";
 
 pub struct State {
     pub vault: Vault,
@@ -795,10 +795,15 @@ pub struct State {
     /// canvas gets the room; reopening it there holds for the session).
     pub sidebar_open: bool,
     pub sidebar_open_board: bool,
+    /// Phone-only: the notes sidebar is a drawer, not a permanent column.
+    pub phone_drawer: bool,
     /// #112: Focus mode is on. Session-only (never written to settings): the
     /// chrome hides, Write dims every paragraph but the caret's, and the caret's
     /// line stays centred. Read shows it too; Graph, Board and Kanban never do.
     pub focus_mode: bool,
+    /// Set when Focus changes so this frame's poll does not snap the chrome
+    /// transitions the key just started (Rune merges poll tx after on_key).
+    pub focus_animating: bool,
     /// The caret position [`State::focus_centre_tick`] last centred, so one
     /// request is made per move and a wheel scroll is left alone.
     pub(crate) focus_caret_seen: Option<usize>,
@@ -953,6 +958,12 @@ pub struct State {
     /// The OS reduce-motion preference as of the last view, which is the only
     /// place Rune reports it. `Cell` because `view` borrows `State` shared.
     pub(crate) system_reduced_motion: std::cell::Cell<bool>,
+    /// Rune's current safe-area insets `[top, right, bottom, left]` and the
+    /// software-keyboard overlap, published by `view` every frame. A phone
+    /// layout pads its root so no control sits under system bars or the IME.
+    pub safe_area: std::cell::Cell<[f32; 4]>,
+    pub keyboard_inset: std::cell::Cell<f32>,
+    pub touch: std::cell::Cell<bool>,
     /// Whether the last layout tick ran with reduced motion, so
     /// [`State::graph_step`] can reheat once when it turns off.
     graph_was_reduced: bool,
@@ -1267,7 +1278,9 @@ impl State {
             menu: None,
             sidebar_open: true,
             sidebar_open_board: false,
+            phone_drawer: false,
             focus_mode: false,
+            focus_animating: false,
             focus_caret_seen: None,
             new_note_prompt: None,
             new_note_field: TextEdit::new(""),
@@ -1333,6 +1346,9 @@ impl State {
             trace: false,
             reduced_motion_env,
             system_reduced_motion: std::cell::Cell::new(false),
+            safe_area: std::cell::Cell::new([0.0; 4]),
+            keyboard_inset: std::cell::Cell::new(0.0),
+            touch: std::cell::Cell::new(false),
             graph_was_reduced: false,
             // native: sync session.
             #[cfg(feature = "native")]
@@ -2415,11 +2431,21 @@ impl State {
         let Some(item) = self.palette_items().get(index).cloned() else {
             return;
         };
-        self.close_palette();
+        // Running a row is a navigation, not an Escape: do not hand the
+        // keyboard back to the field that opened the palette. Rune may route
+        // a queued shell chord after this handler, and restoring search focus
+        // here would let that chord win over the new page's blur.
+        self.dismiss_palette();
         match item {
             PaletteItem::Recent(id) | PaletteItem::Note(id) => self.open_note(id),
             PaletteItem::Action(action) => self.palette_run_action(action, tx),
             PaletteItem::Kanban(id) => self.open_kanban(id),
+        }
+        // Rune rescues focus when the modal's field unmounts; a poll-time
+        // `tx.blur()` is too early for that. Drop it here, in the key/press
+        // handler, unless the chosen action deliberately took a text field.
+        if !self.is_typing() {
+            tx.blur();
         }
     }
 
@@ -3340,7 +3366,10 @@ impl State {
             .map_or(field.text.len(), |len| caret + len);
         field.set_selection(c.open.min(caret), tail);
         field.insert(&text);
-        self.tag_complete_dismissed = None;
+        // The accepted tag is a complete word at the caret. Rune f3e914e runs
+        // the completion detector again in the same frame, so remember the
+        // dismissal here as Escape does or the list reopens over `#work`.
+        self.tag_complete_dismissed = Some((c.open, field.focus));
         if !card {
             self.dirty_at.get_or_insert(self.now);
         }
@@ -3755,6 +3784,15 @@ impl State {
     /// with what Rune reports; a host without a Rune view may call it too.
     pub fn set_system_reduced_motion(&self, reduced: bool) {
         self.system_reduced_motion.set(reduced);
+    }
+
+    /// Record the host's safe-area insets, software-keyboard overlap and
+    /// pointer posture. `view` calls this every frame before building the
+    /// tree; the cells let widget builders read them with only `&State`.
+    pub fn set_insets(&self, safe: [f32; 4], keyboard: f32, touch: bool) {
+        self.safe_area.set(safe);
+        self.keyboard_inset.set(keyboard);
+        self.touch.set(touch);
     }
 
     /// Advance the theme button's cycle. With no Omarchy palette, Omarchy is

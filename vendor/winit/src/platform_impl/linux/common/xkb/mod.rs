@@ -36,14 +36,11 @@ static RESET_DEAD_KEYS: AtomicBool = AtomicBool::new(false);
 
 static XKBH: Lazy<&'static XkbCommon> = Lazy::new(xkbcommon_handle);
 static XKBCH: Lazy<&'static XkbCommonCompose> = Lazy::new(xkbcommon_compose_handle);
-
-/// Load libxkbcommon-x11 without panicking when the `.so` is missing.
-/// `xkbcommon_dl::x11::xkbcommon_x11_handle()` uses `.expect()` and would abort
-/// the process before a window can open (AppImage catalog test, xkbcommon-dl 0.4.2).
-#[cfg(x11_platform)]
-pub(crate) fn xkb_x11() -> Option<&'static xkb::x11::XkbCommonX11> {
-    xkbcommon_x11_option()
-}
+// Muninn patch: load libxkbcommon-x11 without panicking when the `.so` is
+// missing. `xkbcommon_x11_handle()` uses `.expect()` and would abort before a
+// window can open; the Option lets the X11 event loop fall back and tell the user.
+#[cfg(feature = "x11")]
+static XKBXH: Lazy<Option<&'static xkb::x11::XkbCommonX11>> = Lazy::new(xkbcommon_x11_option);
 
 #[inline(always)]
 pub fn reset_dead_keys() {
@@ -65,9 +62,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::XKBNotFound => f.write_str("libxkbcommon could not be loaded"),
-            Error::XkbcommonX11Unavailable => {
-                f.write_str("libxkbcommon-x11 could not be loaded")
-            }
+            Error::XkbcommonX11Unavailable => f.write_str("libxkbcommon-x11 could not be loaded"),
             Error::X11XkbExtensionSetup => {
                 f.write_str("the XKB extension could not be set up on the X server")
             }
@@ -75,20 +70,15 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// Stderr / user-facing line when the X11 keyboard context cannot be created.
-///
-/// The wording is deliberately blunt: the fallback window has a dead
-/// keyboard, not a "limited" one. There must be no long space-runs from a
-/// broken line continuation.
+/// Muninn patch: stderr line when the X11 keyboard context cannot be created.
 pub(crate) fn xkb_fallback_stderr_line(err: &Error) -> String {
     format!(
         "muninn: {err}; keyboard input will not work. Install libxkbcommon-x11, or use the official AppImage which bundles it."
     )
 }
 
-/// Write the fallback line to stderr. The in-app notice flag is set only when
-/// `libxkbcommon-x11` itself could not be loaded — an XKB-extension setup
-/// failure stays on stderr, as it did before.
+/// Muninn patch: report the fallback on stderr, and set the in-app notice flag
+/// only when `libxkbcommon-x11` itself could not be loaded.
 pub(crate) fn report_x11_keyboard_fallback(err: &Error) {
     if matches!(err, Error::XkbcommonX11Unavailable) {
         crate::xkb_fallback::note_libxkbcommon_x11_unavailable();
@@ -143,9 +133,9 @@ impl Context {
 
     #[cfg(feature = "x11")]
     pub fn from_x11_xkb(xcb: *mut xcb_connection_t) -> Result<Self, Error> {
-        let xkb_x11 = xkb_x11().ok_or(Error::XkbcommonX11Unavailable)?;
+        let xkh = (*XKBXH).ok_or(Error::XkbcommonX11Unavailable)?;
         let result = unsafe {
-            (xkb_x11.xkb_x11_setup_xkb_extension)(
+            (xkh.xkb_x11_setup_xkb_extension)(
                 xcb,
                 1,
                 2,
@@ -162,7 +152,7 @@ impl Context {
         }
 
         let mut this = Self::new()?;
-        this.core_keyboard_id = unsafe { (xkb_x11.xkb_x11_get_core_keyboard_device_id)(xcb) };
+        this.core_keyboard_id = unsafe { (xkh.xkb_x11_get_core_keyboard_device_id)(xcb) };
         this.set_keymap_from_x11(xcb);
         Ok(this)
     }
@@ -461,7 +451,6 @@ fn byte_slice_to_smol_str(bytes: &[u8]) -> Option<SmolStr> {
         })
         .ok()
 }
-
 #[cfg(test)]
 mod fallback_message_tests {
     use super::{report_x11_keyboard_fallback, xkb_fallback_stderr_line, Error};

@@ -6,6 +6,27 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **A native Android host** (`crates/muninn-android`) using Rune's Kotlin activity and `android_main!`: the shared phone UI over an app-private vault, with an APK build script (`scripts/android-build.sh`). Sync, SAF vaults and background work are not included yet; see `docs/android.md`.
+
+- The browser build is now an installable PWA: manifest, icons and an app-shell service worker whose cache is stamped from a hash of the whole shell (page and sync worker). The loading screen carries an honest storage-eviction note; notes remain in OPFS, never in the service-worker cache.
+
+### Changed
+
+- Touch devices get a visible overflow button on note and folder rows, opening the same actions a right-click menu offers. Rune's safe-area and software-keyboard insets now pad the phone layout so controls are not hidden behind system bars or the IME.
+
+- **Board is view-only on phone-sized windows.** The editing tools, palette, inline text editor and selection handles are not mounted; one-finger drag pans, pinch zooms and a large Fit button replaces the desktop chrome. No phone gesture writes the `.excalidraw` file.
+
+- **Phone-sized windows get a compact shell.** Below 600 pt the notes sidebar becomes a full-width drawer and the five modes move to a 48 pt bottom bar; the editor, reader, completion list and palette use the available width instead of desktop padding. The desktop shell is unchanged.
+- **Rune pin moved to `f3e914e`** (from `68d1f4dc`). This is the first pin with Rune's Android host (activity/JNI bridge, touch and gestures, IME, insets, clipboard and TalkBack); desktop and web behaviour is otherwise unchanged. The eight vendored crate copies were refreshed from the new revision (only the `winit` copy carries a Muninn patch: the X11 `libxkbcommon-x11` fallback notice), and that patch was reapplied. A focus-mode fade regression under the new pin was traced to Muninn's poll calling `tx.instant()` in the same frame as the Focus key: Rune now merges a follow-up poll into that frame, and the snap suppressed the chrome transition. Poll now skips the snap when Focus just changed, so the original "motion animates / reduced motion lands at once" assertion passes again ([anomalyco/rune#3478](https://github.com/anomalyco/rune/issues/3478)).
+
+### Fixed
+
+- The Kanban date picker no longer reopens on the edit after undoing an accepted date. Rune can deliver two edits for one undo; the dismissal marker now lasts until the card text actually changes.
+- Accepting a `#tag` completion no longer reopens the tag list over the inserted tag; the accepted position is remembered like an Escape dismissal.
+- Palette rows now drop the keyboard focus when they navigate somewhere with no text field, instead of handing it back to the field that opened the palette.
+
 ## [0.14.0] - 2026-12-03
 
 ### Added

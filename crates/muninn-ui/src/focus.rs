@@ -134,6 +134,7 @@ impl State {
         if self.settings_open || self.help {
             return;
         }
+        self.focus_animating = true;
         if self.focus_active() {
             self.leave_focus_mode();
         } else if self.mode.is_note_mode() {
@@ -156,6 +157,7 @@ impl State {
     /// again with the state it had before Focus, because Focus never changed
     /// it.
     pub fn leave_focus_mode(&mut self) {
+        self.focus_animating = true;
         self.focus_mode = false;
         self.focus_caret_seen = None;
     }
@@ -164,7 +166,32 @@ impl State {
     /// changing the user's own shown/hidden choice.
     #[must_use]
     pub fn sidebar_visible(&self) -> bool {
-        self.sidebar_shown() && !self.focus_active()
+        if self.focus_active() {
+            return false;
+        }
+        if self.compact() {
+            return self.phone_drawer;
+        }
+        self.sidebar_shown()
+    }
+
+    /// Phone layout breakpoint. A 360–430 dp phone has no room for the
+    /// desktop's permanent 258 pt sidebar and five-button title bar; below
+    /// 600 pt the notes list becomes a drawer and modes move to a bottom bar.
+    #[must_use]
+    pub fn compact(&self) -> bool {
+        self.window_height > 0.0 && self.window_height < 480.0
+            || self.window_width > 0.0 && self.window_width < 600.0
+    }
+
+    /// Open or close the phone's notes drawer. Closing it drops the sidebar's
+    /// fields for the same reason hiding the desktop sidebar does: a prompt or
+    /// search field behind a closed drawer must not keep the keyboard.
+    pub fn toggle_phone_drawer(&mut self) {
+        self.phone_drawer = !self.phone_drawer;
+        if !self.phone_drawer {
+            self.release_sidebar_fields();
+        }
     }
 
     /// The faint spans that dim every paragraph but the caret's, for the Write

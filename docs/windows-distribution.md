@@ -34,7 +34,7 @@ been submitted to winget-pkgs.
 | Self-update | `muninn-ui/src/self_update.rs` returns `UpdateError::Unsupported` on Windows today; #254 was Unix-only | No Windows updater to disable yet. Keep it that way for packaged builds: the install dir is read-only and the Store owns updates |
 | Privacy/network | `PRIVACY.md`; notify-only update check; optional Google Drive sync. `MUNINN_GOOGLE_CLIENT_SECRET` is injected at build time in `release.yml`; CI has a `secret-canary` guard | Store needs a public privacy policy URL and IARC answers; give "Notes for certification" so testers can skip Google sign-in. Keep the canary guard when packaging changes |
 | Credentials | `keyring` v1 feature → Windows Credential Manager; `reqwest` uses rustls, no OpenSSL in the lockfile | No native crypto/OpenSSL toolchain needed in the packager; verify Credential Manager access works with package identity on the VM |
-| Build inputs | Rune and friends are pinned git dependencies at rev `68d1f4dc…`; 8 vendored crate patches | Packager CI needs network for the git fetch; cross-compiling or offline builds need a vendoring decision |
+| Build inputs | Rune and friends are pinned git dependencies at rev `f3e914e…`; 8 vendored crate patches | Packager CI needs network for the git fetch; cross-compiling or offline builds need a vendoring decision |
 | Crypto | per-note `MUNINN-NOTE-LOCK v2` (Argon2id + AES-256-GCM) | Store submission asks about cryptographic export classification; get an ECCN answer before submitting |
 
 Issue #252 currently calls a Mac App Store listing a non-goal but explicitly asks for a Windows
