@@ -6,6 +6,8 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-06
+
 ### Added
 
 - **A native Android host** (`crates/muninn-android`) using Rune's Kotlin activity and `android_main!`: the shared phone UI over an app-private vault, with an APK build script (`scripts/android-build.sh`). Sync, SAF vaults and background work are not included yet; see `docs/android.md`.
