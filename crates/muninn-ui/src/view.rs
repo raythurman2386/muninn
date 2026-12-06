@@ -709,7 +709,7 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     } else {
         links
     };
-    row()
+    let mut row = row()
         .key(format!("note-row-{id}"))
         .w_full()
         .h(48.0)
@@ -735,13 +735,16 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
         })
         .on_secondary_press(move |s: &mut State, press, _| {
             s.open_note_menu(id, press.x, press.y);
-        })
-        // #293: a press that travels is a drag onto a folder header; a short
-        // press stays the click above, and the row keeps its keyboard focus.
-        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+        });
+    // #293: on desktop a press that travels is a drag onto a folder header.
+    // On a phone the drag recognizer would swallow every finger scroll, so the
+    // gesture is not mounted at all and the note list scrolls normally.
+    if !s.compact() {
+        row = row.on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             s.drag_sidebar_note(id, d, tx);
-        })
-        .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+        });
+    }
+    row.child(el().size(6.0, 6.0).radius(3.0).fill(dot))
         .child(
             col()
                 .grow(1.0)
@@ -1203,6 +1206,12 @@ const SETTINGS_PAD_X: f32 = 28.0;
 /// section (sync, graph effects) lands by editing one function rather than
 /// the page shell.
 fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let pad = if s.compact() { 16.0 } else { SETTINGS_PAD_X };
+    let bottom = if s.compact() {
+        s.keyboard_inset.get().max(s.safe_area.get()[2])
+    } else {
+        0.0
+    };
     let content = match s.settings_tab {
         SettingsTab::Vaults => settings_vaults_tab(s, k),
         SettingsTab::Editor => settings_editor_tab(s, k),
@@ -1217,7 +1226,7 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(settings_header(k))
+        .child(settings_header(s, k))
         .child(divider_h(k))
         // The tab strip is page navigation, not a dialog footer: it sits on
         // the page surface with one hairline under the header, and the cards
@@ -1227,9 +1236,9 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("settings-tab-strip")
                 .w_full()
                 .min_w(0.0)
-                .px(SETTINGS_PAD_X)
-                .pt(14.0)
-                .pb(6.0)
+                .px(pad)
+                .pt(if s.compact() { 10.0 } else { 14.0 })
+                .pb(if s.compact() { 10.0 } else { 6.0 })
                 .child(settings_tab_bar(s, k)),
         )
         // One inner scroll for every tab, the way `help-scroll` fills its
@@ -1249,10 +1258,10 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                         .key("settings-body")
                         .w_full()
                         .min_w(0.0)
-                        .px(SETTINGS_PAD_X)
-                        .pt(16.0)
-                        .pb(32.0)
-                        .gap(16.0)
+                        .px(pad)
+                        .pt(if s.compact() { 12.0 } else { 16.0 })
+                        .pb(32.0 + bottom)
+                        .gap(if s.compact() { 12.0 } else { 16.0 })
                         .child(
                             col()
                                 .key("settings-tab-content")
@@ -1270,30 +1279,36 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 /// [`close_button`] — the same text "Close" every page uses — with its Esc
 /// chord as help, so it reads as leaving a page rather than dismissing a
 /// dialog.
-fn settings_header(k: &Kit) -> El {
-    row()
-        .h(58.0)
-        .px(SETTINGS_PAD_X)
+fn settings_header(s: &State, k: &Kit) -> El {
+    let compact = s.compact();
+    let pad = if compact { 16.0 } else { SETTINGS_PAD_X };
+    let mut header = row()
+        .h(if compact { 64.0 } else { 58.0 })
+        .px(pad)
         .gap(10.0)
         .center_y()
         .child(
             text(t(TextKey::SettingsTitle))
                 .font(TextStyle::new(16.0, 600.0).lh(22.0))
                 .color(k.c.text_base),
-        )
-        .child(
+        );
+    if !compact {
+        header = header.child(
             text(t(TextKey::SettingsChangesSave))
                 .font(k.ty.caption())
                 .color(k.c.text_faint)
                 .truncate(),
-        )
-        .child(spacer())
-        .child(
-            close_button(k, "settings-close", |s: &mut State| {
-                s.close_settings();
-            })
-            .help(t(TextKey::SettingsClose)),
-        )
+        );
+    }
+    let close = close_button(k, "settings-close", |s: &mut State| {
+        s.close_settings();
+    })
+    .help(t(TextKey::SettingsClose));
+    header.child(spacer()).child(if compact {
+        close.h(48.0).px(16.0)
+    } else {
+        close
+    })
 }
 
 /// The six-section tab bar: one raised lane holds the segments, the way the
@@ -1308,7 +1323,7 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
-        .gap(2.0)
+        .gap(if s.compact() { 8.0 } else { 2.0 })
         .flex_wrap()
         .role("radiogroup")
         .focus_group()
@@ -1317,8 +1332,8 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
         let selected = s.settings_tab == *tab;
         bar = bar.child(
             pressable(k, format!("segment{index}"))
-                .h(30.0)
-                .px(14.0)
+                .h(if s.compact() { 48.0 } else { 30.0 })
+                .px(if s.compact() { 12.0 } else { 14.0 })
                 .center_y()
                 .radius(k.radius.md)
                 .fill(if selected {
@@ -1516,10 +1531,13 @@ fn settings_appearance_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(14.0)
         .child(settings_language_section(s, k, layer))
         .child(pair);
-    // native: tray icon and close-to-tray.
+    // native: tray icon and close-to-tray. No phone analogue exists.
     #[cfg(feature = "native")]
-    {
+    if !s.compact() {
         tab = tab.child(settings_tray_section(s, k));
+    }
+    if s.compact() {
+        return tab;
     }
     tab.child(settings_startup_section(s, k))
         .child(settings_updates_section(s, k))
@@ -5210,9 +5228,9 @@ fn topbar(s: &State, k: &Kit) -> El {
         bar = bar.child(focus_toggle(s, k));
     }
     if compact {
-        // The desktop put these behind chords and a sidebar; on a phone they
-        // need visible, thumb-sized entries.
-        bar = bar.child(compact_icon_button(
+        // Title first (it grows), actions on the right: the desktop put these
+        // behind chords and a sidebar, but a phone needs thumb-sized entries.
+        bar = bar.child(title_col).child(compact_icon_button(
             k,
             "phone-palette",
             t(TextKey::PaletteTitle),
@@ -5228,14 +5246,13 @@ fn topbar(s: &State, k: &Kit) -> El {
                 |s: &mut State| s.toggle_focus_mode(),
             ));
         }
-        bar = bar.child(compact_icon_button(
+        return bar.child(compact_icon_button(
             k,
             "phone-settings",
             t(TextKey::SettingsTitle),
             &ic::SETTINGS_GEAR,
             |s: &mut State| s.open_settings(),
         ));
-        return bar.child(title_col);
     }
     bar.child(history_button(
         k,

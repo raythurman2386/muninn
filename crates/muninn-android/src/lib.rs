@@ -12,11 +12,29 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use muninn_ui::fonts::{FAMILIES, FONTS};
 use muninn_ui::{Settings, State, on_key, poll, view};
 use rune::AppSpec;
+
+mod starter {
+    include!(concat!(env!("OUT_DIR"), "/starter_vault.rs"));
+}
+
+/// Copy the embedded sample notes into the app-private vault on first run.
+/// Existing files are never overwritten, so a user's edits survive updates.
+fn install_starter(root: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(root)?;
+    for (name, bytes) in starter::STARTER_FILES {
+        let path = root.join(name);
+        if !path.exists() {
+            fs::write(path, bytes)?;
+        }
+    }
+    Ok(())
+}
 
 /// Android sets `HOME` to the app's private data directory. Settings, recovery
 /// copies and the vault all stay inside it; nothing here touches XDG paths.
@@ -31,6 +49,11 @@ fn init() -> State {
     let root = home.join("files").join("Muninn");
     let state_home = home.join("files").join("muninn-state");
     let config_home = home.join("files").join("muninn-config");
+    if !root.join("Welcome.md").exists()
+        && let Err(error) = install_starter(&root)
+    {
+        eprintln!("muninn: could not seed the starter vault: {error}");
+    }
     State::with_settings(root, state_home, config_home, Settings::default())
 }
 
@@ -55,6 +78,23 @@ rune::android_main!(start);
 mod tests {
     use super::*;
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn starter_vault_is_embedded_and_installs_without_overwriting() {
+        let root = std::env::temp_dir().join(format!("muninn-starter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        install_starter(&root).expect("install starter");
+        assert!(root.join("Welcome.md").exists());
+        assert!(root.join("Muninn Kanban.md").exists());
+        assert!(root.join("Muninn board.excalidraw").exists());
+        fs::write(root.join("Welcome.md"), "my own note").expect("user edit");
+        install_starter(&root).expect("reinstall is a no-op");
+        assert_eq!(
+            fs::read_to_string(root.join("Welcome.md")).expect("note"),
+            "my own note"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_shared_ui_renders_at_a_phone_size() {

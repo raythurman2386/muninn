@@ -11,6 +11,9 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
 - The shared UI at a 360 dp floor: compact navigation, view-only Board, and
   Rune's safe-area/keyboard insets. No desktop tray, autostart, self-update,
   global shortcut or native file dialogs are linked.
+- A **starter vault** is embedded in the binary and copied into the app-private
+  folder on first run (notes, links, a sample board and a starter Kanban). Later
+  builds never overwrite edits.
 - An **app-private vault** under the Android app's home directory
   (`files/Muninn`), with settings, recovery copies and sync state in sibling
   directories. Android Auto Backup is disabled so notes are not uploaded by

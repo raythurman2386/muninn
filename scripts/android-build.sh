@@ -127,7 +127,8 @@ fi
 "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 26 --output "$OUT/dex" "${D8_INPUTS[@]}"
 
 echo "Packaging APK..."
-"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" -o "$OUT/unaligned.apk"
+"$BUILD_TOOLS/aapt2" compile --dir "$ROOT/crates/$PKG/res" -o "$OUT/res.zip"
+"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" -R "$OUT/res.zip" -o "$OUT/unaligned.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 cp "$SO_PATH" "$OUT/apk/lib/$ABI/lib${LIB_STEM}.so"
 (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" classes.dex "lib/$ABI/lib${LIB_STEM}.so")

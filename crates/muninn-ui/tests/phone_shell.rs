@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
 use muninn_ui::{Mode, Settings, State, on_key, poll, view};
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, TouchPhase};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -43,6 +43,33 @@ fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
     rt.frame(0.0);
     // The root's on_drawn_layout publishes the real window size; the phone
     // breakpoint applies on the next commit.
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    (vault, rt)
+}
+
+fn runtime_with_notes(size: (f32, f32), count: usize) -> (TempVault, Runtime<State>) {
+    let mut notes = Vec::new();
+    for i in 0..count {
+        notes.push((format!("Note {i:02}.md"), format!("# Note {i:02}\n")));
+    }
+    let owned: Vec<(String, String)> = notes;
+    let refs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, body)| (name.as_str(), body.as_str()))
+        .collect();
+    let vault = TempVault::new(&refs);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("state"),
+        unique_dir("config"),
+        Settings::default(),
+    );
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }
@@ -106,6 +133,10 @@ fn phone_nav_switches_modes() {
     assert_eq!(rt.state.mode, Mode::Graph);
     click(&mut rt, "mode-kanban");
     assert_eq!(rt.state.mode, Mode::Kanban);
+    assert!(
+        rt.state.kanban.is_some(),
+        "Kanban mode opens the sample board"
+    );
     click(&mut rt, "mode-editor");
     assert_eq!(rt.state.mode, Mode::Editor);
 }
@@ -166,6 +197,66 @@ fn insets_keep_the_bottom_bar_above_the_keyboard() {
     assert!(
         after[1] + after[3] <= before[1] + before[3] - 40.0,
         "the bar lifts above the IME: before {before:?} after {after:?}"
+    );
+}
+
+#[test]
+fn notes_drawer_scrolls_with_a_finger_drag() {
+    let (_vault, mut rt) = runtime_with_notes((390.0, 780.0), 30);
+    click(&mut rt, "phone-notes");
+    let rect = rt.presented("note-scroll").expect("note list").0;
+    let before_first = rt.presented("note-row-0").expect("first row").0[1];
+    let x = rect[0] + rect[2] / 2.0;
+    let mut y = rect[1] + rect[3] / 2.0;
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    for step in 1..=8 {
+        y -= 24.0;
+        rt.touch(1, TouchPhase::Moved, x, y, step as f64 * 0.016);
+        rt.frame(0.016);
+    }
+    rt.touch(1, TouchPhase::Ended, x, y, 0.144);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let first_row = rt.presented("note-row-0").expect("first row").0[1];
+    assert!(
+        first_row < before_first - 40.0,
+        "finger drag scrolled the list: before {before_first} after {first_row}"
+    );
+}
+
+#[test]
+fn settings_has_touch_sized_controls_on_a_phone() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    click(&mut rt, "phone-settings");
+    assert!(rt.find("settings-panel").is_some());
+    for key in ["settings-close", "segment0"] {
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert!(
+            e.rect[2] >= 48.0 && e.rect[3] >= 48.0,
+            "{key}: {:?}",
+            e.rect
+        );
+    }
+    for e in rt.elements() {
+        if e.key.as_deref().is_some_and(|k| k.starts_with("settings-")) {
+            assert!(e.rect[0] + e.rect[2] <= 391.0, "{:?} overflows", e.key);
+        }
+    }
+}
+
+#[test]
+fn compact_topbar_puts_title_before_actions() {
+    let (_vault, rt) = runtime((390.0, 780.0));
+    let title = rt.presented("topbar-title").expect("title").0;
+    let actions = rt.presented("phone-palette").expect("actions").0;
+    assert!(
+        title[0] + title[2] <= actions[0] + 1.0,
+        "title must not overlap the compact action icons: {title:?} {actions:?}"
     );
 }
 
