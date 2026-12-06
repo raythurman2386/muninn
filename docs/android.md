@@ -44,6 +44,11 @@ API 36 (Play's current requirement) and uses Rune's `dev.rune.RuneActivity`
 with `adjustNothing`, letting the host map the software keyboard to
 `Cx::keyboard_inset()` instead of resizing the surface.
 
+The debug key is stable at `~/.android/muninn-debug.keystore` (recreated only
+if missing); the build prints its SHA-1 after signing. Register that SHA-1 with
+package `com.muninn.android` when creating the **Android** OAuth client for
+Drive sync.
+
 ## Not in this slice
 
 - **Sync.** No credential backend (keyring v1 has no Android backend), no

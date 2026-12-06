@@ -119,12 +119,19 @@ cp "$SO_PATH" "$OUT/apk/lib/$ABI/lib${LIB_STEM}.so"
 "$BUILD_TOOLS/zipalign" -P 16 -f -v 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
 "$BUILD_TOOLS/zipalign" -c -P 16 -v 4 "$OUT/aligned.apk" >/dev/null
 
-KEYSTORE="$OUT/debug.keystore"
-keytool -genkeypair -noprompt -keystore "$KEYSTORE" -storepass android -keypass android \
-  -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=Muninn Debug,O=Muninn,C=US" >/dev/null 2>&1
+# Stable debug key outside $OUT (which is wiped every build): the SHA-1 must
+# not change, or the Android OAuth client registered for this package breaks.
+KEYSTORE="${HOME}/.android/muninn-debug.keystore"
+mkdir -p "$(dirname "$KEYSTORE")"
+if [ ! -f "$KEYSTORE" ]; then
+  keytool -genkeypair -noprompt -keystore "$KEYSTORE" -storepass android -keypass android \
+    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=Muninn Debug,O=Muninn,C=US" >/dev/null 2>&1
+fi
 
 APK="$OUT/$PKG-$ABI.apk"
 "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
   --out "$APK" "$OUT/aligned.apk"
 echo "Built APK: $APK"
+echo "Debug SHA-1 for the Google OAuth client:"
+keytool -list -v -keystore "$KEYSTORE" -storepass android 2>/dev/null | sed -n 's/^[[:space:]]*SHA1:[[:space:]]*//p'
