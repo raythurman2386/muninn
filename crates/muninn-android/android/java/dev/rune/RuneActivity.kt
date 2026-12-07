@@ -80,12 +80,13 @@ open class RuneActivity : Activity() {
         container.foreground = ColorDrawable(MuninnLaunchTheme.surfaceColor(this))
         runeView = RuneView(this, nativeLibraryName())
         // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
-        // compositor a beat before uncovering the surface.
+        // compositor a beat before uncovering the surface. `onFirstFrame`
+        // fires on the second drawn frame, not on a no-draw tick.
         runeView.onFirstFrame = {
             container.postDelayed({ container.foreground = null }, 32)
         }
-        // Safety net: never leave the cover in place if a frame is never drawn.
-        runeView.postDelayed({ container.foreground = null }, 1000)
+        // Safety net: never leave the cover in place if frames stop.
+        runeView.postDelayed({ container.foreground = null }, 400)
         runeView.onDocumentPick = { requestId, intent ->
             launchDocumentPicker(requestId, intent)
         }

@@ -221,6 +221,14 @@ mod tests {
         rt.poll = Some(poll);
         rt.on_key = Some(on_key);
         rt.frame(0.0);
+        assert!(
+            rt.state.compact(),
+            "the phone shell must apply on the very first frame"
+        );
+        assert!(
+            rt.find("phone-nav").is_some(),
+            "the first frame must mount the bottom navigation"
+        );
         rt.frame(1.0 / 60.0);
         assert!(rt.state.compact(), "the phone shell applies at 360 pt");
         assert!(rt.find("phone-nav").is_some(), "bottom navigation mounts");

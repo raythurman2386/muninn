@@ -36,6 +36,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
+    let (window_width, window_height) = cx.window_size();
+    // Pass-1 viewport from Rune, not the old post-draw report: the compact
+    // breakpoint and width-gated rails must be right on the first frame.
+    s.window_width.set(window_width);
+    s.window_height.set(window_height);
     s.set_insets(
         cx.safe_area(),
         cx.keyboard_inset(),
@@ -69,13 +74,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // On a phone the main column owns the bottom inset; padding both here
         // and there would shrink the editor twice.
         .pb(if s.compact() { 0.0 } else { bottom_inset })
-        .on_drawn_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
-            if (s.window_width - r[2]).abs() > 0.5 || (s.window_height - r[3]).abs() > 0.5 {
-                s.window_width = r[2];
-                s.window_height = r[3];
-                tx.instant();
-            }
-        })
         // DES-02: dropping files anywhere in the window imports them into the
         // current folder. Markdown becomes a note; images/PDFs are copied but
         // stay out of the index (the reader's attachment strip can open them).
@@ -394,7 +392,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
 
     let count = s.vault.notes.len();
     let links = s.link_total();
-    let width = if s.window_width < 900.0 {
+    let width = if s.window_width.get() < 900.0 {
         SIDEBAR - 30.0
     } else {
         SIDEBAR
@@ -1607,7 +1605,7 @@ fn settings_appearance_pair(s: &State, k: &Kit, omarchy: bool, theme: El) -> El 
     .key("settings-accent-card");
     // Same wide-layout boundary `main` uses before it drops the links rail:
     // below it the column is a sidebar plus padding narrower than the window.
-    if s.window_width >= 980.0 {
+    if s.window_width.get() >= 980.0 {
         row()
             .key("settings-appearance-pair")
             .w_full()
@@ -2716,8 +2714,8 @@ pub(crate) fn kanban_menu_layer(s: &State, k: &Kit) -> El {
     let width = 260.0;
     // A menu taller than the window's remaining height starts higher, so its
     // last row stays reachable.
-    let x = left.min(s.window_width - width - 8.0).max(8.0);
-    let y = top.min((s.window_height - 360.0).max(8.0));
+    let x = left.min(s.window_width.get() - width - 8.0).max(8.0);
+    let y = top.min((s.window_height.get() - 360.0).max(8.0));
     context_menu(s, k).absolute(x, y).w(width).min_w(0.0)
 }
 
@@ -3397,7 +3395,7 @@ fn main_body(s: &State, k: &Kit) -> El {
     );
     // A tiled or narrow window keeps the page; the rail returns when there is
     // room. #112: Focus mode hides it at any width.
-    if s.window_width >= 980.0 && s.selected.is_some() && !s.focus_active() {
+    if s.window_width.get() >= 980.0 && s.selected.is_some() && !s.focus_active() {
         content = content.child(divider(k)).child(rail(s, k));
     }
     content
@@ -4180,7 +4178,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
 /// full shortcut map lives here, reachable from the sidebar `?` button,
 /// `Cmd/Ctrl+?`, or plain `?` when no text field owns the keyboard.
 fn help_panel(s: &State, k: &Kit) -> El {
-    let mut layout = help_layout(s.window_width);
+    let mut layout = help_layout(s.window_width.get());
     if s.compact() {
         // A phone has no permanent sidebar to discount, and one column is far
         // too narrow for a side-by-side key column: keep the ~220pt strip from

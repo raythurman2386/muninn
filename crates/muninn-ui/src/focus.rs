@@ -180,8 +180,8 @@ impl State {
     /// 600 pt the notes list becomes a drawer and modes move to a bottom bar.
     #[must_use]
     pub fn compact(&self) -> bool {
-        self.window_height > 0.0 && self.window_height < 480.0
-            || self.window_width > 0.0 && self.window_width < 600.0
+        self.window_height.get() > 0.0 && self.window_height.get() < 480.0
+            || self.window_width.get() > 0.0 && self.window_width.get() < 600.0
     }
 
     /// Open or close the phone's notes drawer. Closing it drops the sidebar's

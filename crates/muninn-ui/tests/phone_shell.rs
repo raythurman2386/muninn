@@ -41,8 +41,22 @@ fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
-    // The root's on_drawn_layout publishes the real window size; the phone
-    // breakpoint applies on the next commit.
+    // The breakpoint must be right on the first frame: a post-draw size report
+    // would flash the desktop shell before the phone one (#378).
+    if size.0 < 600.0 {
+        assert!(
+            rt.state.compact(),
+            "first frame must be compact at {size:?}"
+        );
+        assert!(
+            rt.find("phone-nav").is_some(),
+            "first frame must mount the phone nav"
+        );
+        assert!(
+            rt.find("sidebar").is_none(),
+            "first frame must not mount the desktop sidebar"
+        );
+    }
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }

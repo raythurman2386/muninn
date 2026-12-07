@@ -8,7 +8,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Fixed
 
-- **Android startup flash** — the system splash screen uses the app's dark surface, the window follows the saved light/dark theme, and the GPU surface is covered until Rune's first frame, so relaunch no longer flashes black (#378).
+- **Android startup flash** — the system splash screen uses the app's dark surface, the window follows the saved light/dark theme, and the GPU surface is covered until Rune draws. The compact shell now also reads the real viewport on the first frame, so launch no longer flashes the desktop layout with squeezed text before settling into the phone layout (#378).
 
 - **Phone graph chrome** — the scope switch, search, fit/reset/isolate and selected-node card no longer overlap on a phone; stats and the desktop hint strip are hidden, the search gets its own row and the node card becomes a bottom sheet above the navigation (#376).
 

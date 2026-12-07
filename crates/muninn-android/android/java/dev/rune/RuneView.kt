@@ -104,8 +104,9 @@ open class RuneView(
      */
     var onDocumentPick: ((requestId: Long, intent: Intent) -> Unit)? = null
 
-    /** Muninn patch: notified after Rune has submitted its first frame. */
+    /** Muninn patch: notified after Rune's second drawn frame. */
     var onFirstFrame: (() -> Unit)? = null
+    private var framesSinceSurface = 0
     private var firstFrameNotified = false
 
     init {
@@ -555,6 +556,7 @@ open class RuneView(
         val frame = holder.surfaceFrame
         val w = if (frame.width() > 0) frame.width() else width
         val h = if (frame.height() > 0) frame.height() else height
+        framesSinceSurface = 0
         nativeSurfaceCreated(holder.surface, w, h, density(), isDarkMode())
     }
 
@@ -571,7 +573,11 @@ open class RuneView(
     override fun doFrame(frameTimeNanos: Long) {
         frameScheduled = false
         nativeFrame()
-        if (!firstFrameNotified) {
+        // Muninn patch: the first doFrame can run before any draw, and
+        // presentation is queued to SurfaceFlinger. Wait for a second frame so
+        // the launch cover is not removed on an unsubmitted frame.
+        framesSinceSurface += 1
+        if (!firstFrameNotified && framesSinceSurface >= 2) {
             firstFrameNotified = true
             onFirstFrame?.invoke()
         }

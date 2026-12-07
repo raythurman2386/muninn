@@ -732,10 +732,11 @@ pub struct State {
     graph_cards_dirty: bool,
     /// The graph canvas's measured size, in points.
     pub canvas: [f32; 2],
-    /// The last measured window width, so narrow layouts can drop the links rail.
-    pub window_width: f32,
-    /// The last measured window height, so a tall settings tab can use it.
-    pub window_height: f32,
+    /// The window's content size in points. `view` writes these from
+    /// `Cx::window_size()` before building, so the compact breakpoint is
+    /// correct on the first frame; a `Cell` keeps builders reading `&State`.
+    pub window_width: std::cell::Cell<f32>,
+    pub window_height: std::cell::Cell<f32>,
     pub needs_fit: bool,
     /// Keep the settling layout centred and in view until the camera is touched.
     pub auto_fit: bool,
@@ -1250,8 +1251,8 @@ impl State {
             graph_isolate: false,
             graph_cards_dirty: false,
             canvas: [900.0, 620.0],
-            window_width: 1180.0,
-            window_height: 780.0,
+            window_width: std::cell::Cell::new(1180.0),
+            window_height: std::cell::Cell::new(780.0),
             needs_fit: true,
             auto_fit: true,
             pan_at_press: [0.0; 2],

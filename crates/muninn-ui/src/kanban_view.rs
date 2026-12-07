@@ -830,7 +830,7 @@ fn header(s: &State, k: &Kit) -> El {
     // the view switcher (in English too). Drop their visible words there and
     // keep the accessible name and tooltip; the same labels return on a wider
     // window. This is why a longer translation stays inside 840.
-    let compact = s.window_width < 1000.0;
+    let compact = s.window_width.get() < 1000.0;
     let Some(shown) = &s.kanban else {
         return head.child(
             text(t(TextKey::KanbanPageTitle))
@@ -1098,7 +1098,7 @@ fn lane_row(s: &State, columns: Vec<El>) -> El {
     if !s.compact() {
         return row().gap(12.0).items_start().children(columns);
     }
-    let inner = (s.window_width - PHONE_BODY_PAD_X * 2.0).max(160.0);
+    let inner = (s.window_width.get() - PHONE_BODY_PAD_X * 2.0).max(160.0);
     row()
         .gap(10.0)
         .items_start()
