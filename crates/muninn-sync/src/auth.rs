@@ -130,6 +130,72 @@ pub const SIGNED_IN_PAGE: &str = "Muninn is signed in to Google Drive. You can c
 pub const NOT_SIGNED_IN_PAGE: &str =
     "Muninn could not finish signing in. Return to Muninn for details.";
 
+/// A browser OAuth answer that can still be answered.
+///
+/// The code is usable before the tab is told anything: sign-in answers the
+/// browser only once the code exchange and the credential store both succeed.
+pub trait PendingRedirect {
+    /// The code (or Google's `error=`) the redirect carried.
+    fn redirect(&self) -> &OAuthRedirect;
+    /// Answer the waiting browser: the signed-in page only on success.
+    fn finish(self, signed_in: bool);
+}
+
+/// Where a Google consent page sends the browser back.
+///
+/// The desktop binds a loopback listener ([`LoopbackRedirect`]); the Android
+/// host will receive a custom-scheme intent in a later slice. Sign-in itself
+/// needs only these three operations, so the exchange and the failure copy do
+/// not change per host.
+pub trait RedirectFlow {
+    /// The answer [`Self::wait`] returns.
+    type Pending: PendingRedirect;
+
+    /// The exact redirect URI to send in the authorization request.
+    fn redirect_uri(&self) -> String;
+
+    /// Wait for the answer carrying `expected_state`, honoring cancel and
+    /// `timeout`.
+    fn wait(
+        &self,
+        expected_state: &str,
+        cancel: &CancelToken,
+        timeout: Duration,
+    ) -> Result<Self::Pending, SyncError>;
+
+    /// Answer the waiting browser once the outcome is known.
+    fn finish(&self, pending: Self::Pending, signed_in: bool) {
+        pending.finish(signed_in);
+    }
+}
+
+impl PendingRedirect for PendingAnswer {
+    fn redirect(&self) -> &OAuthRedirect {
+        &self.redirect
+    }
+
+    fn finish(self, signed_in: bool) {
+        PendingAnswer::finish(self, signed_in);
+    }
+}
+
+impl RedirectFlow for LoopbackRedirect {
+    type Pending = PendingAnswer;
+
+    fn redirect_uri(&self) -> String {
+        LoopbackRedirect::redirect_uri(self)
+    }
+
+    fn wait(
+        &self,
+        expected_state: &str,
+        cancel: &CancelToken,
+        timeout: Duration,
+    ) -> Result<Self::Pending, SyncError> {
+        LoopbackRedirect::wait(self, expected_state, cancel, timeout)
+    }
+}
+
 /// Google OAuth for an installed app: PKCE (S256), a random `state`, and a
 /// one-shot listener on `127.0.0.1` for the redirect.
 ///
@@ -150,6 +216,26 @@ pub fn google_sign_in<T: HttpTransport>(
         return Err(crate::clients::missing_google_secret());
     }
     let redirect = LoopbackRedirect::bind()?;
+    google_sign_in_with(client, oauth, &redirect, browser, events, timeout, store)
+}
+
+/// The host-independent half of [`google_sign_in`]: PKCE, the consent URL, the
+/// redirect wait, the secret-bearing code exchange and the browser's final
+/// page.
+///
+/// `redirect` decides where the answer arrives; the Desktop wrapper above
+/// supplies its loopback listener. A later host plugs in its own redirect
+/// implementation here; a public client's no-secret exchange is a separate
+/// door ([`DriveClient::exchange_code_public`]).
+pub fn google_sign_in_with<T: HttpTransport, R: RedirectFlow>(
+    client: &DriveClient<'_, T>,
+    oauth: &GoogleOAuthClient,
+    redirect: &R,
+    browser: &dyn BrowserOpener,
+    events: &mut dyn SignInEvents,
+    timeout: Duration,
+    store: &mut dyn FnMut(&TokenSet) -> Result<(), SyncError>,
+) -> Result<TokenSet, SyncError> {
     let pkce = drive::new_pkce(&redirect.redirect_uri());
     let url = client.authorization_url(&oauth.id, &pkce)?;
     events.waiting_for_browser(&url);
@@ -161,14 +247,14 @@ pub fn google_sign_in<T: HttpTransport>(
         .exchange_code(
             oauth,
             &pkce.redirect_uri,
-            &pending.redirect.code,
+            &pending.redirect().code,
             &pkce.verifier,
         )
         .and_then(|token| {
             store(&token)?;
             Ok(token)
         });
-    pending.finish(result.is_ok());
+    redirect.finish(pending, result.is_ok());
     result
 }
 

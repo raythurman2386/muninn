@@ -115,8 +115,8 @@ pub use apply::{ApplyDelete, ApplyOutcome, ApplyRequest, ApplyWrite};
 pub use apply::{apply_plan, resume_apply};
 #[cfg(feature = "native")]
 pub use auth::{
-    BrowserOpener, LoopbackRedirect, PendingAnswer, SignInEvents, SystemBrowser, browser_command,
-    github_device_sign_in, google_sign_in,
+    BrowserOpener, LoopbackRedirect, PendingAnswer, PendingRedirect, RedirectFlow, SignInEvents,
+    SystemBrowser, browser_command, github_device_sign_in, google_sign_in, google_sign_in_with,
 };
 #[cfg(feature = "native")]
 pub use clients::{

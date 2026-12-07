@@ -8,8 +8,8 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::auth::{
-    BrowserOpener, LoopbackRedirect, NOT_SIGNED_IN_PAGE, SIGNED_IN_PAGE, SignInEvents,
-    browser_command, github_device_sign_in, google_sign_in,
+    BrowserOpener, LoopbackRedirect, NOT_SIGNED_IN_PAGE, PendingRedirect, RedirectFlow,
+    SIGNED_IN_PAGE, SignInEvents, browser_command, github_device_sign_in, google_sign_in,
 };
 use crate::clients::GoogleOAuthClient;
 use crate::drive::{self, DriveClient};
@@ -224,6 +224,118 @@ fn loopback_redirect_checks_state_and_ignores_other_paths() {
         .wait("s4", &cancel, Duration::from_secs(5))
         .unwrap_err();
     assert!(matches!(error, SyncError::Cancelled), "{error}");
+}
+
+#[test]
+fn loopback_redirect_answers_through_the_redirect_flow_seam() {
+    let redirect = LoopbackRedirect::bind().unwrap();
+    let uri = <LoopbackRedirect as RedirectFlow>::redirect_uri(&redirect);
+    assert_eq!(uri, redirect.redirect_uri(), "the seam adds no new URI");
+
+    // A forged state is not this attempt's answer; the trait wait keeps
+    // waiting and the real code still completes the sign-in.
+    let forged = format!("{uri}?code=forged&state=other");
+    let good = format!("{uri}?code=trait-code&state=seam");
+    let worker = std::thread::spawn(move || {
+        let refused = http_get(&forged).unwrap();
+        let answered = http_get(&good).unwrap();
+        (refused, answered)
+    });
+    let pending = <LoopbackRedirect as RedirectFlow>::wait(
+        &redirect,
+        "seam",
+        &CancelToken::new(),
+        Duration::from_secs(5),
+    )
+    .expect("the real answer arrives after the forged one");
+    assert_eq!(pending.redirect().code, "trait-code");
+    <LoopbackRedirect as RedirectFlow>::finish(&redirect, pending, false);
+    let (refused, answered) = worker.join().unwrap();
+    assert!(refused.starts_with("HTTP/1.1 400 Bad Request"), "{refused}");
+    assert!(answered.starts_with("HTTP/1.1 200 OK"), "{answered}");
+    assert!(
+        answered.contains(NOT_SIGNED_IN_PAGE),
+        "finish(false) shows the failure page: {answered}"
+    );
+}
+
+#[test]
+fn the_public_code_exchange_accepts_a_code_without_a_secret() {
+    let server = ScriptedServer::spawn(|request| {
+        if request.method == "POST" && request.path == "/token" {
+            let pairs: std::collections::BTreeMap<String, String> =
+                form_urlencoded::parse(&request.body).into_owned().collect();
+            if pairs.contains_key("client_secret")
+                || pairs.get("grant_type").map(String::as_str) != Some("authorization_code")
+                || pairs.get("code").map(String::as_str) != Some("android-code")
+                || pairs.get("code_verifier").map(String::as_str) != Some("verifier")
+            {
+                return json_reply(400, json!({"error": "invalid_request"}));
+            }
+            return json_reply(
+                200,
+                json!({"access_token": "ya29.android", "refresh_token": "1//android", "expires_in": 3599, "scope": drive::DRIVE_SCOPE}),
+            );
+        }
+        json_reply(404, json!({}))
+    })
+    .unwrap();
+    let sleeper = RecordingSleeper::default();
+    let client = drive_client_for(&server, &sleeper);
+    for id in ["", "   "] {
+        let error = client
+            .exchange_code_public(id, "com.example:/callback", "code", "verifier")
+            .expect_err("no client id");
+        assert!(matches!(error, SyncError::Config { .. }), "{error}");
+    }
+    assert!(
+        server.recorded().is_empty(),
+        "an unconfigured client sends nothing"
+    );
+    let token = client
+        .exchange_code_public(
+            "39034215624-android.apps.googleusercontent.com",
+            "com.googleusercontent.apps.39034215624-android:/oauth2redirect",
+            "android-code",
+            "verifier",
+        )
+        .expect("a public client's code exchange");
+    assert_eq!(token.access.expose(), "ya29.android");
+    assert_eq!(
+        token.refresh.as_ref().map(Secret::expose),
+        Some("1//android")
+    );
+
+    let recorded = server.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].path, "/token");
+    assert!(
+        !recorded[0].body_str().contains("client_secret"),
+        "{}",
+        recorded[0].body_str()
+    );
+}
+
+#[test]
+fn a_refused_public_code_exchange_is_auth_and_names_the_code() {
+    let (server, _calls) = fixed_token_server(
+        400,
+        json!({"error": "invalid_grant", "error_description": "Malformed auth code."}),
+    );
+    let sleeper = RecordingSleeper::default();
+    let client = drive_client_for(&server, &sleeper);
+    let error = client
+        .exchange_code_public(
+            "client.apps.googleusercontent.com",
+            "com.example:/cb",
+            "c",
+            "v",
+        )
+        .expect_err("invalid_grant");
+    assert!(matches!(error, SyncError::Auth { .. }), "{error}");
+    let text = error.to_string();
+    assert!(text.contains("sign-in code"), "{text}");
+    assert!(text.contains("Malformed auth code."), "{text}");
 }
 
 #[test]
