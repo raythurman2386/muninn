@@ -89,12 +89,12 @@ Remaining manual prerequisites:
 - keep the debug and Play-app-signing Android clients registered against the
   certificate each build actually uses;
 - add test users or publish the consent screen; under Testing, test-user
-  grants expire after seven days, so weekly re-consent is expected;
-- run the real-account walkthrough: Connect, consent, Sync now, Drive
-  round-trip.
+  grants expire after seven days, so weekly re-consent is expected.
 
-The app-private vault and view-only phone Board are unchanged; this closes the
-sync gap only.
+The real-account walkthrough is now verified end to end: Connect returned a
+token through Play services and Sync now brought the local vault's files into
+the phone's app-private vault through Drive appdata. The app-private vault and
+view-only phone Board are unchanged; this closes the sync gap.
 
 ## Verification commands
 

@@ -313,6 +313,9 @@ debug key, package `com.muninn.android`):
 - Disconnect after that Connect removed the binding and its credential, moved
   the card to Missing with "Credentials for this binding were removed. Local
   and remote notes were not deleted.", and the open note kept its text.
+- A real **Sync now** round-trip was then verified by the app owner on the
+  phone: the local vault's files arrived in the Android app-private vault
+  through Drive's hidden app-data folder.
 - No access-token or refresh-token string (`ya29.`, `1//0`, `access_token`,
   `refresh_token`, `client_secret`) appeared in logcat.
 - Failure handling was exercised while bringing the bridge up: a missing

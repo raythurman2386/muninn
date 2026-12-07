@@ -162,6 +162,14 @@ open class RuneActivity : Activity() {
         }
     }
 
+    /**
+     * Token-free diagnostic for a bridge failure. Only the exception class is
+     * logged: a message could in principle carry request material.
+     */
+    private fun logAuthorizationUnavailable(error: Throwable) {
+        Log.w("Muninn", "Google authorization unavailable: ${error.javaClass.name}")
+    }
+
     @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Android 11; used to keep dev.rune free of AndroidX dependencies.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
