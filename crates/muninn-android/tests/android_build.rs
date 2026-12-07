@@ -1,4 +1,8 @@
 //! The APK build script's version fields must track `Cargo.toml` (#374).
+//!
+//! The script is a bash script, so the whole test crate is Unix-only.
+
+#![cfg(unix)]
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -45,7 +49,6 @@ fn expected_version_code(version: &str) -> u64 {
 }
 
 #[test]
-#[cfg(unix)]
 fn apk_version_fields_track_the_workspace_version() {
     let version = workspace_version();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
