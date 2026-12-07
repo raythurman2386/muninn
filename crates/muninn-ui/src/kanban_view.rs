@@ -94,6 +94,9 @@ use crate::{DiskState, MenuTarget, Mode, State};
 
 /// Width of a collapsed lane's strip.
 const STRIP_W: f32 = 52.0;
+/// Horizontal page inset on a phone. The lanes use the same measure to stay
+/// inside the viewport when they wrap onto their own rows.
+const PHONE_BODY_PAD_X: f32 = 12.0;
 /// Opacity of a card or lane while it is dragged (slice 6).
 const DRAGGED: f32 = 0.45;
 
@@ -565,6 +568,7 @@ pub fn kanban(s: &State, k: &Kit) -> El {
             &ic::CHECKLIST,
             t(TextKey::KanbanPageEmptyTitle),
             t(TextKey::KanbanPageEmptyDetail),
+            s.compact(),
         ),
         Some(ShownKanban {
             rel,
@@ -591,6 +595,7 @@ pub fn kanban(s: &State, k: &Kit) -> El {
             &ic::CHECKLIST,
             t(TextKey::KanbanPageInvalidTitle),
             t(TextKey::KanbanPageInvalidDetail),
+            s.compact(),
         ),
     };
     col()
@@ -614,7 +619,7 @@ pub fn kanban(s: &State, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(28.0)
+                .px(if s.compact() { PHONE_BODY_PAD_X } else { 28.0 })
                 .pb(24.0)
                 .child(body),
         )
@@ -658,7 +663,168 @@ fn message(s: &State, k: &Kit) -> El {
         .child(notice)
 }
 
+/// Board's words for a Kanban board's save state, shared by both headers.
+fn header_status(shown: &ShownKanban, k: &Kit) -> (String, rune::Color) {
+    match &shown.status {
+        BoardStatus::Clean => (String::new(), k.c.text_faint),
+        BoardStatus::Unsaved => (unsaved_label(), k.c.text_accent),
+        BoardStatus::Saved => (t(TextKey::StatusSaved).to_owned(), k.c.text_faint),
+        BoardStatus::Failed(e) => (not_saved(e), k.c.text_accent),
+    }
+}
+
+/// The three pieces of board copy in the header. The desktop strip truncates
+/// them to share one line; the phone stacks them with wrapping.
+fn header_copy(shown: &ShownKanban, k: &Kit, compact: bool) -> (El, El, El, bool) {
+    let title = Path::new(&shown.rel)
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let (status, status_color) = header_status(shown, k);
+    let title_el = text(title.clone())
+        .key("kanban-title")
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base);
+    let detail = text(shown.rel.clone())
+        .key("kanban-detail")
+        .font(k.ty.caption())
+        .color(k.c.text_faint);
+    let status_el = text(status.clone())
+        .key("kanban-status")
+        .role("status")
+        .font(k.ty.caption())
+        .color(status_color);
+    if compact {
+        (
+            title_el.wrap_anywhere().w_full(),
+            detail.wrap_anywhere().w_full(),
+            status_el.wrap_anywhere().w_full(),
+            !status.is_empty(),
+        )
+    } else {
+        (
+            title_el
+                .shrink()
+                .min_w(0.0)
+                .truncate()
+                .help_when_truncated(title),
+            detail.shrink().min_w(0.0).truncate(),
+            status_el
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .help_when_truncated(status),
+            true,
+        )
+    }
+}
+
+/// Phone header: name, path and state get their own wrapped lines above the
+/// controls. The desktop header truncates them to share one 58pt strip; on a
+/// 360pt viewport that strips them down to zero width.
+fn compact_header(s: &State, k: &Kit) -> El {
+    let mut page = col()
+        .key("kanban-header")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .pt(8.0)
+        .pb(6.0)
+        .gap(8.0);
+    let Some(shown) = &s.kanban else {
+        return page.child(
+            text(t(TextKey::KanbanPageTitle))
+                .key("kanban-title")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap_anywhere()
+                .w_full(),
+        );
+    };
+    let (title, detail, status, has_status) = header_copy(shown, k, true);
+    let mut names = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(title)
+        .child(detail);
+    if has_status {
+        names = names.child(status);
+    }
+    page = page.child(names);
+    let mut controls = row().w_full().min_w(0.0).gap(8.0).center_y().flex_wrap();
+    if shown.conflict.is_some() {
+        controls = controls.child(page_button(
+            true,
+            k,
+            "kanban-conflict-review",
+            &ic::CIRCLE_EXCLAMATION,
+            t(TextKey::KanbanPageResolveConflict),
+            State::show_kanban_conflict,
+        ));
+    }
+    page.child(
+        controls
+            .child(filter_summary(s, k))
+            .child(header_actions(s, k, true, shown)),
+    )
+}
+
+/// The header's view switcher and page buttons, shared by the desktop strip
+/// and the phone's wrapped controls row.
+fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El {
+    // Resolve the board's layout once: each call would parse the footer JSON
+    // again.
+    let layout = s.kanban_board_settings();
+    let mut actions = row().gap(if compact { 8.0 } else { 10.0 }).center_y();
+    if layout.show_filter_button {
+        actions = actions.child(page_button(
+            compact,
+            k,
+            "kanban-filter-toggle",
+            &ic::OUTLINE_SLIDERS,
+            t(TextKey::KanbanPageFilter),
+            State::toggle_kanban_filter,
+        ));
+    }
+    if layout.show_archive_button {
+        actions = actions.child(page_button(
+            compact,
+            k,
+            "kanban-archive",
+            &ic::ARCHIVE,
+            t(TextKey::Archive),
+            State::toggle_kanban_archive,
+        ));
+    }
+    if shown.board.is_some() {
+        actions = actions.child(view_switch(s, k));
+        // An unreadable board has no settings panel to open.
+        actions = actions.child(page_button(
+            compact,
+            k,
+            "kanban-settings",
+            &ic::SETTINGS_GEAR,
+            t(TextKey::KanbanUiBoardSettings),
+            State::toggle_kanban_settings,
+        ));
+    }
+    if layout.show_open_markdown_button {
+        actions = actions.child(page_button(
+            compact,
+            k,
+            "kanban-open-markdown",
+            &ic::EDIT,
+            t(TextKey::KanbanPageOpenMarkdown),
+            State::open_kanban_as_markdown,
+        ));
+    }
+    actions
+}
+
 fn header(s: &State, k: &Kit) -> El {
+    if s.compact() {
+        return compact_header(s, k);
+    }
     let head = row().h(58.0).px(28.0).gap(10.0).center_y();
     // At the 840-point minimum the labelled action buttons do not fit beside
     // the view switcher (in English too). Drop their visible words there and
@@ -673,47 +839,10 @@ fn header(s: &State, k: &Kit) -> El {
                 .color(k.c.text_base),
         );
     };
-    let title = Path::new(&shown.rel)
-        .file_stem()
-        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    // Board's words for the same states.
-    let (status, status_color) = match &shown.status {
-        BoardStatus::Clean => (String::new(), k.c.text_faint),
-        BoardStatus::Unsaved => (unsaved_label(), k.c.text_accent),
-        BoardStatus::Saved => (t(TextKey::StatusSaved).to_owned(), k.c.text_faint),
-        BoardStatus::Failed(e) => (not_saved(e), k.c.text_accent),
-    };
-    let head = head
-        .child(
-            text(title.clone())
-                .key("kanban-title")
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .help_when_truncated(title),
-        )
-        .child(
-            text(shown.rel.clone())
-                .key("kanban-detail")
-                .font(k.ty.caption())
-                .color(k.c.text_faint)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        )
-        .child(
-            text(status.clone())
-                .key("kanban-status")
-                .role("status")
-                .font(k.ty.caption())
-                .color(status_color)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .help_when_truncated(status),
-        )
+    let (title, detail, status, _) = header_copy(shown, k, false);
+    head.child(title)
+        .child(detail)
+        .child(status)
         .child(match shown.conflict {
             // Slice 16: Escape put the bar away; the conflict and its save
             // block stay, and this brings the bar back.
@@ -737,54 +866,8 @@ fn header(s: &State, k: &Kit) -> El {
             ),
             None => el(),
         })
-        .child(filter_summary(s, k));
-    // Resolve the board's layout once for the header's three switches: each
-    // call would parse the footer JSON again.
-    let layout = s.kanban_board_settings();
-    let mut head = head;
-    if layout.show_filter_button {
-        head = head.child(page_button(
-            compact,
-            k,
-            "kanban-filter-toggle",
-            &ic::OUTLINE_SLIDERS,
-            t(TextKey::KanbanPageFilter),
-            State::toggle_kanban_filter,
-        ));
-    }
-    if layout.show_archive_button {
-        head = head.child(page_button(
-            compact,
-            k,
-            "kanban-archive",
-            &ic::ARCHIVE,
-            t(TextKey::Archive),
-            State::toggle_kanban_archive,
-        ));
-    }
-    if shown.board.is_some() {
-        head = head.child(view_switch(s, k));
-        // An unreadable board has no settings panel to open.
-        head = head.child(page_button(
-            compact,
-            k,
-            "kanban-settings",
-            &ic::SETTINGS_GEAR,
-            t(TextKey::KanbanUiBoardSettings),
-            State::toggle_kanban_settings,
-        ));
-    }
-    if layout.show_open_markdown_button {
-        head = head.child(page_button(
-            compact,
-            k,
-            "kanban-open-markdown",
-            &ic::EDIT,
-            t(TextKey::KanbanPageOpenMarkdown),
-            State::open_kanban_as_markdown,
-        ));
-    }
-    head
+        .child(filter_summary(s, k))
+        .child(header_actions(s, k, compact, shown))
 }
 /// The active filter in the header: how many cards it shows, what it asks
 /// for, and Clear. Nothing is drawn when no filter is active.
@@ -1000,14 +1083,30 @@ fn lanes(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
     } else {
         add_lane_button(k, count)
     });
-    let body = row().gap(12.0).items_start().children(columns);
     col()
         .key("kanban-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll_xy()
-        .child(body)
+        .child(lane_row(s, columns))
+}
+
+/// On a phone the lanes stack and wrap instead of running off the right edge:
+/// a card's words must never need a horizontal scroll to be read.
+fn lane_row(s: &State, columns: Vec<El>) -> El {
+    if !s.compact() {
+        return row().gap(12.0).items_start().children(columns);
+    }
+    let inner = (s.window_width - PHONE_BODY_PAD_X * 2.0).max(160.0);
+    row()
+        .gap(10.0)
+        .items_start()
+        .w_full()
+        .max_w(inner)
+        .min_w(0.0)
+        .flex_wrap()
+        .children(columns)
 }
 
 /// A hash of what a lane draws: its header and its cards' marks and text.
@@ -1093,6 +1192,17 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         base_count
     };
     let count_color = if over { k.c.warning.fg } else { k.c.text_faint };
+    let title = text(lane.title().to_owned())
+        .key(format!("kanban-lane-{i}-title"))
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base)
+        .grow(1.0)
+        .min_w(0.0);
+    let title = if s.compact() {
+        title.wrap_anywhere()
+    } else {
+        title.truncate()
+    };
     let mut head = row()
         .key(format!("kanban-lane-{i}-head"))
         .w_full()
@@ -1104,14 +1214,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             s.drag_kanban(Dragged::Lane(i), d, tx);
         })
-        .child(
-            text(lane.title().to_owned())
-                .key(format!("kanban-lane-{i}-title"))
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .truncate(),
-        )
+        .child(title)
         .child(
             text(count.clone())
                 .key(format!("kanban-lane-{i}-count"))
@@ -1147,9 +1250,15 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
             move |s: &mut State, _: &mut Tx| s.open_lane_menu(i),
         ));
     let label = lane_label(lane.title(), &count, over, lane.done_word().is_some());
-    let mut column = col()
-        .key(format!("kanban-lane-{i}"))
-        .w(lane_width(when.layout))
+    let column = col().key(format!("kanban-lane-{i}"));
+    // A phone lane fills the scroll viewport; the board's configured lane
+    // width is a desktop measure and leaves text stranded at the edge here.
+    let column = if s.compact() {
+        column.w_full().min_w(0.0)
+    } else {
+        column.w(lane_width(when.layout))
+    };
+    let mut column = column
         .padding(10.0)
         .gap(8.0)
         .radius(10.0)

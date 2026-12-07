@@ -6,6 +6,13 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Phone drawer navigation** — opening a note, a search result, Help or Settings from the notes drawer now closes the drawer instead of loading the page behind it (#372).
+- **Phone text layout** — Board's empty-state hint and heading, Kanban lanes/cards and Help descriptions now wrap or stack inside a 360 dp viewport instead of overflowing (#373).
+- **Android settings persistence** — the app installs an app-private `StateHome` before building `State`, so no-native settings writes are actually stored and restored (#371).
+- **Android package version** — `versionName` and `versionCode` are generated from the workspace version at build time; the v0.15.0 APK now reports 0.15.0 (#374).
+
 ## [0.15.0] - 2026-12-06
 
 ### Added

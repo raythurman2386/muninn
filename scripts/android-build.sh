@@ -3,6 +3,7 @@
 # Requires ANDROID_HOME (SDK platform + build-tools), an NDK, kotlinc and JDK.
 #
 #   scripts/android-build.sh [--release] [--abi arm64-v8a|x86_64]
+#   scripts/android-build.sh --print-version
 #
 # The output is target/android/muninn-android/<abi>/muninn-android-<abi>.apk.
 # Rust and the Kotlin host come from the pinned Rune revision; see
@@ -13,15 +14,36 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="debug"
 CARGO_PROFILE_ARGS=()
 ABI="x86_64"
+PRINT_VERSION=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --release) PROFILE="release"; CARGO_PROFILE_ARGS=(--release) ;;
     --abi) shift; ABI="$1" ;;
-    --help|-h) sed -n '2,8p' "$0"; exit 0 ;;
+    --print-version) PRINT_VERSION=1 ;;
+    --help|-h) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
+
+# The committed manifest is a template. Read the real version from the
+# workspace package so an APK can never ship a stale versionName, and derive a
+# monotonic integer versionCode from the same semver (0.15.0 -> 1500).
+VERSION="$(awk '/^\[workspace\.package\]/{inside=1;next} /^\[/{inside=0} inside && /^version[[:space:]]*=/{sub(/^[^=]*=/, ""); gsub(/["[:space:]]/, ""); print; exit}' "$ROOT/Cargo.toml")"
+if [ -z "$VERSION" ]; then
+  echo "could not read workspace version from $ROOT/Cargo.toml" >&2
+  exit 1
+fi
+CORE_VERSION="${VERSION%%[-+]*}"
+IFS=. read -r MAJOR MINOR PATCH <<<"$CORE_VERSION"
+MAJOR="${MAJOR//[^0-9]/}"; MAJOR="${MAJOR:-0}"
+MINOR="${MINOR//[^0-9]/}"; MINOR="${MINOR:-0}"
+PATCH="${PATCH//[^0-9]/}"; PATCH="${PATCH:-0}"
+VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+if [ "$PRINT_VERSION" -eq 1 ]; then
+  printf 'versionName=%s\nversionCode=%s\n' "$VERSION" "$VERSION_CODE"
+  exit 0
+fi
 
 case "$ABI" in
   arm64-v8a) TARGET="aarch64-linux-android" ;;
@@ -76,7 +98,7 @@ export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
 
 PKG="muninn-android"
 LIB_STEM="muninn_android"
-MANIFEST="$ROOT/crates/$PKG/AndroidManifest.xml"
+MANIFEST_TEMPLATE="$ROOT/crates/$PKG/AndroidManifest.xml"
 
 echo "Building $PKG ($TARGET, $PROFILE)..."
 cargo build --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p "$PKG" "${CARGO_PROFILE_ARGS[@]}"
@@ -96,6 +118,14 @@ python3 "$ROOT/scripts/check_android_so.py" \
 OUT="$ROOT/target/android/$PKG/$ABI"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/apk/lib/$ABI"
+
+# aapt2 links the generated manifest, never the committed template: the APK's
+# version fields always track Cargo.toml.
+MANIFEST="$OUT/AndroidManifest.xml"
+sed -e "s/android:versionCode=\"[^\"]*\"/android:versionCode=\"$VERSION_CODE\"/" \
+    -e "s/android:versionName=\"[^\"]*\"/android:versionName=\"$VERSION\"/" \
+    "$MANIFEST_TEMPLATE" > "$MANIFEST"
+echo "Manifest: versionName=$VERSION versionCode=$VERSION_CODE"
 
 echo "Compiling the Kotlin host..."
 kotlinc -cp "$ANDROID_JAR" -jvm-target 11 -d "$OUT/classes.jar" \

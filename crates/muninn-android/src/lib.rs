@@ -15,7 +15,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "android", test))]
+use std::io;
+#[cfg(target_os = "android")]
+use std::sync::Arc;
+
+#[cfg(any(target_os = "android", test))]
+use muninn_core::StateHome;
 use muninn_ui::fonts::{FAMILIES, FONTS};
+#[cfg(target_os = "android")]
+use muninn_ui::state_home;
 use muninn_ui::{Settings, State, on_key, poll, view};
 use rune::AppSpec;
 
@@ -44,17 +53,121 @@ fn app_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/data/data/com.muninn.android"))
 }
 
+/// Back the shared UI's registered state home with app-private files.
+///
+/// The phone build deliberately omits `muninn-ui`'s `native` feature (no tray,
+/// autostart, self-update or native sync transports). Settings, recovery copies
+/// and lock records therefore take the registered [`StateHome`] path rather
+/// than the desktop's XDG `std::fs` path. This store gives that seam durable
+/// files, keeping the desktop split: settings under the config root, everything
+/// else under the state root.
+#[cfg(any(target_os = "android", test))]
+struct AndroidStateHome {
+    config_home: PathBuf,
+    state_home: PathBuf,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl AndroidStateHome {
+    fn new(config_home: PathBuf, state_home: PathBuf) -> Self {
+        Self {
+            config_home,
+            state_home,
+        }
+    }
+
+    fn path_for(&self, key: &str) -> PathBuf {
+        let root = if key == "muninn/settings.json" {
+            &self.config_home
+        } else {
+            &self.state_home
+        };
+        let mut path = root.clone();
+        for part in key
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != "." && *part != "..")
+        {
+            path.push(part);
+        }
+        path
+    }
+
+    fn collect(base: &Path, dir: &Path, prefix: &str, keys: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(relative) = path.strip_prefix(base) else {
+                continue;
+            };
+            let key = relative.to_string_lossy().replace('\\', "/");
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                Self::collect(base, &path, prefix, keys);
+            } else if key.starts_with(prefix) {
+                keys.push(key);
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+impl StateHome for AndroidStateHome {
+    fn get(&self, key: &str) -> Option<Vec<u8>> {
+        fs::read(self.path_for(key)).ok()
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.path_for(key);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        muninn_core::atomic_write(&path, bytes)
+    }
+
+    fn remove(&self, key: &str) -> io::Result<()> {
+        match fs::remove_file(self.path_for(key)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn list(&self, prefix: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        Self::collect(&self.config_home, &self.config_home, prefix, &mut keys);
+        Self::collect(&self.state_home, &self.state_home, prefix, &mut keys);
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+}
+
 fn init() -> State {
     let home = app_home();
-    let root = home.join("files").join("Muninn");
-    let state_home = home.join("files").join("muninn-state");
-    let config_home = home.join("files").join("muninn-config");
+    let files = home.join("files");
+    let root = files.join("Muninn");
+    let state_home = files.join("muninn-state");
+    let config_home = files.join("muninn-config");
+    for dir in [&root, &state_home, &config_home.join("muninn")] {
+        if let Err(error) = fs::create_dir_all(dir) {
+            eprintln!("muninn: could not create {}: {error}", dir.display());
+        }
+    }
+    // The phone build routes settings, recovery and lock records through the
+    // registered state home; install it before State captures the store.
+    #[cfg(target_os = "android")]
+    state_home::install(Arc::new(AndroidStateHome::new(
+        config_home.clone(),
+        state_home.clone(),
+    )));
     if !root.join("Welcome.md").exists()
         && let Err(error) = install_starter(&root)
     {
         eprintln!("muninn: could not seed the starter vault: {error}");
     }
-    State::with_settings(root, state_home, config_home, Settings::default())
+    let settings = Settings::load_from(&config_home);
+    State::with_settings(root, state_home, config_home, settings)
 }
 
 /// Entry point invoked by `rune::android_main!` through `JNI_OnLoad`.
@@ -121,5 +234,71 @@ mod tests {
             mods: Mods::default(),
         });
         rt.frame(1.0 / 60.0);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use muninn_ui::ThemeMode;
+
+    #[test]
+    fn settings_saved_through_state_reload_from_a_fresh_config_root() {
+        let base =
+            std::env::temp_dir().join(format!("muninn-android-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("vault");
+        let state_home = base.join("state");
+        let config_home = base.join("config");
+        for dir in [&root, &state_home, &config_home.join("muninn")] {
+            fs::create_dir_all(dir).expect("create roots");
+        }
+
+        let mut state =
+            State::with_settings(root, state_home, config_home.clone(), Settings::default());
+        state.theme = ThemeMode::Dark;
+        state.collapsed.insert("Notes".to_owned());
+        assert!(
+            state.save_settings(),
+            "settings save to the app-private config root"
+        );
+
+        let file = config_home.join("muninn").join("settings.json");
+        let on_disk = fs::read_to_string(&file).expect("settings.json exists below config root");
+        assert!(on_disk.contains("\"dark\""), "theme on disk: {on_disk}");
+
+        let reloaded = Settings::load_from(&config_home);
+        assert_eq!(reloaded.theme, ThemeMode::Dark);
+        assert_eq!(reloaded.collapsed, ["Notes"]);
+    }
+
+    #[test]
+    fn android_state_home_routes_keys_between_the_two_roots() {
+        let base =
+            std::env::temp_dir().join(format!("muninn-android-state-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let config_home = base.join("config");
+        let state_home = base.join("state");
+        let home = AndroidStateHome::new(config_home.clone(), state_home.clone());
+
+        home.put("muninn/settings.json", b"{\"theme\":\"dark\"}")
+            .expect("save settings");
+        assert_eq!(
+            home.get("muninn/settings.json"),
+            Some(b"{\"theme\":\"dark\"}".to_vec())
+        );
+        assert!(config_home.join("muninn/settings.json").exists());
+
+        home.put("muninn/recovery/note.txt", b"draft")
+            .expect("save recovery");
+        assert!(state_home.join("muninn/recovery/note.txt").exists());
+        assert_eq!(
+            home.list("muninn/recovery/"),
+            vec!["muninn/recovery/note.txt".to_owned()]
+        );
+        home.remove("muninn/recovery/note.txt")
+            .expect("remove recovery");
+        assert_eq!(home.get("muninn/recovery/note.txt"), None);
+        let _ = fs::remove_dir_all(&base);
     }
 }

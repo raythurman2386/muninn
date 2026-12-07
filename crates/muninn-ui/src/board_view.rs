@@ -30,8 +30,8 @@ use muninn_i18n::{
     elements, linked_note_hint, not_saved, t, unsaved_saves,
 };
 use rune::{
-    Color, Cursor, Drag, El, KeyEvent, MagnifyEvent, Phase, PointerButton, ScrollSpec, TextStyle,
-    Tx, WheelEvent, canvas, col, el, icon, row, spacer, text,
+    Align, Color, Cursor, Drag, El, KeyEvent, MagnifyEvent, Phase, PointerButton, ScrollSpec,
+    TextStyle, Tx, WheelEvent, canvas, col, el, icon, row, spacer, text,
 };
 use rune_kit::Kit;
 use rune_theme_opencode::icons as ic;
@@ -1205,6 +1205,72 @@ pub(crate) fn board_row_body(
     }
 }
 
+/// The page's title/detail strip. On a phone its copy wraps and stacks; on
+/// desktop it stays the single 36pt line with a truncating detail.
+fn board_heading(
+    s: &State,
+    k: &Kit,
+    title: String,
+    detail: String,
+    status: Option<(String, Color)>,
+) -> El {
+    let phone = s.compact();
+    // #43: a double click on the open board's title renames it in place.
+    let renaming = !phone
+        && s.board_open
+            .as_ref()
+            .is_some_and(|open| s.renaming_board_at(&open.path, crate::BoardPlace::Header));
+    let title = if renaming {
+        col()
+            .w(320.0)
+            .child(crate::board_rename::rename_field(s, k))
+    } else {
+        let title = text(title)
+            .key("board-surface-title")
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base);
+        if s.board_open.is_some() && !phone {
+            title
+                .label(t(TextKey::BoardPageTitleLabel))
+                .on_double_press(|s: &mut State| {
+                    s.begin_rename_open_board();
+                })
+        } else if phone {
+            title.wrap_anywhere().min_w(0.0)
+        } else {
+            title
+        }
+    };
+    let detail = text(detail)
+        .key("board-surface-detail")
+        .font(k.ty.caption())
+        .color(k.c.text_muted);
+    let detail = if phone {
+        detail.wrap_anywhere().min_w(0.0)
+    } else {
+        detail.truncate()
+    };
+    let mut heading = if phone {
+        col().w_full().min_w(0.0).gap(2.0)
+    } else {
+        row().h(36.0).gap(10.0).center_y()
+    }
+    .child(title)
+    .child(detail);
+    if let Some((label, color)) = status.filter(|(label, _)| !label.is_empty()) {
+        let state = text(label)
+            .key("board-save-state")
+            .font(k.ty.caption())
+            .color(color);
+        heading = if phone {
+            heading.child(state.wrap_anywhere().min_w(0.0))
+        } else {
+            heading.child(spacer()).child(state)
+        };
+    }
+    heading
+}
+
 fn surface(s: &State, k: &Kit) -> El {
     // #40 recheck: text typed but not committed is unsaved too.
     let typing = s.board_text_pending().is_some();
@@ -1243,46 +1309,7 @@ fn surface(s: &State, k: &Kit) -> El {
             t(TextKey::BoardPageNoSelectionDetail).to_owned(),
         ),
     };
-    // #43: a double click on the open board's title renames it in place.
-    let renaming = !s.compact()
-        && s.board_open
-            .as_ref()
-            .is_some_and(|open| s.renaming_board_at(&open.path, crate::BoardPlace::Header));
-    let title = if renaming {
-        col()
-            .w(320.0)
-            .child(crate::board_rename::rename_field(s, k))
-    } else {
-        let title_el = text(title)
-            .key("board-surface-title")
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base);
-        if s.board_open.is_some() && !s.compact() {
-            title_el
-                .label(t(TextKey::BoardPageTitleLabel))
-                .on_double_press(|s: &mut State| {
-                    s.begin_rename_open_board();
-                })
-        } else {
-            title_el
-        }
-    };
-    let heading = row().h(36.0).gap(10.0).center_y().child(title).child(
-        text(detail)
-            .key("board-surface-detail")
-            .font(k.ty.caption())
-            .color(k.c.text_muted)
-            .truncate(),
-    );
-    let heading = match status {
-        Some((label, color)) if !label.is_empty() => heading.child(spacer()).child(
-            text(label)
-                .key("board-save-state")
-                .font(k.ty.caption())
-                .color(color),
-        ),
-        _ => heading,
-    };
+    let heading = board_heading(s, k, title, detail, status);
     let heading = match s.board_open.as_ref().and_then(|open| open.conflict) {
         Some(conflict) if !s.compact() => heading.child(conflict_bar(
             k,
@@ -1306,6 +1333,7 @@ fn surface(s: &State, k: &Kit) -> El {
                 &ic::DOT_GRID,
                 t(TextKey::BoardPageUnreadableTitle),
                 e,
+                s.compact(),
             ),
         },
         // Slice 8: an empty Board shows the no-board placeholder once; the
@@ -1316,6 +1344,7 @@ fn surface(s: &State, k: &Kit) -> El {
             &ic::DOT_GRID,
             t(TextKey::NoBoards),
             t(TextKey::BoardPageEmptyHint),
+            s.compact(),
         ),
         None => placeholder(
             k,
@@ -1323,6 +1352,7 @@ fn surface(s: &State, k: &Kit) -> El {
             &ic::DOT_GRID,
             t(TextKey::BoardPageNoOpenTitle),
             t(TextKey::BoardPageNoOpenDetail),
+            s.compact(),
         )
         .child(new_board_button(k, "board-new-empty")),
     };
@@ -1348,29 +1378,38 @@ pub(crate) fn placeholder(
     glyph: &'static rune::Icon,
     title: &str,
     detail: &str,
+    compact: bool,
 ) -> El {
-    col()
+    let mut card = col()
         .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .min_w(0.0)
         .radius(10.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
         .center()
         .gap(8.0)
-        .child(icon(glyph, 22.0).color(k.c.icon_muted))
-        .child(
-            text(title.to_owned())
-                .key(format!("{key}-title"))
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base),
-        )
-        .child(
-            text(detail.to_owned())
-                .font(k.ty.caption())
-                .color(k.c.text_faint),
-        )
+        .child(icon(glyph, 22.0).color(k.c.icon_muted));
+    let title = text(title.to_owned())
+        .key(format!("{key}-title"))
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base);
+    let detail = text(detail.to_owned())
+        .font(k.ty.caption())
+        .color(k.c.text_faint);
+    if compact {
+        // A single unwrapped hint runs off both edges at 360dp. Wrapping at
+        // the card's width keeps every line inside it; the title (which may
+        // also be long in a translation) gets the same treatment.
+        card = card
+            .child(title.wrap_anywhere().w_full().align(Align::Center))
+            .child(detail.wrap_anywhere().w_full().align(Align::Center));
+    } else {
+        card = card.child(title).child(detail);
+    }
+    card
 }
 
 /// The canvas's accessible name (#72): the element count, the picked tool and
@@ -1617,7 +1656,7 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             crate::board_palette::panel(s, k)
         })
         .child(board_controls(s, k))
-        .child(board_hint(k))
+        .child(board_hint(s, k))
 }
 
 fn board_controls(s: &State, k: &Kit) -> El {
@@ -1700,6 +1739,22 @@ fn control(
 /// selection has no note link.
 fn board_link_status(s: &State, k: &Kit) -> Option<El> {
     let label = s.board_selected_note_label()?;
+    let status = text(linked_note_hint(&label))
+        .key("board-link-status")
+        .font(k.ty.caption())
+        .color(k.c.text_accent);
+    if s.compact() {
+        return Some(
+            col()
+                .pin(Some(12.0), None, Some(12.0), Some(44.0))
+                .min_w(0.0)
+                .px(9.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(k.alpha(k.c.bg_deep, 0.78))
+                .child(status.wrap_anywhere().w_full().min_w(0.0)),
+        );
+    }
     Some(
         row()
             .pin(Some(12.0), None, None, Some(44.0))
@@ -1708,19 +1763,30 @@ fn board_link_status(s: &State, k: &Kit) -> Option<El> {
             .radius(6.0)
             .center_y()
             .fill(k.alpha(k.c.bg_deep, 0.78))
-            .child(
-                text(linked_note_hint(&label))
-                    .key("board-link-status")
-                    .font(k.ty.caption())
-                    .color(k.c.text_accent),
-            ),
+            .child(status),
     )
 }
 
-fn board_hint(k: &Kit) -> El {
+fn board_hint(s: &State, k: &Kit) -> El {
+    let hint = text(t(TextKey::BoardPageHint))
+        .font(k.ty.caption())
+        .color(k.c.text_faint);
     // Keyed, as the toolbar is: a selection outline or a drawing preview
     // added before it in the canvas would otherwise give it a new place in
     // the tree, and it slid in again from the corner (Raymond's report).
+    if s.compact() {
+        // The full shortcut strip is far wider than a phone. Pin both sides
+        // so its box is bounded by the viewport, then wrap the copy inside it.
+        return col()
+            .key("board-hint")
+            .pin(Some(12.0), None, Some(12.0), Some(12.0))
+            .min_w(0.0)
+            .px(9.0)
+            .py(4.0)
+            .radius(6.0)
+            .fill(k.alpha(k.c.bg_deep, 0.78))
+            .child(hint.wrap_anywhere().w_full().min_w(0.0));
+    }
     row()
         .key("board-hint")
         .pin(Some(12.0), None, None, Some(12.0))
@@ -1729,9 +1795,5 @@ fn board_hint(k: &Kit) -> El {
         .radius(6.0)
         .center_y()
         .fill(k.alpha(k.c.bg_deep, 0.78))
-        .child(
-            text(t(TextKey::BoardPageHint))
-                .font(k.ty.caption())
-                .color(k.c.text_faint),
-        )
+        .child(hint)
 }

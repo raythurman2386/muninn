@@ -16,11 +16,17 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 muninn-core.workspace = true
 muninn-i18n.workspace = true
-# No desktop integration: tray, autostart, self-update, native dialogs and the
-# blocking sync transports have no Android meaning. The shared UI still brings
-# the notes, graph, view-only Board and Kanban.
-muninn-ui = { workspace = true, default-features = false }
 rune.workspace = true
+
+# The phone build keeps the shared UI in its no-native configuration: no tray,
+# autostart, self-update, native dialogs or blocking sync transports. Host
+# builds use the native configuration, so host tests exercise the same
+# filesystem settings path the desktop uses.
+[target.'cfg(target_os = "android")'.dependencies]
+muninn-ui = { workspace = true, default-features = false }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+muninn-ui = { workspace = true, features = ["native"] }
 
 [lints]
 workspace = true

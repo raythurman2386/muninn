@@ -194,6 +194,20 @@ impl State {
         }
     }
 
+    /// Dismiss the phone notes drawer when a press on it opens another page.
+    ///
+    /// The drawer is an overlay on the phone: without this, a note, Help or
+    /// Settings loads underneath it but stays covered by the list. Closing it
+    /// drops the sidebar fields exactly as [`Self::toggle_phone_drawer`] does,
+    /// so a prompt or search behind the dismissed drawer cannot hold the
+    /// keyboard. On desktop the sidebar is permanent and this is a no-op.
+    pub(crate) fn close_phone_drawer_for_navigation(&mut self) {
+        if self.compact() && self.phone_drawer {
+            self.phone_drawer = false;
+            self.release_sidebar_fields();
+        }
+    }
+
     /// The faint spans that dim every paragraph but the caret's, for the Write
     /// editor. Empty when Focus is off.
     #[must_use]
