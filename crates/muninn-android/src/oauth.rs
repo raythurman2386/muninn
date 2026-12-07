@@ -6,8 +6,8 @@
 //! 0600) under `files/muninn-oauth/redirect.txt`, and [`AndroidRedirect::wait`]
 //! polls for
 //! it. The file handshake keeps this stage free of a second JNI symbol: the
-//! only `unsafe` in the crate remains the Keystore key handshake in
-//! [`crate::jni`].
+//! only `unsafe` in the crate remains the Keystore key handshake in the
+//! crate's private `jni` module.
 //!
 //! The Android OAuth client is public (no secret): Google matches the package
 //! name and signing certificate, so the token request carries only the client
