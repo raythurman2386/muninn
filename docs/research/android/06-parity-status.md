@@ -15,7 +15,7 @@ needs a device or a further slice. It is a status document, not a promise.
 | #364 | `mobile/05-pwa` | Installable offline PWA; app-shell service worker; eviction notice |
 | #365 | `mobile/06-android-host` | Native `cdylib` host, app-private vault, Kotlin host, APK build script |
 | #391 | `feat/android-drive-sync-ui` | Native Drive sync stack through stage 7: Android client id, Keystore credentials, custom-scheme OAuth, Drive-only Sync tab and runner |
-| (stacked) | `docs/android-drive-e2e` | Stage 8 device smoke and docs; the cold-start credential-order issue below is reported, not fixed |
+| (stacked) | `docs/android-drive-e2e` | Stage 8 device smoke, docs and the cold-start credential-order fix |
 
 ## Comfort criteria (from `04-mobile-ux-requirements.md`)
 
@@ -66,16 +66,14 @@ registered debug key) on 2026-12-07:
 - Real Google consent: not attempted; it needs an account on the consent
   screen's test-user list.
 
-**Known blocker from the smoke.** On a cold start the Rust host installs the
-Android sync hooks during `RuneView`'s `nativeInit()`, before
-`RuneActivity` calls `MuninnKeystore.install()`. The hooks capture
-`credentials: None`, so **Connect reports "Credentials unavailable: the
-Android Keystore key is unavailable; sign in again"** even though the
-Keystore install succeeds immediately after. Repro: force-stop, launch,
-Settings > Sync > Connect. Instrumented order:
-`nativeInit` end -> `runeView constructed` -> `keystore install: native=true`.
-Fix the host order (install the key before `nativeInit`, or resolve the
-credential store lazily); stage 8 does not change code.
+**Cold-start credential ordering (fixed in code).** The first device smoke
+found that sync hooks were installed during `RuneView`'s `nativeInit()`, before
+`RuneActivity` installed the Keystore data key, so Connect reported
+"Credentials unavailable" on a cold start. The host now installs the key
+before constructing `RuneView` and resolves the credential store lazily on
+each operation; unit tests pin both the Kotlin call order and the fail-closed
+path when no key is installed. Re-running Connect on the device is pending a
+device unlock.
 
 Remaining manual prerequisites:
 

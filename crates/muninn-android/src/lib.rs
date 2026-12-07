@@ -39,7 +39,7 @@ pub use clients::{
 };
 
 pub mod credentials;
-pub use credentials::AndroidCredentialStore;
+pub use credentials::{AndroidCredentialStore, LazyAndroidCredentialStore};
 
 pub mod oauth;
 pub use oauth::{AndroidBrowser, AndroidRedirect, android_sign_in, take_pending_url};
@@ -205,9 +205,11 @@ fn init() -> State {
 /// certificate. No token is read here; the credential store is opened lazily
 /// and only handed to the sign-in and run paths.
 fn install_android_sync(state_home: &Path, redirect_dir: &Path) {
-    let credentials = AndroidCredentialStore::from_installed_key(state_home)
-        .ok()
-        .map(|store| Arc::new(store) as Arc<dyn CredentialStore>);
+    // Resolve the Keystore key on each operation: hooks are installed before
+    // the activity can hand us the key, so capturing a store here would make
+    // Connect fail forever on a cold start. Failures still fail closed.
+    let credentials: Option<Arc<dyn CredentialStore>> =
+        Some(Arc::new(LazyAndroidCredentialStore::new(state_home)));
     muninn_ui::android_sync::install(AndroidSyncHooks {
         credentials,
         client_id: android_hook_client_id,

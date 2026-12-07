@@ -236,14 +236,14 @@ registered debug key): cold launch, the Drive-only Sync tab, Disconnect with
 no token, and the fake redirect intent all behaved as above; no token or
 redirect URI appeared in logcat. Real Google consent was not attempted.
 
-**Known issue found during this smoke:** on a cold start the Rust host builds
-`AndroidSyncHooks` during `RuneView`'s `nativeInit()`, before `RuneActivity`
-calls `MuninnKeystore.install()`. The hooks therefore capture
-`credentials: None`, and **Connect reports "Credentials unavailable: the
-Android Keystore key is unavailable; sign in again"** even though the Keystore
-install then succeeds. This is a startup-ordering bug in the host (install the
-key before `nativeInit`, or resolve the store lazily); it is not fixed in this
-docs slice.
+**Cold-start ordering (fixed in code).** `init()` installs the sync hooks
+before the activity can hand Rust the Keystore data key. The host now installs
+that key before the `RuneView` constructor and resolves the store lazily on
+each credential operation, so Connect can use the key on the first launch. If
+no key can be unwrapped, Connect still fails closed with "sign in again"
+instead of crashing. Unit tests pin the Kotlin call order and the fail-closed
+path; a follow-up device tap-through of Connect is pending because the test
+device was locked.
 
 ## Not in this slice
 

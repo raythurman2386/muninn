@@ -174,6 +174,39 @@ impl AndroidCredentialStore {
     }
 }
 
+/// A store that opens the Keystore-backed implementation on each operation.
+///
+/// The host installs sync hooks before the activity can install the data key.
+/// Capturing a concrete store at that point would leave Connect permanently
+/// "signed out" even though the key arrives moments later; resolving it here
+/// makes the ordering irrelevant and still fails closed if no key ever arrives.
+pub struct LazyAndroidCredentialStore {
+    state_home: PathBuf,
+}
+
+impl LazyAndroidCredentialStore {
+    #[must_use]
+    pub fn new(state_home: impl Into<PathBuf>) -> Self {
+        Self {
+            state_home: state_home.into(),
+        }
+    }
+}
+
+impl CredentialStore for LazyAndroidCredentialStore {
+    fn get(&self, key: &CredentialKey) -> Result<Option<TokenSet>, SyncError> {
+        AndroidCredentialStore::from_installed_key(&self.state_home)?.get(key)
+    }
+
+    fn put(&self, key: &CredentialKey, token: &TokenSet) -> Result<(), SyncError> {
+        AndroidCredentialStore::from_installed_key(&self.state_home)?.put(key, token)
+    }
+
+    fn delete(&self, key: &CredentialKey) -> Result<(), SyncError> {
+        AndroidCredentialStore::from_installed_key(&self.state_home)?.delete(key)
+    }
+}
+
 impl CredentialStore for AndroidCredentialStore {
     fn get(&self, key: &CredentialKey) -> Result<Option<TokenSet>, SyncError> {
         match missing_is_none(fs::read(self.path_for(&key.account())))? {
@@ -439,5 +472,15 @@ mod tests {
             "second"
         );
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn lazy_store_fails_closed_when_no_key_is_installed() {
+        // Host tests never install a JNI key. The lazy store must report a
+        // recoverable credentials error, not claim there is no token.
+        let store = LazyAndroidCredentialStore::new(temp_dir("lazy-no-key"));
+        let error = store.get(&key()).unwrap_err();
+        assert!(matches!(error, SyncError::Credentials { .. }));
+        assert!(error.to_string().contains("sign in again"));
     }
 }
