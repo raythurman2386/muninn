@@ -8,6 +8,8 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Fixed
 
+- **Phone graph chrome** — the scope switch, search, fit/reset/isolate and selected-node card no longer overlap on a phone; stats and the desktop hint strip are hidden, the search gets its own row and the node card becomes a bottom sheet above the navigation (#376).
+
 - **Phone drawer navigation** — opening a note, a search result, Help or Settings from the notes drawer now closes the drawer instead of loading the page behind it (#372).
 - **Phone text layout** — Board's empty-state hint and heading, Kanban lanes/cards and Help descriptions now wrap or stack inside a 360 dp viewport instead of overflowing (#373).
 - **Android settings persistence** — the app installs an app-private `StateHome` before building `State`, so no-native settings writes are actually stored and restored (#371).
