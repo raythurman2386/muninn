@@ -162,18 +162,38 @@ pub fn graph(s: &State, k: &Kit) -> El {
         );
     }
 
-    canvas_el
-        .child(controls(s, k))
-        .child(stats(
+    let mut chrome = canvas_el.child(controls(s, k));
+    // #376: on a phone the find-node field gets its own full-width row. It
+    // stays a pinned sibling of the controls so the canvas keeps pan/pinch.
+    if s.compact() {
+        chrome = chrome.child(graph_search(s, k));
+    }
+    // The readout and the long keyboard strip cannot share the canvas with
+    // the controls and the info sheet. They are desktop-only chrome; the
+    // canvas keeps the space they used to cover.
+    if !s.compact() {
+        chrome = chrome.child(stats(
             s,
             k,
             visible.len(),
             visible_nodes.len() - visible.len(),
             edges.len(),
-        ))
-        .child(info(s, k))
-        .child(hint(k))
+        ));
+    }
+    chrome = chrome.child(info(s, k));
+    if !s.compact() {
+        chrome = chrome.child(hint(k));
+    }
+    chrome
 }
+
+/// Chrome insets on a phone. The first row is one touch target tall; the
+/// search field takes the next full-width row so it never shares a row with
+/// the scope switch. The bottom sheet is pinned inside the canvas, which
+/// already ends above the phone navigation bar.
+const PHONE_CHROME_PAD: f32 = 12.0;
+const PHONE_TOUCH: f32 = 48.0;
+const PHONE_SEARCH_TOP: f32 = 74.0;
 
 /// Append the visible nodes (rings first, then cards/dots) to the world.
 fn nodes_world(
@@ -772,6 +792,9 @@ fn graph_press_motion(s: &State, tx: &mut Tx) {
 }
 
 fn controls(s: &State, k: &Kit) -> El {
+    if s.compact() {
+        return phone_controls(s, k);
+    }
     row()
         .pin(Some(14.0), Some(14.0), None, None)
         .gap(6.0)
@@ -805,14 +828,104 @@ fn controls(s: &State, k: &Kit) -> El {
 
 /// GRP-03: type a title or path, Enter selects the best match and centres it.
 fn graph_search(s: &State, k: &Kit) -> El {
+    if s.compact() {
+        return phone_graph_search(s, k);
+    }
+    search_shell(
+        s,
+        k,
+        row()
+            .h(30.0)
+            .w(174.0)
+            .px(8.0)
+            .gap(6.0)
+            .radius(7.0)
+            .center_y(),
+        12.0,
+    )
+}
+
+/// #376: only the scope switch and the three icon actions fit one phone row.
+/// Find-node gets its own full-width row below; the keys and actions are the
+/// same as on desktop.
+fn phone_controls(s: &State, k: &Kit) -> El {
     row()
-        .key("graph-search-box")
-        .h(30.0)
-        .w(174.0)
-        .px(8.0)
+        .pin(
+            Some(PHONE_CHROME_PAD),
+            Some(PHONE_CHROME_PAD),
+            Some(PHONE_CHROME_PAD),
+            None,
+        )
         .gap(6.0)
-        .radius(7.0)
-        .center_y()
+        .child(scope_switch(s, k))
+        .child(phone_chip(k, phone_fit(false), |s: &mut State| {
+            s.fit_graph()
+        }))
+        .child(phone_chip(k, phone_fit(true), |s: &mut State| {
+            s.reset_graph()
+        }))
+        .child(phone_chip(
+            k,
+            PhoneChip {
+                key: "graph-isolate",
+                label: t(TextKey::GraphActionIsolate),
+                glyph: &ic::SHARE,
+                on: s.graph_isolate,
+                wide: false,
+            },
+            |s: &mut State| s.toggle_graph_isolate(),
+        ))
+}
+
+/// The fit/reset specs differ only in label, glyph and key.
+fn phone_fit(reset: bool) -> PhoneChip<'static> {
+    if reset {
+        PhoneChip {
+            key: "graph-reset",
+            label: t(TextKey::GraphActionReset),
+            glyph: &ic::REFRESH,
+            on: false,
+            wide: false,
+        }
+    } else {
+        PhoneChip {
+            key: "graph-fit",
+            label: t(TextKey::GraphActionFit),
+            glyph: &ic::EXPAND,
+            on: false,
+            wide: false,
+        }
+    }
+}
+
+/// A phone takes the find-node field out of the control row and gives it a
+/// full-width touch-sized row of its own. The field keeps its desktop key,
+/// accessible name and submit behaviour.
+fn phone_graph_search(s: &State, k: &Kit) -> El {
+    search_shell(
+        s,
+        k,
+        row()
+            .pin(
+                Some(PHONE_CHROME_PAD),
+                Some(PHONE_SEARCH_TOP),
+                Some(PHONE_CHROME_PAD),
+                None,
+            )
+            .h(PHONE_TOUCH)
+            .px(10.0)
+            .gap(8.0)
+            .radius(10.0)
+            .center_y(),
+        16.0,
+    )
+}
+
+/// The find-node box: only its shell size and glyph size differ between the
+/// desktop field and the phone's full-width row.
+fn search_shell(s: &State, k: &Kit, shell: El, glyph: f32) -> El {
+    shell
+        .key("graph-search-box")
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(
             1.0,
@@ -824,36 +937,40 @@ fn graph_search(s: &State, k: &Kit) -> El {
         )
         .cursor(Cursor::Text)
         .child(
-            icon(&ic::MAGNIFYING_GLASS, 12.0).color(if s.graph_query.focused {
+            icon(&ic::MAGNIFYING_GLASS, glyph).color(if s.graph_query.focused {
                 k.c.text_accent
             } else {
                 k.c.icon_muted
             }),
         )
-        .child(
-            text_input(&s.graph_query, k.ty.ui_compact)
-                .key("graph-search")
-                .label(t(TextKey::GraphPageFindNode))
-                .grow(1.0)
-                .color(k.c.text_base)
-                .caret(k.c.text_accent, k.selection())
-                .placeholder(t(TextKey::GraphPageFindPlaceholder), k.c.text_faint)
-                .on_edit(|s: &mut State| &mut s.graph_query)
-                .on_submit(|s: &mut State, tx: &mut Tx| {
-                    s.reveal_graph_search();
-                    graph_press_motion(s, tx);
-                    // Return keys to the canvas so arrows/I work immediately.
-                    tx.blur();
-                }),
-        )
+        .child(graph_search_field(s, k))
+}
+
+/// The shared find-node field: identical behaviour in both layouts.
+fn graph_search_field(s: &State, k: &Kit) -> El {
+    text_input(&s.graph_query, k.ty.ui_compact)
+        .key("graph-search")
+        .label(t(TextKey::GraphPageFindNode))
+        .grow(1.0)
+        .color(k.c.text_base)
+        .caret(k.c.text_accent, k.selection())
+        .placeholder(t(TextKey::GraphPageFindPlaceholder), k.c.text_faint)
+        .on_edit(|s: &mut State| &mut s.graph_query)
+        .on_submit(|s: &mut State, tx: &mut Tx| {
+            s.reveal_graph_search();
+            graph_press_motion(s, tx);
+            // Return keys to the canvas so arrows/I work immediately.
+            tx.blur();
+        })
 }
 
 fn scope_switch(s: &State, k: &Kit) -> El {
+    let compact = s.compact();
     row()
-        .h(30.0)
-        .padding(3.0)
+        .h(if compact { PHONE_TOUCH } else { 30.0 })
+        .padding(if compact { 0.0 } else { 3.0 })
         .gap(2.0)
-        .radius(7.0)
+        .radius(if compact { 10.0 } else { 7.0 })
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base)
         .child(scope_button(
@@ -862,6 +979,7 @@ fn scope_switch(s: &State, k: &Kit) -> El {
             Scope::Global,
             s.scope,
             "scope-global",
+            compact,
         ))
         .child(scope_button(
             k,
@@ -869,16 +987,17 @@ fn scope_switch(s: &State, k: &Kit) -> El {
             Scope::Local,
             s.scope,
             "scope-local",
+            compact,
         ))
 }
 
-fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str) -> El {
+fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str, compact: bool) -> El {
     let on = scope == active;
-    row()
+    let mut button = row()
         .key(key)
-        .h(24.0)
+        .h(if compact { PHONE_TOUCH } else { 24.0 })
         .px(9.0)
-        .radius(5.0)
+        .radius(if compact { 8.0 } else { 5.0 })
         .center_y()
         .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
         .hover(k.c.hover)
@@ -886,12 +1005,17 @@ fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str) ->
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.set_scope(scope);
             graph_press_motion(s, tx);
-        })
-        .child(text(label).font(k.ty.small_medium).color(if on {
-            k.c.text_base
-        } else {
-            k.c.text_muted
-        }))
+        });
+    if compact {
+        // "Local" is narrower than 48pt at this font; pad it to a full touch
+        // target instead of leaving a short edge on the scope switch.
+        button = button.min_w(PHONE_TOUCH);
+    }
+    button.child(text(label).font(k.ty.small_medium).color(if on {
+        k.c.text_base
+    } else {
+        k.c.text_muted
+    }))
 }
 
 /// A control chip. `on` is the toggle state; plain chips pass false.
@@ -903,6 +1027,7 @@ fn chip(
     on: bool,
     press: impl Fn(&mut State) + 'static,
 ) -> El {
+    let (fill, edge) = chip_tint(k, on);
     row()
         .key(key)
         .h(30.0)
@@ -910,12 +1035,8 @@ fn chip(
         .gap(6.0)
         .radius(7.0)
         .center_y()
-        .fill(if on {
-            k.c.layer_03
-        } else {
-            k.alpha(k.c.layer_02, 0.96)
-        })
-        .border(1.0, if on { k.c.text_accent } else { k.c.border_base })
+        .fill(fill)
+        .border(1.0, edge)
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
@@ -926,6 +1047,68 @@ fn chip(
         } else {
             k.c.text_muted
         }))
+}
+
+/// Fill and border shared by the desktop and phone action chips.
+fn chip_tint(k: &Kit, on: bool) -> (Color, Color) {
+    if on {
+        (k.c.layer_03, k.c.text_accent)
+    } else {
+        (k.alpha(k.c.layer_02, 0.96), k.c.border_base)
+    }
+}
+
+/// Spec for a phone action: the same key and catalog label in the top row and
+/// in the sheet, with `wide` choosing the labelled sheet variant.
+struct PhoneChip<'a> {
+    key: &'a str,
+    label: &'a str,
+    glyph: &'static rune::Icon,
+    on: bool,
+    wide: bool,
+}
+
+/// A 48pt phone action. Icon-only in the top row; labelled and sharing the
+/// row width in the sheet, so the two sheet buttons cannot clip or collide.
+fn phone_chip(k: &Kit, spec: PhoneChip<'_>, press: impl Fn(&mut State) + 'static) -> El {
+    // A sheet button sits on the sheet's own layer-02 fill, so it needs the
+    // lighter layer-03 to stay visible; top-row chips use the normal tint.
+    let (fill, edge) = if spec.wide {
+        (k.c.layer_03, k.c.border_base)
+    } else {
+        chip_tint(k, spec.on)
+    };
+    let button = row()
+        .key(spec.key)
+        .label(spec.label)
+        .role("button")
+        .h(PHONE_TOUCH)
+        .px(if spec.wide { 10.0 } else { 0.0 })
+        .gap(if spec.wide { 6.0 } else { 0.0 })
+        .center_y()
+        .radius(10.0)
+        .fill(fill)
+        .border(1.0, edge)
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .on_press(press)
+        .child(icon(spec.glyph, if spec.wide { 14.0 } else { 16.0 }).color(
+            if spec.wide || spec.on {
+                k.c.text_accent
+            } else {
+                k.c.icon_muted
+            },
+        ));
+    if spec.wide {
+        return button.grow(1.0).min_w(0.0).child(
+            text(spec.label)
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .truncate(),
+        );
+    }
+    button.w(PHONE_TOUCH).center()
 }
 
 fn stats(_s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
@@ -946,20 +1129,38 @@ fn stats(_s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
         )
 }
 
+/// The shell of the selected-node card. Desktop keeps its 248pt corner card;
+/// the phone variant becomes a full-width sheet pinned above the nav bar.
+fn info_card(compact: bool, k: &Kit) -> El {
+    let card = col().key("graph-info");
+    if compact {
+        card.pin(
+            Some(PHONE_CHROME_PAD),
+            None,
+            Some(PHONE_CHROME_PAD),
+            Some(PHONE_CHROME_PAD),
+        )
+        .px(12.0)
+        .py(10.0)
+        .gap(4.0)
+        .radius(12.0)
+    } else {
+        card.pin(Some(14.0), None, None, Some(14.0))
+            .w(248.0)
+            .px(13.0)
+            .py(11.0)
+            .gap(5.0)
+            .radius(10.0)
+    }
+    .fill(k.alpha(k.c.layer_02, 0.97))
+    .border(1.0, k.c.border_base)
+    .shadow(10.0, 26.0, k.alpha(k.c.black, 0.34))
+}
+
 /// #294: hovering a tag node replaces the note info card's links count with
 /// the tag and the number of notes carrying it.
 fn tag_info(k: &Kit, tag: &str, count: usize) -> El {
-    col()
-        .key("graph-info")
-        .pin(Some(14.0), None, None, Some(14.0))
-        .w(248.0)
-        .px(13.0)
-        .py(11.0)
-        .gap(5.0)
-        .radius(10.0)
-        .fill(k.alpha(k.c.layer_02, 0.97))
-        .border(1.0, k.c.border_base)
-        .shadow(10.0, 26.0, k.alpha(k.c.black, 0.34))
+    info_card(false, k)
         .child(
             text(format!("#{tag}"))
                 .font(k.ty.ui_medium)
@@ -979,23 +1180,16 @@ fn tag_info(k: &Kit, tag: &str, count: usize) -> El {
 }
 
 fn info(s: &State, k: &Kit) -> El {
+    if s.compact() {
+        return info_compact(s, k);
+    }
     if let Some(tag) = &s.graph_tag_hover {
         return tag_info(k, tag, s.vault.notes_with_tag(tag).len());
     }
     let Some(id) = s.selected else { return el() };
     let note = &s.vault.notes[id];
     let stats = graph_links(note.links.len(), note.backlinks.len());
-    col()
-        .key("graph-info")
-        .pin(Some(14.0), None, None, Some(14.0))
-        .w(248.0)
-        .px(13.0)
-        .py(11.0)
-        .gap(5.0)
-        .radius(10.0)
-        .fill(k.alpha(k.c.layer_02, 0.97))
-        .border(1.0, k.c.border_base)
-        .shadow(10.0, 26.0, k.alpha(k.c.black, 0.34))
+    info_card(false, k)
         .child(
             text(t(TextKey::GraphPageSelected))
                 .font(rune::TextStyle::new(9.0, 650.0).tracking(0.9))
@@ -1045,6 +1239,90 @@ fn info(s: &State, k: &Kit) -> El {
                         move |s: &mut State| s.set_scope(Scope::Local),
                     )
                 }),
+        )
+}
+
+/// #376: the selected-node card becomes a bottom sheet on a phone. It spans
+/// the canvas width above the navigation bar, wraps its actions in two
+/// full-height buttons, and drops the desktop's fixed 248pt width and corner
+/// pin that clipped the labels and collided with the hint strip.
+fn info_compact(s: &State, k: &Kit) -> El {
+    if let Some(tag) = &s.graph_tag_hover {
+        return info_card(true, k)
+            .child(
+                text(format!("#{tag}"))
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .truncate(),
+            )
+            .child(
+                text(notes(s.vault.notes_with_tag(tag).len()))
+                    .font(k.ty.caption())
+                    .color(k.c.text_muted),
+            );
+    }
+    let Some(id) = s.selected else { return el() };
+    let note = &s.vault.notes[id];
+    let stats = graph_links(note.links.len(), note.backlinks.len());
+    info_card(true, k)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(t(TextKey::GraphPageSelected))
+                        .font(rune::TextStyle::new(9.0, 650.0).tracking(0.9))
+                        .color(k.c.text_faint),
+                )
+                .child(
+                    text(note.title.clone())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .truncate()
+                        .grow(1.0),
+                ),
+        )
+        .child(
+            text(note.rel.clone())
+                .font(k.ty.caption())
+                .color(k.c.text_faint)
+                .truncate(),
+        )
+        .child(text(stats).font(k.ty.caption()).color(k.c.text_muted))
+        .child(
+            row()
+                .mt(2.0)
+                .gap(8.0)
+                .child(phone_chip(
+                    k,
+                    PhoneChip {
+                        key: "graph-open-note",
+                        label: t(TextKey::GraphActionOpenNote),
+                        glyph: &ic::OPEN_FILE,
+                        on: false,
+                        wide: true,
+                    },
+                    move |s: &mut State| s.open_note(id),
+                ))
+                .child(phone_chip(
+                    k,
+                    PhoneChip {
+                        key: "graph-scope",
+                        label: if s.scope == Scope::Local {
+                            t(TextKey::GraphScopeGlobal)
+                        } else {
+                            t(TextKey::GraphScopeLocal)
+                        },
+                        glyph: &ic::SHARE,
+                        on: false,
+                        wide: true,
+                    },
+                    if s.scope == Scope::Local {
+                        |s: &mut State| s.set_scope(Scope::Global)
+                    } else {
+                        |s: &mut State| s.set_scope(Scope::Local)
+                    },
+                )),
         )
 }
 
