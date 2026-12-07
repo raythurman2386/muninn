@@ -78,14 +78,15 @@ open class RuneActivity : Activity() {
         // remove the cover once that frame has been submitted.
         val container = FrameLayout(this)
         container.foreground = ColorDrawable(MuninnLaunchTheme.surfaceColor(this))
-        runeView = RuneView(this, nativeLibraryName())
         // Muninn patch: the OAuth client is public, but the credential store
         // needs the Keystore-held data key installed in the Rust process.
-        // RuneView's constructor has just loaded the library (JNI_OnLoad), so
-        // this is the earliest safe point. install() is total: a Keystore
-        // failure means "signed out, sign in again", never a crash, and a
-        // failed handshake must not stop the note UI from starting.
+        // install() loads the native library itself, so do this BEFORE the
+        // RuneView constructor triggers nativeInit: init() captures the
+        // credential store once, and a later key would leave every Connect
+        // with "credentials unavailable". A Keystore failure means "signed
+        // out, sign in again" — never a crash or a stopped note UI.
         runCatching { MuninnKeystore.install(this) }
+        runeView = RuneView(this, nativeLibraryName())
         // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
         // compositor a beat before uncovering the surface. `onFirstFrame`
         // fires on the second drawn frame, not on a no-draw tick.

@@ -157,6 +157,27 @@ fn oauth_redirect_intent_and_handshake_files_are_wired() {
     );
 }
 
+/// `init()` captures the credential store once. If the Keystore key is
+/// installed after the RuneView constructor, every Connect fails with
+/// "credentials unavailable" on a cold start (#393 follow-up).
+#[test]
+fn keystore_key_is_installed_before_native_init() {
+    let activity = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("android/java/dev/rune/RuneActivity.kt"),
+    )
+    .expect("RuneActivity.kt");
+    let install = activity
+        .find("MuninnKeystore.install(this)")
+        .expect("Keystore install call");
+    let native_init = activity
+        .find("RuneView(this, nativeLibraryName())")
+        .expect("RuneView constructor");
+    assert!(
+        install < native_init,
+        "the Keystore key must be installed before nativeInit captures the credential store"
+    );
+}
+
 #[test]
 fn apk_version_fields_track_the_workspace_version() {
     let version = workspace_version();
