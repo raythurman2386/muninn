@@ -16,7 +16,18 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 muninn-core.workspace = true
 muninn-i18n.workspace = true
+muninn-sync.workspace = true
 rune.workspace = true
+
+# The Keystore-backed credential store encrypts `TokenSet` JSON with the same
+# AES-256-GCM stack `muninn-core::note_lock` uses, so no second crypto version
+# enters the graph. `getrandom` supplies a fresh nonce from the OS source;
+# `sha2` names one file per account; `jni` is only the key handshake.
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+getrandom = "0.4"
+jni = "0.21"
+sha2 = "0.11"
+zeroize = "1"
 
 # The phone build keeps the shared UI in its no-native configuration: no tray,
 # autostart, self-update, native dialogs or blocking sync transports. Host
@@ -28,5 +39,16 @@ muninn-ui = { workspace = true, default-features = false }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 muninn-ui = { workspace = true, features = ["native"] }
 
-[lints]
-workspace = true
+# The workspace forbids `unsafe_code`; this crate's single JNI handshake is the
+# narrow exception, so the crate root can `deny` and the `jni` module can
+# `allow`. Everything else still fails on the first `unsafe` block. Cargo does
+# not allow overriding an inherited lint, so the rest of the workspace table is
+# repeated here (as `muninn-app` does for its Windows FFI).
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -87,11 +87,37 @@ registered debug key's SHA-1 is
   that id's redirect scheme must be registered too. The existing Desktop
   client id and its secret are unchanged.
 
+## Credentials
+
+The credential store lives in `crates/muninn-android/src/credentials.rs` and
+the Kotlin Keystore wrapper in `android/java/dev/rune/MuninnKeystore.kt`. It is
+not wired into the UI yet (stage 4 of the Drive slice).
+
+- One ciphertext file per account under `files/muninn-state/credentials/`,
+  named `<sha256(account)>.cred`. The format is
+  `version(1) || nonce(12) || AES-256-GCM ciphertext`; the account string is
+  the AEAD associated data and the plaintext is the same token JSON the desktop
+  keyring uses. An empty access token is refused, and a corrupt or foreign file
+  returns `SyncError::Credentials` without panicking.
+- The 32-byte data key is generated once by Android Keystore (alias
+  `muninn.credentials.v1`, AES/GCM/NoPadding, non-exportable) and stored wrapped
+  at `files/muninn-state/credentials/data.key`, mode `0600`; the directory is
+  `0700`. Kotlin unwraps it once per process and hands it to Rust through the
+  minimal JNI symbol `Java_dev_rune_MuninnKeystore_nativeInstallDataKey`. The
+  plaintext key is never written to disk.
+- Android Auto Backup is off (`android:allowBackup="false"` in the manifest),
+  so neither the vault nor the key blob is uploaded to Google.
+- A Keystore invalidation (device reset, lock-screen change, wiped alias) makes
+  the data key unwrappable. Kotlin deletes the blob and alias and reports a
+  recoverable sign-out; the user signs in again. Tokens never go to logs,
+  settings or the vault, and `Secret`/`TokenSet` Debug output stays redacted.
+
 ## Not in this slice
 
-- **Sync.** No credential backend (keyring v1 has no Android backend), no
-  OAuth Custom Tab, no background work. The shared UI's GitHub/Drive surface is
-  present but cannot run a sync yet. This is the next stacked slice.
+- **OAuth and the sync runner.** The credential backend exists, but there is no
+  Custom Tab sign-in, no Drive runner and no install into `State`; those are the
+  next stages. The shared UI's GitHub/Drive surface is present but cannot run a
+  sync yet.
 - SAF document-tree vaults, biometrics, and background sync are deferred per
   `docs/research/android/05-mobile-plan.md`.
 - No APK was built in the research/stack environment: no Android SDK or NDK is

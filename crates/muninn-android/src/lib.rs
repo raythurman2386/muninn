@@ -7,10 +7,10 @@
 //! Settings is the durable copy. See `docs/research/android/05-mobile-plan.md`.
 //!
 //! Deliberately absent here: desktop tray/autostart/self-update, the native
-//! sync transports and credentials (sync arrives in a later slice), and SAF
-//! document-tree vaults.
+//! sync transports, the OAuth activity and the sync runner. The Keystore-backed
+//! credential store exists but is not installed into `State` yet (stage 5+).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,14 @@ pub mod clients;
 pub use clients::{
     ANDROID_GOOGLE_CLIENT_ID, ANDROID_REDIRECT_SCHEME, ClientIdError, android_client_id,
 };
+
+pub mod credentials;
+pub use credentials::AndroidCredentialStore;
+
+// The only `unsafe` in this crate: the JNI symbol Kotlin calls once to hand
+// over the Keystore-unwrapped data key. Its safety argument lives with it.
+#[allow(unsafe_code)]
+mod jni;
 
 mod starter {
     include!(concat!(env!("OUT_DIR"), "/starter_vault.rs"));
