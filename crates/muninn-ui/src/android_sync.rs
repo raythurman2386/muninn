@@ -9,7 +9,7 @@
 //!
 //! CI builds the whole workspace with unified features, so this module can be
 //! compiled into a desktop or web binary that must not change at all. The
-//! Android host installs [`AndroidSyncHooks`] at boot; when nothing is
+//! Android host installs `AndroidSyncHooks` at boot; when nothing is
 //! installed the Sync tab keeps drawing the surface it drew before (the
 //! desktop's `sync_ui` or the browser's `web_sync`). Nothing here is selected
 //! by a compile-time target check.
