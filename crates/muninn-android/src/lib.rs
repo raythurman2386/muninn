@@ -7,10 +7,12 @@
 //! Settings is the durable copy. See `docs/research/android/05-mobile-plan.md`.
 //!
 //! Deliberately absent here: desktop tray/autostart/self-update and the shared
-//! native UI. The OAuth redirect, public-client sign-in and credential store
-//! exist in [`oauth`] and [`credentials`]; the app initializer installs them as
-//! the shared UI's [`AndroidSyncHooks`], and the poll wrapper opens the consent
-//! URL the sign-in worker queues.
+//! native UI. Google authorization now goes through Play services'
+//! `AuthorizationClient` on the Kotlin side ([`authorization`] holds the
+//! result); the older browser redirect and public-client sign-in remain in
+//! [`oauth`] until the sync slice that consumes the new token lands. The
+//! credential store lives in [`credentials`]; the app initializer installs it
+//! as the shared UI's [`AndroidSyncHooks`].
 
 #![deny(unsafe_code)]
 
@@ -43,6 +45,9 @@ pub use credentials::{AndroidCredentialStore, LazyAndroidCredentialStore};
 
 pub mod oauth;
 pub use oauth::{AndroidBrowser, AndroidRedirect, android_sign_in, take_pending_url};
+
+pub mod authorization;
+pub use authorization::{AuthorizationState, AuthorizedToken};
 
 // The only `unsafe` in this crate: the JNI symbol Kotlin calls once to hand
 // over the Keystore-unwrapped data key. Its safety argument lives with it.

@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Android Google authorization** — Drive sign-in now uses Google Identity Services' `AuthorizationClient` from Play services instead of a custom-scheme OAuth redirect. Play services matches the app by package and signing SHA-1, so no client id, redirect URI or secret is passed in code; the access token and a conservative expiry land in a zeroizing in-memory holder, ready for the sync slice. The build vendors the minimal Play services AARs plus `androidx.collection` and verifies them with SHA-256. The old browser flow stays compiled but unreachable until the sync slice removes it.
+
 ### Fixed
 
 - **Android startup flash** — the system splash screen uses the app's dark surface, the window follows the saved light/dark theme, and the GPU surface is covered until Rune draws. The compact shell now also reads the real viewport on the first frame, so launch no longer flashes the desktop layout with squeezed text before settling into the phone layout (#378).

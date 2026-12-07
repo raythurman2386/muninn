@@ -108,46 +108,74 @@ fn startup_theme_resources_are_wired() {
     );
 }
 
-/// The custom-scheme redirect is split between the manifest, the Rust
-/// redirect flow and the Kotlin host. Pin all three to one scheme and one
-/// app-private file so a rename cannot silently break sign-in.
+/// Stage 9a replaced the custom-scheme redirect with Play services'
+/// `AuthorizationClient`. The manifest must not claim a redirect URI again, and
+/// the Kotlin bridge, its JNI symbol and the no-token logging rule must stay
+/// wired together.
 #[test]
-fn oauth_redirect_intent_and_handshake_files_are_wired() {
-    use muninn_android::ANDROID_REDIRECT_SCHEME;
-    use muninn_android::oauth::{OAUTH_DIR, REDIRECT_FILE, REDIRECT_PATH};
-
+fn authorization_client_bridge_is_wired_and_the_redirect_is_gone() {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let manifest =
         std::fs::read_to_string(crate_root.join("AndroidManifest.xml")).expect("AndroidManifest");
-    for needle in [
-        format!(r#"android:scheme="{ANDROID_REDIRECT_SCHEME}""#),
-        format!(r#"android:path="{REDIRECT_PATH}""#),
-        r#"android:launchMode="singleTop""#.to_owned(),
-        r#"android.intent.action.VIEW"#.to_owned(),
-        r#"android.intent.category.BROWSABLE"#.to_owned(),
+    for forbidden in [
+        "com.googleusercontent.apps",
+        "android.intent.action.VIEW",
+        "android.intent.category.BROWSABLE",
+        "/oauth2redirect",
     ] {
-        assert!(manifest.contains(&needle), "manifest is missing {needle}");
+        assert!(
+            !manifest.contains(forbidden),
+            "the manifest must not register the old redirect ({forbidden})"
+        );
     }
+    assert!(manifest.contains(r#"android:launchMode="singleTop""#));
 
     let activity =
         std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
             .expect("RuneActivity.kt");
     for needle in [
-        "onNewIntent",
-        "MuninnOAuth.deliver(this, intent)",
         "MuninnKeystore.install(this)",
+        "MuninnAuthorization.onActivityResult(this, requestCode, resultCode, data)",
+        "MuninnAuthorization.ACTION_AUTHORIZE_DRIVE",
+        "MuninnAuthorization.authorize(this)",
     ] {
         assert!(
             activity.contains(needle),
             "RuneActivity.kt is missing {needle}"
         );
     }
+    assert!(
+        !activity.contains("MuninnOAuth.deliver"),
+        "the custom-scheme handshake must leave the runtime path"
+    );
 
-    let oauth = std::fs::read_to_string(crate_root.join("android/java/dev/rune/MuninnOAuth.kt"))
-        .expect("MuninnOAuth.kt");
-    for needle in [ANDROID_REDIRECT_SCHEME, OAUTH_DIR, REDIRECT_FILE, "0x180"] {
-        assert!(oauth.contains(needle), "MuninnOAuth.kt is missing {needle}");
+    let bridge =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/MuninnAuthorization.kt"))
+            .expect("MuninnAuthorization.kt");
+    for needle in [
+        "Identity.getAuthorizationClient(activity.applicationContext)",
+        "AuthorizationRequest.builder()",
+        "setRequestedScopes(listOf(Scope(DRIVE_APPDATA_SCOPE)))",
+        "https://www.googleapis.com/auth/drive.appdata",
+        "startIntentSenderForResult",
+        "getAuthorizationResultFromIntent",
+        "nativeInstallAccessToken",
+        "nativeAuthorizationFailed",
+        "AuthorizationResult",
+    ] {
+        assert!(
+            bridge.contains(needle),
+            "MuninnAuthorization.kt is missing {needle}"
+        );
     }
+    assert!(
+        !bridge.contains("Log.") && !bridge.contains("println"),
+        "the bridge must never log; the token would leak"
+    );
+    assert!(
+        !bridge.contains("clientId") && !bridge.contains("redirectUri"),
+        "AuthorizationClient identifies the app by package and signing SHA-1"
+    );
 
     let script = std::fs::read_to_string(crate_root.join("../../scripts/android-build.sh"))
         .expect("scripts/android-build.sh");
@@ -155,6 +183,182 @@ fn oauth_redirect_intent_and_handshake_files_are_wired() {
         script.contains("android/java/dev/rune/*.kt"),
         "the APK build must compile every Kotlin host file"
     );
+}
+
+/// The Play services AARs are build inputs, not a Gradle download. Pin the
+/// bytes, verify them before extraction, and keep both the Kotlin classpath and
+/// the d8 inputs in step.
+#[test]
+fn vendored_play_services_aars_are_pinned_and_verified() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vendor = crate_root.join("vendor/aar");
+    let sums = std::fs::read_to_string(vendor.join("SHA256SUMS")).expect("SHA256SUMS");
+    let expected = [
+        "play-services-auth-21.2.0.aar",
+        "play-services-base-18.3.0.aar",
+        "play-services-basement-18.3.0.aar",
+        "play-services-tasks-18.1.0.aar",
+    ];
+    for name in expected {
+        assert!(sums.contains(name), "SHA256SUMS must pin {name}");
+        assert!(vendor.join(name).is_file(), "vendored AAR missing: {name}");
+    }
+
+    // The test shell may not have sha256sum (macOS); python3 is a build
+    // prerequisite already (check_android_so.py).
+    let output = Command::new("python3")
+        .current_dir(&vendor)
+        .args([
+            "-c",
+            r#"
+import hashlib, pathlib, sys
+bad = []
+for line in pathlib.Path("SHA256SUMS").read_text().splitlines():
+    if not line.strip():
+        continue
+    digest, name = line.split(None, 1)
+    actual = hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+    if actual != digest:
+        bad.append(name)
+if bad:
+    sys.exit("checksum mismatch: " + ", ".join(bad))
+"#,
+        ])
+        .output()
+        .expect("run the SHA-256 check");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let jars = crate_root.join("vendor/jar");
+    let jar_sums = std::fs::read_to_string(jars.join("SHA256SUMS")).expect("jar SHA256SUMS");
+    {
+        let name = "androidx-collection-1.0.0.jar";
+        assert!(jar_sums.contains(name), "jar SHA256SUMS must pin {name}");
+        assert!(jars.join(name).is_file(), "vendored jar missing: {name}");
+    }
+    let output = Command::new("python3")
+        .current_dir(&jars)
+        .args([
+            "-c",
+            r#"
+import hashlib, pathlib, sys
+bad = []
+for line in pathlib.Path("SHA256SUMS").read_text().splitlines():
+    if not line.strip():
+        continue
+    digest, name = line.split(None, 1)
+    actual = hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+    if actual != digest:
+        bad.append(name)
+if bad:
+    sys.exit("checksum mismatch: " + ", ".join(bad))
+"#,
+        ])
+        .output()
+        .expect("run the jar SHA-256 check");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let readme = std::fs::read_to_string(vendor.join("README.md")).expect("vendor README");
+    for needle in [
+        "https://dl.google.com/dl/android/maven2/",
+        "play-services-auth/21.2.0",
+        "androidx.collection",
+        "DriveScopes.DRIVE_APPDATA",
+    ] {
+        assert!(readme.contains(needle), "vendor README is missing {needle}");
+    }
+
+    let script = std::fs::read_to_string(crate_root.join("../../scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+    for name in expected {
+        let stem = name.trim_end_matches(".aar");
+        assert!(
+            script.contains(stem),
+            "android-build.sh does not name {stem}"
+        );
+    }
+    for needle in [
+        "AAR_JARS",
+        "JAR_DIR",
+        "androidx-collection",
+        "classes.jar",
+        "merge_android_manifests.py",
+        "SHA256SUMS",
+    ] {
+        assert!(
+            script.contains(needle),
+            "android-build.sh is missing {needle}"
+        );
+    }
+}
+
+/// The library manifests contribute `com.google.android.gms.version`, which
+/// Play services checks before it will serve an authorization request. The
+/// merger must inline the integer resource (the AAR resources are not linked)
+/// and preserve the app's own entries.
+#[test]
+fn the_merged_manifest_gets_the_play_services_version_and_no_redirect() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = crate_root.join("../..");
+    let temp = std::env::temp_dir().join(format!("muninn-manifest-merge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).expect("temp dir");
+
+    let vendor = crate_root.join("vendor/aar");
+    let mut merge = Command::new("python3");
+    merge
+        .arg(root.join("scripts/merge_android_manifests.py"))
+        .arg("--app")
+        .arg(crate_root.join("AndroidManifest.xml"));
+    for name in [
+        "play-services-auth-21.2.0",
+        "play-services-base-18.3.0",
+        "play-services-basement-18.3.0",
+        "play-services-tasks-18.1.0",
+    ] {
+        let dir = temp.join("aar").join(name);
+        std::fs::create_dir_all(&dir).expect("aar dir");
+        let status = Command::new("unzip")
+            .arg("-qo")
+            .arg(vendor.join(format!("{name}.aar")))
+            .arg("-d")
+            .arg(&dir)
+            .status()
+            .expect("unzip vendored AAR");
+        assert!(status.success(), "could not extract {name}.aar");
+        merge.arg("--aar").arg(&dir);
+    }
+    let merged = temp.join("AndroidManifest.xml");
+    merge.arg("--out").arg(&merged);
+    let output = merge.output().expect("run the manifest merger");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let text = std::fs::read_to_string(&merged).expect("merged manifest");
+    for needle in [
+        r#"android:name="com.google.android.gms.version""#,
+        r#"android:value="12451000""#,
+        r#"android:name="dev.rune.RuneActivity""#,
+        r#"android:name="dev.rune.RuneClipboardProvider""#,
+    ] {
+        assert!(text.contains(needle), "merged manifest is missing {needle}");
+    }
+    assert!(
+        !text.contains("googleusercontent.apps") && !text.contains("oauth2redirect"),
+        "the merged manifest reintroduced the removed redirect"
+    );
+    assert!(!text.contains("@integer/"), "unresolved resource reference");
+    let _ = std::fs::remove_dir_all(&temp);
 }
 
 /// `init()` captures the credential store once. If the Keystore key is
@@ -205,28 +409,36 @@ fn apk_version_fields_track_the_workspace_version() {
     );
 }
 
-/// The device checklist in `docs/android.md` must stay on the registered
-/// redirect scheme and client id: a rename would otherwise leave a copy-paste
-/// command that silently misses the manifest's intent filter.
+/// The device checklist in `docs/android.md` must stay on the authorization
+/// bridge, both registered Android clients and the token-free logging rule so a
+/// copy-paste command cannot drift from the build.
 #[test]
-fn android_docs_keep_the_sync_setup_and_redirect_checklist_in_step() {
-    use muninn_android::{ANDROID_GOOGLE_CLIENT_ID, ANDROID_REDIRECT_SCHEME};
+fn android_docs_keep_the_authorization_checklist_in_step() {
+    use muninn_android::ANDROID_GOOGLE_CLIENT_ID;
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let docs = std::fs::read_to_string(root.join("docs/android.md")).expect("docs/android.md");
     for needle in [
         ANDROID_GOOGLE_CLIENT_ID,
-        ANDROID_REDIRECT_SCHEME,
+        "39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm",
+        "72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8",
+        "A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3",
+        "AuthorizationClient",
+        "drive.appdata",
         "100 test users",
         "DEVELOPER_ERROR",
         "Play App Signing",
         "files/muninn-state/credentials",
-        "state=bogus&code=fake",
+        "dev.rune.action.AUTHORIZE_DRIVE",
     ] {
         assert!(docs.contains(needle), "docs/android.md is missing {needle}");
     }
     assert!(
         docs.contains("## Sync"),
         "the permanent Sync section is missing"
+    );
+    assert!(
+        !docs.contains("state=bogus&code=fake"),
+        "the removed redirect is still in the device checklist"
     );
 }

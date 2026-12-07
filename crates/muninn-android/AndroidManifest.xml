@@ -30,19 +30,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Google's OAuth answer for the public Android client. The scheme
-                 must match ANDROID_REDIRECT_SCHEME in src/clients.rs; a build
-                 that overrides the client id registers its own scheme here.
-                 singleTop makes the redirect reuse the running activity so the
-                 Rust state (and the waiting sign-in) survives. -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="com.googleusercontent.apps.39034215624-5eh3qto7g11571gj713u26de8su27nuq"
-                    android:path="/oauth2redirect" />
-            </intent-filter>
+            <!-- Sign-in uses Google Identity Services' AuthorizationClient.
+                 Play services matches this package and signing certificate to
+                 its Android OAuth client, so the app registers no OAuth
+                 redirect URI and no browser returns to this activity. -->
         </activity>
         <provider
             android:name="dev.rune.RuneClipboardProvider"

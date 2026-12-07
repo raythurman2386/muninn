@@ -1,0 +1,229 @@
+package dev.rune
+
+import android.app.Activity
+import android.content.Intent
+import android.content.IntentSender
+import android.os.SystemClock
+import android.widget.Toast
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
+
+/**
+ * Muninn: Google Identity Services authorization on Android.
+ *
+ * Uses Play services' `AuthorizationClient` instead of a browser redirect.
+ * Google matches the installed app to its Android OAuth client by package name
+ * (`com.muninn.android`) and signing certificate SHA-1, so this code passes no
+ * client id, no redirect URI and no client secret. `authorize` returns the
+ * access token on-device; when Google needs consent it returns a
+ * `PendingIntent`, which [RuneActivity] launches with
+ * `startIntentSenderForResult` and routes back through [onActivityResult].
+ *
+ * The token goes straight to Rust through [nativeInstallAccessToken]; it is
+ * never logged, written to a file or placed in an Intent. Failures (cancel,
+ * missing/outdated Play services, `DEVELOPER_ERROR`, no network) become a
+ * readable status in Rust plus a short toast; nothing here crashes the
+ * activity, and a failed attempt can be retried.
+ *
+ * The scope is the value of the server client's `DriveScopes.DRIVE_APPDATA`
+ * constant. The Android Play services artifacts do not ship that class; a
+ * `com.google.android.gms.common.api.Scope` with the same string is the
+ * supported spelling. See `vendor/aar/README.md`.
+ */
+object MuninnAuthorization {
+    /** Intent action that asks the activity to attempt authorization now. */
+    const val ACTION_AUTHORIZE_DRIVE: String = "dev.rune.action.AUTHORIZE_DRIVE"
+
+    /** Request code for the consent `PendingIntent`. */
+    const val REQUEST_CODE: Int = 0x5256
+
+    private const val DRIVE_APPDATA_SCOPE: String =
+        "https://www.googleapis.com/auth/drive.appdata"
+
+    /**
+     * `AuthorizationResult` carries no expiry and the access token is opaque
+     * (`ya29...`), so assume Google's usual one hour minus a safety margin.
+     * The sync slice refreshes before this instant rather than mid-request.
+     */
+    private const val TOKEN_LIFETIME_MILLIS: Long = 55L * 60L * 1000L
+
+    /** A consent screen the user left alone should not block a retry forever. */
+    private const val IN_FLIGHT_TIMEOUT_MILLIS: Long = 5L * 60L * 1000L
+
+    @Volatile
+    private var inFlightSince: Long = 0L
+
+    /** Ask Play services for a Drive app-data token, resolving consent if needed. */
+    fun authorize(activity: Activity) {
+        val now = SystemClock.elapsedRealtime()
+        if (inFlightSince != 0L && now - inFlightSince < IN_FLIGHT_TIMEOUT_MILLIS) return
+        inFlightSince = now
+
+        val request = try {
+            AuthorizationRequest.builder()
+                .setRequestedScopes(listOf(Scope(DRIVE_APPDATA_SCOPE)))
+                .build()
+        } catch (_: Throwable) {
+            fail(activity, "Could not build the Google authorization request.")
+            return
+        }
+
+        try {
+            // Context overload, not the Activity overload: the Activity form
+            // registers a connectionless lifecycle helper and makes Play
+            // services load androidx.fragment.app.FragmentActivity, which a
+            // Rune host (plain android.app.Activity) does not ship. Context
+            // returns the same consent PendingIntent, which we launch from the
+            // Activity below.
+            Identity.getAuthorizationClient(activity.applicationContext)
+                .authorize(request)
+                .addOnSuccessListener { result ->
+                    try {
+                        resolveOrDeliver(activity, result)
+                    } catch (error: Throwable) {
+                        fail(activity, describe(error))
+                    }
+                }
+                .addOnFailureListener { error -> fail(activity, describe(error)) }
+        } catch (error: Throwable) {
+            // Catch Throwable, not Exception: a missing optional Play services
+            // class arrives as NoClassDefFoundError, and stage 9a's contract is
+            // a readable retryable state rather than a process crash. The
+            // class name (and a linkage error's missing-class message) is the
+            // diagnostic; it never contains token material.
+            fail(activity, unavailable(error))
+        }
+    }
+
+    /**
+     * Route the consent screen's result back into Play services.
+     *
+     * Returns true when [requestCode] belongs to authorization, so
+     * [RuneActivity] can keep its document-picker handling separate.
+     */
+    fun onActivityResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ): Boolean {
+        if (requestCode != REQUEST_CODE) return false
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            fail(activity, "Google sign-in was cancelled.")
+            return true
+        }
+        val result = try {
+            Identity.getAuthorizationClient(activity.applicationContext)
+                .getAuthorizationResultFromIntent(data)
+        } catch (error: Throwable) {
+            fail(activity, describe(error))
+            return true
+        }
+        deliver(activity, result)
+        return true
+    }
+
+    private fun resolveOrDeliver(activity: Activity, result: AuthorizationResult) {
+        if (!result.hasResolution()) {
+            deliver(activity, result)
+            return
+        }
+        val pending = result.pendingIntent
+        if (pending == null) {
+            fail(activity, "Google returned no consent screen to open.")
+            return
+        }
+        try {
+            @Suppress("DEPRECATION")
+            activity.startIntentSenderForResult(
+                pending.intentSender,
+                REQUEST_CODE,
+                null,
+                0,
+                0,
+                0,
+            )
+        } catch (_: IntentSender.SendIntentException) {
+            fail(activity, "Could not open the Google consent screen.")
+        } catch (_: Throwable) {
+            fail(activity, "Could not open the Google consent screen.")
+        }
+    }
+
+    private fun deliver(activity: Activity, result: AuthorizationResult) {
+        val token = result.accessToken
+        if (token.isNullOrEmpty()) {
+            fail(activity, "Google returned no access token.")
+            return
+        }
+        val expiresAtMillis = System.currentTimeMillis() + TOKEN_LIFETIME_MILLIS
+        val accepted = try {
+            nativeInstallAccessToken(token, expiresAtMillis)
+        } catch (_: Throwable) {
+            false
+        }
+        inFlightSince = 0L
+        if (!accepted) {
+            fail(activity, "The app could not hold the Google token; try again.")
+        }
+    }
+
+    private fun fail(activity: Activity, detail: String) {
+        inFlightSince = 0L
+        // Rust owns the durable status the sync UI reads in the next slice.
+        runCatching { nativeAuthorizationFailed(detail) }
+        // A toast is the only UI this bridge has before the Sync tab is wired;
+        // it is deliberately token-free and disappears on its own.
+        runCatching { Toast.makeText(activity, detail, Toast.LENGTH_LONG).show() }
+    }
+
+    private fun unavailable(error: Throwable): String {
+        val detail = if (error is LinkageError) error.message else null
+        val reason = detail?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        return "Google Play services is unavailable for sign-in ($reason)."
+    }
+
+    private fun describe(error: Throwable): String {
+        if (error !is ApiException) {
+            return "Google sign-in failed; try again."
+        }
+        return when (error.statusCode) {
+            ConnectionResult.DEVELOPER_ERROR ->
+                "Google Play services rejected the app (DEVELOPER_ERROR); check the package and signing certificate."
+            ConnectionResult.SERVICE_MISSING,
+            ConnectionResult.SERVICE_DISABLED,
+            ConnectionResult.SERVICE_INVALID ->
+                "Google Play services is missing, disabled or invalid on this device."
+            ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED,
+            ConnectionResult.SERVICE_UPDATING ->
+                "Google Play services is out of date; update it and try again."
+            ConnectionResult.NETWORK_ERROR ->
+                "Google sign-in needs a network connection; try again."
+            ConnectionResult.CANCELED ->
+                "Google sign-in was cancelled."
+            else ->
+                "Google sign-in failed (code ${error.statusCode}); try again."
+        }
+    }
+
+    /**
+     * `MuninnAuthorization.nativeInstallAccessToken(String, long): boolean`
+     *
+     * Rust copies the token into a zeroizing process-wide holder. A `false`
+     * means the token was empty, too large or already expired, or JNI failed;
+     * the caller turns that into a retryable status.
+     */
+    @JvmStatic
+    private external fun nativeInstallAccessToken(
+        accessToken: String,
+        expiresAtMillis: Long,
+    ): Boolean
+
+    /** `MuninnAuthorization.nativeAuthorizationFailed(String)`: token-free status. */
+    @JvmStatic
+    private external fun nativeAuthorizationFailed(detail: String)
+}

@@ -7,11 +7,18 @@
 //! needs its own Android client, registered against Play's app-signing SHA-1.
 //! Neither client id is secret; both are safe to ship in the binary.
 //!
-//! Unlike the Desktop client, the redirect is a custom URI scheme derived from
-//! the client id's prefix: `com.googleusercontent.apps.<client-number>`. A
-//! build that replaces the id with `MUNINN_GOOGLE_ANDROID_CLIENT_ID` must also
-//! register the matching scheme in the manifest (the intent filter arrives
-//! with the OAuth activity in a later slice).
+//! These ids are legacy with respect to stage 9a: the Play services
+//! `AuthorizationClient` in `MuninnAuthorization.kt` passes neither a client
+//! id nor a redirect URI and lets Play services match package + SHA-1 to
+//! whichever Android client is registered. The browser flow in [`crate::oauth`]
+//! still uses these constants until the sync slice that consumes the new token
+//! removes it; nothing new should depend on the custom scheme.
+//!
+//! Two Android clients are registered: the debug/sideload one below (debug
+//! SHA-1 `A3:2B:...:D4:F3`) and a Play-signed one
+//! (`39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm`, Play app-signing SHA-1
+//! `72:67:...:86:A8`). App code must not assume either SHA-1; the installed
+//! certificate decides which client Play services uses.
 
 use std::fmt;
 

@@ -1,13 +1,17 @@
-//! Android sign-in: a custom-scheme redirect and a public OAuth client.
+//! Legacy Android sign-in: a custom-scheme redirect and a public OAuth client.
 //!
-//! The browser is a Custom Tab, not a loopback listener. It sends Google's
-//! answer back to this app through the manifest's custom-scheme intent filter;
-//! `MuninnOAuth` (called from `RuneActivity`) writes the redirect URI (mode
-//! 0600) under `files/muninn-oauth/redirect.txt`, and [`AndroidRedirect::wait`]
-//! polls for
-//! it. The file handshake keeps this stage free of a second JNI symbol: the
-//! only `unsafe` in the crate remains the Keystore key handshake in the
-//! crate's private `jni` module.
+//! **Unreachable since stage 9a.** The manifest no longer registers the
+//! custom-scheme intent filter and `RuneActivity` no longer delivers a
+//! redirect; Google sign-in now goes through Play services'
+//! `AuthorizationClient` in `MuninnAuthorization.kt` and lands in
+//! [`crate::authorization`]. This module stays compiled — and unit-tested —
+//! only until the sync slice rewires `Connect`, then it is removed.
+//!
+//! The historical flow: the browser was a Custom Tab, not a loopback listener;
+//! it sent Google's answer through the manifest's custom-scheme intent filter,
+//! Kotlin wrote the redirect URI (mode 0600) under
+//! `files/muninn-oauth/redirect.txt`, and [`AndroidRedirect::wait`] polled for
+//! it.
 //!
 //! The Android OAuth client is public (no secret): Google matches the package
 //! name and signing certificate, so the token request carries only the client
@@ -15,7 +19,7 @@
 //! consent URL for the host to open; the URL carries `state` and the PKCE
 //! challenge, so nothing here ever logs it.
 //!
-//! The handshake files, shared with `MuninnOAuth.kt`:
+//! The historical handshake files:
 //!
 //! ```text
 //! files/muninn-oauth/redirect.txt   the redirect URI, written atomically by Kotlin

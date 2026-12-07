@@ -115,20 +115,26 @@ open class RuneActivity : Activity() {
             )
         }
 
-        // A cold start can also be the OAuth redirect (the browser launched a
-        // finished app). Handle it here as well as in onNewIntent().
-        MuninnOAuth.deliver(this, intent)
+        handleMuninnIntent(intent)
     }
 
     /**
-     * Muninn patch: a sign-in redirect reuses this activity (`singleTop`), so
-     * Android delivers it here instead of starting a second instance. Rust is
-     * waiting on the file this writes; `setIntent` keeps `getIntent()` honest.
+     * Muninn patch: a `singleTop` launch reuses the running activity, where a
+     * stage-9a authorization trigger arrives. Google's answer now comes back
+     * through `startIntentSenderForResult`, not a custom-scheme intent, so
+     * nothing here writes redirect files.
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        MuninnOAuth.deliver(this, intent)
+        handleMuninnIntent(intent)
+    }
+
+    /** Stage 9a test/entry hook for the Play services authorization bridge. */
+    private fun handleMuninnIntent(intent: Intent?) {
+        if (intent?.action == MuninnAuthorization.ACTION_AUTHORIZE_DRIVE) {
+            MuninnAuthorization.authorize(this)
+        }
     }
 
     override fun onResume() {
@@ -174,6 +180,9 @@ open class RuneActivity : Activity() {
     @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Android 11; used to keep dev.rune free of AndroidX dependencies.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (MuninnAuthorization.onActivityResult(this, requestCode, resultCode, data)) {
+            return
+        }
         if (requestCode == REQUEST_CODE_DOCUMENT_PICK) {
             val requestId = pendingPickRequestId
             pendingPickRequestId = null

@@ -1,24 +1,29 @@
-//! The one JNI handshake this crate needs: Kotlin unwraps the Android
-//! Keystore-held data key and hands this process the 32 plaintext bytes once.
+//! The two JNI handshakes this crate needs.
 //!
-//! Everything else — the Keystore key, the wrapped blob, the ciphertext files —
-//! stays in Kotlin or in [`crate::credentials`]. A pure-file handshake was
-//! considered and rejected: writing the unwrapped key to a file, even mode
-//! 0600 and even briefly, would undo the at-rest protection the Keystore
-//! wrapper exists for. The JNI array copy is the smallest way to keep the key
-//! out of the filesystem.
+//! 1. Kotlin unwraps the Android Keystore-held data key and hands this process
+//!    the 32 plaintext bytes once. Everything else — the Keystore key, the
+//!    wrapped blob, the ciphertext files — stays in Kotlin or in
+//!    [`crate::credentials`]. A pure-file handshake was considered and
+//!    rejected: writing the unwrapped key to a file, even mode 0600 and even
+//!    briefly, would undo the at-rest protection the Keystore wrapper exists
+//!    for. The JNI array copy is the smallest way to keep the key out of the
+//!    filesystem.
+//! 2. Kotlin's Play services `AuthorizationClient` hands the access token and
+//!    its conservative expiry to [`crate::authorization`]. The token is
+//!    copied into a zeroizing holder; this module only logs whether the
+//!    handshake succeeded, never the token.
 //!
-//! Naming follows the JVM's JNI convention for
-//! `dev.rune.MuninnKeystore.nativeInstallDataKey(byte[]): Boolean`:
+//! Naming follows the JVM's JNI convention, e.g.
+//! `dev.rune.MuninnKeystore.nativeInstallDataKey(byte[]): Boolean` is
 //! `Java_dev_rune_MuninnKeystore_nativeInstallDataKey`. Keep the Kotlin
-//! declaration and this symbol in step; `scripts/android-build.sh` compiles
+//! declarations and these symbols in step; `scripts/android-build.sh` compiles
 //! every `*.kt` in `android/java/dev/rune/`.
 
 use std::sync::OnceLock;
 
 use ::jni::JNIEnv;
-use ::jni::objects::{JByteArray, JClass};
-use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean};
+use ::jni::objects::{JByteArray, JClass, JString};
+use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong};
 use zeroize::Zeroizing;
 
 /// The process-wide key. `None` until Kotlin installs one; a second install is
@@ -70,4 +75,58 @@ pub extern "system" fn Java_dev_rune_MuninnKeystore_nativeInstallDataKey(
     }
     let _ = DATA_KEY.set(Zeroizing::new(bytes));
     JNI_TRUE
+}
+
+/// `dev.rune.MuninnAuthorization.nativeInstallAccessToken(String, long)`.
+///
+/// # Safety
+///
+/// This is an `extern "system"` function called by the JVM with a `jstring`
+/// local reference valid for the call. The `jni` crate validates the reference
+/// and copies the characters into an owned, zeroizing `String`; this function
+/// never dereferences a raw pointer and never retains a JNI local reference.
+/// It returns `false` (never unwinds) for a JNI failure, an empty/oversized
+/// token, whitespace or control characters, or an expiry that is not in the
+/// future. The token is never logged.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeInstallAccessToken(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    access_token: JString<'_>,
+    expires_at_millis: jlong,
+) -> jboolean {
+    let Ok(token) = env.get_string(&access_token) else {
+        return JNI_FALSE;
+    };
+    // Own the characters only inside a zeroizing buffer: `get_string` returns
+    // a borrowed view tied to the JNI local frame.
+    let token = Zeroizing::new(String::from(token));
+    let installed = crate::authorization::install(&token, expires_at_millis);
+    // The status is safe to log; the token and its length are not.
+    eprintln!(
+        "muninn: Google authorization token {}",
+        if installed { "installed" } else { "rejected" }
+    );
+    if installed { JNI_TRUE } else { JNI_FALSE }
+}
+
+/// `dev.rune.MuninnAuthorization.nativeAuthorizationFailed(String)`.
+///
+/// # Safety
+///
+/// Same JNI contract as the install symbol: the `jstring` is copied by the
+/// `jni` crate and never dereferenced here. The detail is token-free text from
+/// Kotlin and is sanitized before it enters the process-wide state.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeAuthorizationFailed(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    detail: JString<'_>,
+) {
+    let Ok(detail) = env.get_string(&detail) else {
+        return;
+    };
+    let detail = String::from(detail);
+    crate::authorization::fail(&detail);
+    eprintln!("muninn: Google authorization failed: {detail}");
 }
