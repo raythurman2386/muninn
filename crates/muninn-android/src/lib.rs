@@ -28,6 +28,11 @@ use muninn_ui::state_home;
 use muninn_ui::{Settings, State, on_key, poll, view};
 use rune::AppSpec;
 
+pub mod clients;
+pub use clients::{
+    ANDROID_GOOGLE_CLIENT_ID, ANDROID_REDIRECT_SCHEME, ClientIdError, android_client_id,
+};
+
 mod starter {
     include!(concat!(env!("OUT_DIR"), "/starter_vault.rs"));
 }

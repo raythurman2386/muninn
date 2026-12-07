@@ -67,6 +67,26 @@ if missing); the build prints its SHA-1 after signing. Register that SHA-1 with
 package `com.muninn.android` when creating the **Android** OAuth client for
 Drive sync.
 
+## Drive OAuth client and signing
+
+The Android OAuth client is public: it has no secret, and Google matches the
+package name `com.muninn.android` plus the signing certificate's SHA-1. The
+registered debug key's SHA-1 is
+`A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3`, and
+`crates/muninn-android/src/clients.rs` carries its client id and the
+`com.googleusercontent.apps.<client-number>` redirect scheme.
+
+- An APK signed with a different key (another debug keystore, a release upload
+  key) must have its own Android OAuth client with that key's SHA-1 registered.
+  Google refuses the token exchange otherwise.
+- **Play App Signing re-signs the app** with Play's app-signing certificate,
+  which is not the upload key. Register a second Android OAuth client for
+  Play's app-signing SHA-1; never assume the debug or upload SHA-1 covers a
+  Play-installed build.
+- `MUNINN_GOOGLE_ANDROID_CLIENT_ID` may replace the bundled id at build time;
+  that id's redirect scheme must be registered too. The existing Desktop
+  client id and its secret are unchanged.
+
 ## Not in this slice
 
 - **Sync.** No credential backend (keyring v1 has no Android backend), no
