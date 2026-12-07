@@ -216,10 +216,13 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
         BTreeSet::from(["muninn-core", "muninn-sync", "muninn-web"]),
     );
     // The Android host: the same shared UI as the browser and desktop, with
-    // no native desktop integrations. Rune owns the activity/JNI bridge.
+    // no native desktop integrations. Rune owns the activity/JNI bridge. The
+    // native Drive slice adds one edge to `muninn-sync`: the host implements
+    // its `CredentialStore` over Android Keystore and supplies the public
+    // sign-in/refresh seams. It never links the desktop integrations.
     allowed.insert(
         "muninn-android",
-        BTreeSet::from(["muninn-core", "muninn-i18n", "muninn-ui"]),
+        BTreeSet::from(["muninn-core", "muninn-i18n", "muninn-sync", "muninn-ui"]),
     );
     allowed.insert("xtask", BTreeSet::new());
     allowed

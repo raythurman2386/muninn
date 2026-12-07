@@ -15,7 +15,7 @@
 //!
 //! The 32-byte data key is generated and wrapped by
 //! `dev.rune.MuninnKeystore` (alias `muninn.credentials.v1`) and handed to this
-//! process once through [`crate::jni`]. Rust never sees the Keystore key, and
+//! process once through the crate's small `jni` module. Rust never sees the Keystore key, and
 //! this module never writes the data key to disk. If Kotlin cannot unwrap the
 //! key (device reset, lock-screen change, a wiped alias), it reports failure
 //! and the user signs in again; [`AndroidCredentialStore::from_installed_key`]
