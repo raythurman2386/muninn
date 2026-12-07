@@ -24,6 +24,9 @@ rune.workspace = true
 # enters the graph. `getrandom` supplies a fresh nonce from the OS source;
 # `sha2` names one file per account; `jni` is only the key handshake.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+# Parse the staged redirect URI to compare its OAuth state before the shared
+# parser makes the real decision.
+url = "2"
 getrandom = "0.4"
 jni = "0.21"
 sha2 = "0.11"

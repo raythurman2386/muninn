@@ -116,7 +116,8 @@ pub use apply::{apply_plan, resume_apply};
 #[cfg(feature = "native")]
 pub use auth::{
     BrowserOpener, LoopbackRedirect, PendingAnswer, PendingRedirect, RedirectFlow, SignInEvents,
-    SystemBrowser, browser_command, github_device_sign_in, google_sign_in, google_sign_in_with,
+    SystemBrowser, browser_command, github_device_sign_in, google_sign_in,
+    google_sign_in_public_with, google_sign_in_with,
 };
 #[cfg(feature = "native")]
 pub use clients::{

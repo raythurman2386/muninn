@@ -7,8 +7,9 @@
 //! Settings is the durable copy. See `docs/research/android/05-mobile-plan.md`.
 //!
 //! Deliberately absent here: desktop tray/autostart/self-update, the native
-//! sync transports, the OAuth activity and the sync runner. The Keystore-backed
-//! credential store exists but is not installed into `State` yet (stage 5+).
+//! sync transports and the sync runner. The OAuth redirect and public-client
+//! sign-in exist in [`oauth`], but are not installed into `State` or driven
+//! from the UI yet (stage 7+).
 
 #![deny(unsafe_code)]
 
@@ -35,6 +36,9 @@ pub use clients::{
 
 pub mod credentials;
 pub use credentials::AndroidCredentialStore;
+
+pub mod oauth;
+pub use oauth::{AndroidBrowser, AndroidRedirect, android_sign_in, take_pending_url};
 
 // The only `unsafe` in this crate: the JNI symbol Kotlin calls once to hand
 // over the Keystore-unwrapped data key. Its safety argument lives with it.
@@ -199,6 +203,36 @@ pub fn start() {
 }
 
 rune::android_main!(start);
+
+/// Small test fixtures shared by the credential and OAuth modules: one
+/// process-wide temp root and one Drive credential key. Keeping them here
+/// avoids the same helper being cloned per module.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::PathBuf;
+
+    use muninn_sync::{BindingId, CredentialKey, ProviderKind};
+
+    pub(crate) fn temp_dir(label: &str) -> PathBuf {
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let root = ROOT.get_or_init(|| {
+            let root =
+                std::env::temp_dir().join(format!("muninn-android-tests-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            root
+        });
+        let dir = root.join(label);
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    pub(crate) fn credential_key(binding: &str) -> CredentialKey {
+        CredentialKey {
+            provider: ProviderKind::GoogleDrive,
+            binding: BindingId::parse(binding).expect("binding id"),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

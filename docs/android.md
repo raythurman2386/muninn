@@ -87,11 +87,45 @@ registered debug key's SHA-1 is
   that id's redirect scheme must be registered too. The existing Desktop
   client id and its secret are unchanged.
 
+### Redirect intent and sign-in
+
+A public Android client cannot use the desktop's loopback listener. The
+manifest registers a custom-scheme intent filter on `RuneActivity`
+(`VIEW`/`DEFAULT`/`BROWSABLE`, scheme `ANDROID_REDIRECT_SCHEME`, path
+`/oauth2redirect`) and `launchMode="singleTop"`, so the browser's answer reuses
+the running activity. The Kotlin host (`MuninnOAuth`, called from
+`RuneActivity`) writes the whole redirect URI atomically to
+`files/muninn-oauth/redirect.txt` (directory `0700`, file `0600`), and Rust
+(`crates/muninn-android/src/oauth.rs`) polls it, checks the OAuth `state`
+through `muninn_sync::parse_oauth_redirect`, consumes the file and ignores a
+stale answer from an earlier attempt. Once the exchange and credential store
+finish, Rust writes `files/muninn-oauth/result.txt` (`signed-in` or `failed`)
+for the host. No URL is ever logged: it carries `state` and the PKCE
+challenge.
+
+Sign-in itself is `oauth::android_sign_in`, which uses the public client's
+`google_sign_in_public_with` and sends no `client_secret`. The consent URL is
+queued by `AndroidBrowser`; the UI's poll wrapper takes it with
+`take_pending_url()` and opens a Custom Tab. This entry point is not wired into
+the sync UI yet (stage 7).
+
+If the consent screen answers `DEVELOPER_ERROR` (or Play reports code 10), the
+Android client is not active yet or does not match this APK's package and
+signing SHA-1. Check the package name (`com.muninn.android`) and the SHA-1 the
+build prints, then **wait and retry**: a newly created OAuth client can take
+several minutes to become usable. While the Google Auth platform consent screen
+is in Testing, only its listed test users can sign in (up to 100), so add each
+tester there; publishing the app lifts that limit. Play App Signing re-signs the
+APK, so a Play build needs a second Android client registered against Play's
+app-signing SHA-1, not the upload or debug key.
+
 ## Credentials
 
 The credential store lives in `crates/muninn-android/src/credentials.rs` and
-the Kotlin Keystore wrapper in `android/java/dev/rune/MuninnKeystore.kt`. It is
-not wired into the UI yet (stage 4 of the Drive slice).
+the Kotlin Keystore wrapper in `android/java/dev/rune/MuninnKeystore.kt`.
+`RuneActivity` installs the Keystore-unwrapped key once per process, right after
+`RuneView` loads the Rust library; it is not wired into the sync UI yet
+(stage 5 of the Drive slice).
 
 - One ciphertext file per account under `files/muninn-state/credentials/`,
   named `<sha256(account)>.cred`. The format is
@@ -114,10 +148,11 @@ not wired into the UI yet (stage 4 of the Drive slice).
 
 ## Not in this slice
 
-- **OAuth and the sync runner.** The credential backend exists, but there is no
-  Custom Tab sign-in, no Drive runner and no install into `State`; those are the
-  next stages. The shared UI's GitHub/Drive surface is present but cannot run a
-  sync yet.
+- **The sync runner and UI sign-in.** The redirect intent, the public-client
+  sign-in entry and the credential backend exist, but nothing opens a Custom
+  Tab from the UI yet, there is no Drive runner and nothing is installed into
+  `State`; those are the next stages. The shared UI's GitHub/Drive surface is
+  present but cannot run a sync yet.
 - SAF document-tree vaults, biometrics, and background sync are deferred per
   `docs/research/android/05-mobile-plan.md`.
 - No APK was built in the research/stack environment: no Android SDK or NDK is

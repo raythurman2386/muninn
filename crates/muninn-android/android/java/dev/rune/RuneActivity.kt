@@ -79,6 +79,13 @@ open class RuneActivity : Activity() {
         val container = FrameLayout(this)
         container.foreground = ColorDrawable(MuninnLaunchTheme.surfaceColor(this))
         runeView = RuneView(this, nativeLibraryName())
+        // Muninn patch: the OAuth client is public, but the credential store
+        // needs the Keystore-held data key installed in the Rust process.
+        // RuneView's constructor has just loaded the library (JNI_OnLoad), so
+        // this is the earliest safe point. install() is total: a Keystore
+        // failure means "signed out, sign in again", never a crash, and a
+        // failed handshake must not stop the note UI from starting.
+        runCatching { MuninnKeystore.install(this) }
         // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
         // compositor a beat before uncovering the surface. `onFirstFrame`
         // fires on the second drawn frame, not on a no-draw tick.
@@ -106,6 +113,21 @@ open class RuneActivity : Activity() {
                 cb,
             )
         }
+
+        // A cold start can also be the OAuth redirect (the browser launched a
+        // finished app). Handle it here as well as in onNewIntent().
+        MuninnOAuth.deliver(this, intent)
+    }
+
+    /**
+     * Muninn patch: a sign-in redirect reuses this activity (`singleTop`), so
+     * Android delivers it here instead of starting a second instance. Rust is
+     * waiting on the file this writes; `setIntent` keeps `getIntent()` honest.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        MuninnOAuth.deliver(this, intent)
     }
 
     override fun onResume() {

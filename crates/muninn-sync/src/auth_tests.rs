@@ -10,9 +10,10 @@ use serde_json::json;
 use crate::auth::{
     BrowserOpener, LoopbackRedirect, NOT_SIGNED_IN_PAGE, PendingRedirect, RedirectFlow,
     SIGNED_IN_PAGE, SignInEvents, browser_command, github_device_sign_in, google_sign_in,
+    google_sign_in_public_with,
 };
 use crate::clients::GoogleOAuthClient;
-use crate::drive::{self, DriveClient};
+use crate::drive::{self, DriveClient, OAuthRedirect};
 use crate::error::SyncError;
 use crate::github::GitHubClient;
 use crate::http::{CancelToken, RecordingSleeper, ReqwestTransport};
@@ -336,6 +337,185 @@ fn a_refused_public_code_exchange_is_auth_and_names_the_code() {
     let text = error.to_string();
     assert!(text.contains("sign-in code"), "{text}");
     assert!(text.contains("Malformed auth code."), "{text}");
+}
+
+const ANDROID_CLIENT_ID: &str = "39034215624-android.apps.googleusercontent.com";
+
+/// A redirect that hands the flow a fixed answer without a listener.
+struct ReadyRedirect {
+    uri: &'static str,
+    redirect: OAuthRedirect,
+}
+
+struct ReadyPending(OAuthRedirect);
+
+impl PendingRedirect for ReadyPending {
+    fn redirect(&self) -> &OAuthRedirect {
+        &self.0
+    }
+
+    fn finish(self, _signed_in: bool) {}
+}
+
+impl RedirectFlow for ReadyRedirect {
+    type Pending = ReadyPending;
+
+    fn redirect_uri(&self) -> String {
+        self.uri.to_owned()
+    }
+
+    fn wait(
+        &self,
+        _expected_state: &str,
+        _cancel: &CancelToken,
+        _timeout: Duration,
+    ) -> Result<Self::Pending, SyncError> {
+        Ok(ReadyPending(self.redirect.clone()))
+    }
+}
+
+/// A redirect whose answer is a fixed query, parsed by the real OAuth parser
+/// before any code can reach the exchange.
+struct QueryRedirect(&'static str);
+
+impl RedirectFlow for QueryRedirect {
+    type Pending = ReadyPending;
+
+    fn redirect_uri(&self) -> String {
+        "com.googleusercontent.apps.test:/oauth2redirect".to_owned()
+    }
+
+    fn wait(
+        &self,
+        expected_state: &str,
+        _cancel: &CancelToken,
+        _timeout: Duration,
+    ) -> Result<Self::Pending, SyncError> {
+        let query = match self.0 {
+            "error" => format!("state={expected_state}&error=access_denied"),
+            _ => "state=other&code=forged".to_owned(),
+        };
+        drive::parse_oauth_redirect(&query, expected_state).map(ReadyPending)
+    }
+}
+
+#[test]
+fn public_sign_in_sends_no_client_secret_and_stores_on_success() {
+    let server = ScriptedServer::spawn(|request| {
+        if request.method == "POST" && request.path == "/token" {
+            let pairs: std::collections::BTreeMap<String, String> =
+                form_urlencoded::parse(&request.body).into_owned().collect();
+            if pairs.contains_key("client_secret")
+                || pairs.get("client_id").map(String::as_str) != Some(ANDROID_CLIENT_ID)
+                || pairs.get("grant_type").map(String::as_str) != Some("authorization_code")
+                || pairs.get("code").map(String::as_str) != Some("consented")
+                || pairs
+                    .get("code_verifier")
+                    .is_none_or(|verifier| verifier.len() < 43)
+                || pairs.get("redirect_uri").map(String::as_str)
+                    != Some("com.googleusercontent.apps.test:/oauth2redirect")
+            {
+                return json_reply(400, json!({"error": "invalid_request"}));
+            }
+            return json_reply(
+                200,
+                json!({"access_token": "ya29.public", "refresh_token": "1//public", "expires_in": 3599, "scope": drive::DRIVE_SCOPE}),
+            );
+        }
+        json_reply(404, json!({}))
+    })
+    .unwrap();
+    let sleeper = RecordingSleeper::default();
+    let client = drive_client_for(&server, &sleeper);
+    let browser = FakeBrowser {
+        opened: Mutex::new(Vec::new()),
+        redirect: None,
+        pages: Mutex::new(Vec::new()),
+    };
+    let mut sink = Arc::new(Mutex::new(Events::default()));
+    let mut stored = Vec::new();
+    let token = google_sign_in_public_with(
+        &client,
+        ANDROID_CLIENT_ID,
+        &ReadyRedirect {
+            uri: "com.googleusercontent.apps.test:/oauth2redirect",
+            redirect: OAuthRedirect {
+                code: "consented".to_owned(),
+                picked_file_ids: Vec::new(),
+            },
+        },
+        &browser,
+        &mut sink,
+        Duration::from_secs(5),
+        &mut |token: &TokenSet| {
+            stored.push(token.access.expose().to_owned());
+            Ok(())
+        },
+    )
+    .expect("a public client's sign-in");
+    assert_eq!(stored, vec!["ya29.public".to_owned()]);
+    assert_eq!(token.access.expose(), "ya29.public");
+    assert_eq!(
+        token.refresh.as_ref().map(Secret::expose),
+        Some("1//public")
+    );
+
+    let recorded = server.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert!(
+        !recorded[0].body_str().contains("client_secret"),
+        "a public client must never send a secret: {}",
+        recorded[0].body_str()
+    );
+    let opened = browser.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    let url = url::Url::parse(&opened[0]).unwrap();
+    assert_eq!(url.host_str(), Some("accounts.google.com"));
+    let query: std::collections::BTreeMap<String, String> =
+        url.query_pairs().into_owned().collect();
+    assert_eq!(query["client_id"], ANDROID_CLIENT_ID);
+    assert_eq!(
+        query["redirect_uri"],
+        "com.googleusercontent.apps.test:/oauth2redirect"
+    );
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["scope"], drive::DRIVE_SCOPE);
+}
+
+#[test]
+fn public_sign_in_refusals_never_reach_the_store() {
+    for (case, expected) in [
+        ("wrong-state", "oauth state did not match"),
+        ("error", "access_denied"),
+    ] {
+        let (server, calls) = fixed_token_server(200, json!({}));
+        let sleeper = RecordingSleeper::default();
+        let client = drive_client_for(&server, &sleeper);
+        let browser = FakeBrowser {
+            opened: Mutex::new(Vec::new()),
+            redirect: None,
+            pages: Mutex::new(Vec::new()),
+        };
+        let mut sink = Arc::new(Mutex::new(Events::default()));
+        let mut stores = 0;
+        let error = google_sign_in_public_with(
+            &client,
+            ANDROID_CLIENT_ID,
+            &QueryRedirect(case),
+            &browser,
+            &mut sink,
+            Duration::from_secs(5),
+            &mut |_: &TokenSet| {
+                stores += 1;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(error, SyncError::Auth { .. }), "{error}");
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(*calls.lock().unwrap(), 0, "no token request");
+        assert_eq!(stores, 0, "nothing is stored without an answer");
+    }
 }
 
 #[test]

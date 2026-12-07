@@ -236,21 +236,71 @@ pub fn google_sign_in_with<T: HttpTransport, R: RedirectFlow>(
     timeout: Duration,
     store: &mut dyn FnMut(&TokenSet) -> Result<(), SyncError>,
 ) -> Result<TokenSet, SyncError> {
+    sign_in_flow(
+        client,
+        &oauth.id,
+        redirect,
+        browser,
+        events,
+        timeout,
+        |redirect_uri, code, verifier| client.exchange_code(oauth, redirect_uri, code, verifier),
+        store,
+    )
+}
+
+/// The public-client counterpart of [`google_sign_in_with`].
+///
+/// Android OAuth clients have no secret: Google identifies the app by package
+/// name and signing certificate, and the redirect is a custom URI scheme rather
+/// than a loopback listener. Only the code exchange differs, so this shares the
+/// consent URL, PKCE, redirect wait and browser's final page with the desktop
+/// flow while calling [`DriveClient::exchange_code_public`]. It never reads or
+/// sends a client secret, and never calls the secret-bearing exchange.
+pub fn google_sign_in_public_with<T: HttpTransport, R: RedirectFlow>(
+    client: &DriveClient<'_, T>,
+    client_id: &str,
+    redirect: &R,
+    browser: &dyn BrowserOpener,
+    events: &mut dyn SignInEvents,
+    timeout: Duration,
+    store: &mut dyn FnMut(&TokenSet) -> Result<(), SyncError>,
+) -> Result<TokenSet, SyncError> {
+    sign_in_flow(
+        client,
+        client_id,
+        redirect,
+        browser,
+        events,
+        timeout,
+        |redirect_uri, code, verifier| {
+            client.exchange_code_public(client_id, redirect_uri, code, verifier)
+        },
+        store,
+    )
+}
+
+/// PKCE, the consent URL, the redirect wait, one code exchange and the
+/// browser's final page. Only the exchange differs between the secret-bearing
+/// desktop client and a public client, so both callers share this body.
+fn sign_in_flow<T: HttpTransport, R: RedirectFlow>(
+    client: &DriveClient<'_, T>,
+    client_id: &str,
+    redirect: &R,
+    browser: &dyn BrowserOpener,
+    events: &mut dyn SignInEvents,
+    timeout: Duration,
+    exchange: impl FnOnce(&str, &str, &str) -> Result<TokenSet, SyncError>,
+    store: &mut dyn FnMut(&TokenSet) -> Result<(), SyncError>,
+) -> Result<TokenSet, SyncError> {
     let pkce = drive::new_pkce(&redirect.redirect_uri());
-    let url = client.authorization_url(&oauth.id, &pkce)?;
+    let url = client.authorization_url(client_id, &pkce)?;
     events.waiting_for_browser(&url);
     if let Err(error) = browser.open(&url) {
         events.browser_failed(&url, &error);
     }
     let pending = redirect.wait(&pkce.state, &client.cancel, timeout)?;
-    let result = client
-        .exchange_code(
-            oauth,
-            &pkce.redirect_uri,
-            &pending.redirect().code,
-            &pkce.verifier,
-        )
-        .and_then(|token| {
+    let result =
+        exchange(&pkce.redirect_uri, &pending.redirect().code, &pkce.verifier).and_then(|token| {
             store(&token)?;
             Ok(token)
         });

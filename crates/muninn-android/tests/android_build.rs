@@ -108,6 +108,55 @@ fn startup_theme_resources_are_wired() {
     );
 }
 
+/// The custom-scheme redirect is split between the manifest, the Rust
+/// redirect flow and the Kotlin host. Pin all three to one scheme and one
+/// app-private file so a rename cannot silently break sign-in.
+#[test]
+fn oauth_redirect_intent_and_handshake_files_are_wired() {
+    use muninn_android::ANDROID_REDIRECT_SCHEME;
+    use muninn_android::oauth::{OAUTH_DIR, REDIRECT_FILE, REDIRECT_PATH};
+
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest =
+        std::fs::read_to_string(crate_root.join("AndroidManifest.xml")).expect("AndroidManifest");
+    for needle in [
+        format!(r#"android:scheme="{ANDROID_REDIRECT_SCHEME}""#),
+        format!(r#"android:path="{REDIRECT_PATH}""#),
+        r#"android:launchMode="singleTop""#.to_owned(),
+        r#"android.intent.action.VIEW"#.to_owned(),
+        r#"android.intent.category.BROWSABLE"#.to_owned(),
+    ] {
+        assert!(manifest.contains(&needle), "manifest is missing {needle}");
+    }
+
+    let activity =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
+            .expect("RuneActivity.kt");
+    for needle in [
+        "onNewIntent",
+        "MuninnOAuth.deliver(this, intent)",
+        "MuninnKeystore.install(this)",
+    ] {
+        assert!(
+            activity.contains(needle),
+            "RuneActivity.kt is missing {needle}"
+        );
+    }
+
+    let oauth = std::fs::read_to_string(crate_root.join("android/java/dev/rune/MuninnOAuth.kt"))
+        .expect("MuninnOAuth.kt");
+    for needle in [ANDROID_REDIRECT_SCHEME, OAUTH_DIR, REDIRECT_FILE, "0x180"] {
+        assert!(oauth.contains(needle), "MuninnOAuth.kt is missing {needle}");
+    }
+
+    let script = std::fs::read_to_string(crate_root.join("../../scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+    assert!(
+        script.contains("android/java/dev/rune/*.kt"),
+        "the APK build must compile every Kotlin host file"
+    );
+}
+
 #[test]
 fn apk_version_fields_track_the_workspace_version() {
     let version = workspace_version();

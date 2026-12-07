@@ -225,8 +225,10 @@ static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Write a file only the app's user can read, atomically.
 ///
 /// The temporary file is created with mode 0600 before any bytes are written,
-/// so a crash cannot leave a world-readable partial credential.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// so a crash cannot leave a world-readable partial file. Shared with the
+/// OAuth handshake, whose redirect and outcome files carry a short-lived code
+/// and the sign-in result.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "credential path has no parent")
     })?;
@@ -267,36 +269,14 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use muninn_sync::{BindingId, ProviderKind, Secret};
+    use muninn_sync::Secret;
+
+    use crate::test_support::{credential_key, temp_dir};
 
     use super::*;
 
-    fn temp_state_home(label: &str) -> PathBuf {
-        // One process-wide root, one subdirectory per test label. A nested
-        // per-test helper would just repeat the temp-dir recipe every crate
-        // already has; this keeps the root cleanup explicit and the tests
-        // parallel-safe.
-        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        let root = ROOT.get_or_init(|| {
-            let root = std::env::temp_dir().join(format!(
-                "muninn-android-credential-tests-{}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&root);
-            root
-        });
-        root.join(label)
-    }
-
-    fn binding_key(binding: &str) -> CredentialKey {
-        CredentialKey {
-            provider: ProviderKind::GoogleDrive,
-            binding: BindingId::parse(binding).expect("binding id"),
-        }
-    }
-
     fn key() -> CredentialKey {
-        binding_key("abcdef0123456789")
+        credential_key("abcdef0123456789")
     }
 
     fn token(access: &str) -> TokenSet {
@@ -310,7 +290,7 @@ mod tests {
 
     #[test]
     fn round_trips_without_plaintext_on_disk() {
-        let home = temp_state_home("round-trip");
+        let home = temp_dir("round-trip");
         let store = AndroidCredentialStore::with_key(&home, [7; KEY_LEN]);
         let key = key();
 
@@ -341,7 +321,7 @@ mod tests {
 
     #[test]
     fn empty_access_token_is_refused() {
-        let home = temp_state_home("empty");
+        let home = temp_dir("empty");
         let store = AndroidCredentialStore::with_key(&home, [8; KEY_LEN]);
         let error = store.put(&key(), &token("")).unwrap_err();
         assert!(matches!(error, SyncError::Credentials { .. }));
@@ -355,7 +335,7 @@ mod tests {
 
     #[test]
     fn corrupt_ciphertext_is_a_credentials_error_and_never_panics() {
-        let home = temp_state_home("corrupt");
+        let home = temp_dir("corrupt");
         let store = AndroidCredentialStore::with_key(&home, [9; KEY_LEN]);
         let key = key();
         store.put(&key, &token("access-secret")).unwrap();
@@ -385,7 +365,7 @@ mod tests {
 
     #[test]
     fn a_file_from_another_key_fails_closed() {
-        let home = temp_state_home("other-key");
+        let home = temp_dir("other-key");
         let first = AndroidCredentialStore::with_key(&home, [1; KEY_LEN]);
         let second = AndroidCredentialStore::with_key(&home, [2; KEY_LEN]);
         first.put(&key(), &token("access-secret")).unwrap();
@@ -398,7 +378,7 @@ mod tests {
 
     #[test]
     fn delete_is_idempotent() {
-        let home = temp_state_home("delete");
+        let home = temp_dir("delete");
         let store = AndroidCredentialStore::with_key(&home, [3; KEY_LEN]);
         let key = key();
         store.delete(&key).unwrap();
@@ -414,7 +394,7 @@ mod tests {
     fn credential_files_are_owner_only() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let home = temp_state_home("mode");
+        let home = temp_dir("mode");
         let store = AndroidCredentialStore::with_key(&home, [4; KEY_LEN]);
         let key = key();
         store.put(&key, &token("access-secret")).unwrap();
@@ -432,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_missing_keystore_key_is_a_recoverable_sign_out() {
-        let home = temp_state_home("missing-key");
+        let home = temp_dir("missing-key");
         let Err(error) = AndroidCredentialStore::from_installed_key(&home) else {
             panic!("no key was installed, so the store must not open");
         };
@@ -443,10 +423,10 @@ mod tests {
 
     #[test]
     fn accounts_get_distinct_files() {
-        let home = temp_state_home("accounts");
+        let home = temp_dir("accounts");
         let store = AndroidCredentialStore::with_key(&home, [5; KEY_LEN]);
         let first = key();
-        let second = binding_key("0123456789abcdef");
+        let second = credential_key("0123456789abcdef");
         assert_ne!(
             store.path_for(&first.account()),
             store.path_for(&second.account())
