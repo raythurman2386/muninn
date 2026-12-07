@@ -12,6 +12,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 - **Android Drive sync round-trip** — verified on-device: Connect returned a Play services token and Sync now brought the local vault's files into the phone's app-private vault through Drive's hidden app-data folder.
 
+### Changed
+
+- **Privacy policy** now describes the Android app (app-private vault, uninstall, Auto Backup off) and optional Google Drive sync on Android.
+
 ### Removed
 
 - **Android browser redirect** — the custom-scheme OAuth module, its `AndroidBrowser` queue, the `android_sign_in` hook, the launch-action trigger and the bundled Android client-id constants are gone. Android no longer has a redirect URI, and the crate no longer depends on `url`.
