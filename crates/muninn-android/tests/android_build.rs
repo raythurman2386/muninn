@@ -204,3 +204,29 @@ fn apk_version_fields_track_the_workspace_version() {
         "unexpected versionCode: {printed}"
     );
 }
+
+/// The device checklist in `docs/android.md` must stay on the registered
+/// redirect scheme and client id: a rename would otherwise leave a copy-paste
+/// command that silently misses the manifest's intent filter.
+#[test]
+fn android_docs_keep_the_sync_setup_and_redirect_checklist_in_step() {
+    use muninn_android::{ANDROID_GOOGLE_CLIENT_ID, ANDROID_REDIRECT_SCHEME};
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let docs = std::fs::read_to_string(root.join("docs/android.md")).expect("docs/android.md");
+    for needle in [
+        ANDROID_GOOGLE_CLIENT_ID,
+        ANDROID_REDIRECT_SCHEME,
+        "100 test users",
+        "DEVELOPER_ERROR",
+        "Play App Signing",
+        "files/muninn-state/credentials",
+        "state=bogus&code=fake",
+    ] {
+        assert!(docs.contains(needle), "docs/android.md is missing {needle}");
+    }
+    assert!(
+        docs.contains("## Sync"),
+        "the permanent Sync section is missing"
+    );
+}

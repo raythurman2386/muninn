@@ -1,4 +1,4 @@
-# Mobile parity status — 2026-12-03
+# Mobile parity status — 2026-12-07
 
 This records what the stacked mobile PRs have actually landed and what still
 needs a device or a further slice. It is a status document, not a promise.
@@ -14,6 +14,8 @@ needs a device or a further slice. It is a status document, not a promise.
 | #363 | `mobile/04-visible-actions` | Note/folder overflow buttons; safe-area and keyboard insets |
 | #364 | `mobile/05-pwa` | Installable offline PWA; app-shell service worker; eviction notice |
 | #365 | `mobile/06-android-host` | Native `cdylib` host, app-private vault, Kotlin host, APK build script |
+| #391 | `feat/android-drive-sync-ui` | Native Drive sync stack through stage 7: Android client id, Keystore credentials, custom-scheme OAuth, Drive-only Sync tab and runner |
+| (stacked) | `docs/android-drive-e2e` | Stage 8 device smoke and docs; the cold-start credential-order issue below is reported, not fixed |
 
 ## Comfort criteria (from `04-mobile-ux-requirements.md`)
 
@@ -36,29 +38,55 @@ needs a device or a further slice. It is a status document, not a promise.
 | C15 | Battery-neutral background | No background service exists; compliant by construction |
 | C16 | Accessible text input | Rune InputConnection works upstream; composition/CJK not device-tested |
 
-## Known gap: Android sync
+## Android Drive sync (2026-12-07)
 
-The Android host currently links `muninn-ui` without its `native` feature, so
-it has no sync transports, no credential backend and no OAuth entry point.
-The shared Sync tab is the web twin (GitHub PAT / Drive) but has no runner on
-Android. This is a deliberate slice boundary, not a claim of parity.
+The original gap (no credential backend, no OAuth entry point and no native
+runner) is closed in code. The native host now has:
 
-To close it:
+- an Android Keystore-backed `CredentialStore` (wrapped 32-byte data key, one
+  AES-GCM ciphertext file per account);
+- a custom-scheme OAuth redirect through `RuneActivity`/`MuninnOAuth` and a
+  public-client, secretless code exchange and refresh;
+- a Drive-only Sync tab with Connect / Sync now / Cancel / Disconnect; and
+- a manual native runner over the same `muninn_sync::run_sync` engine, with no
+  foreground service and no background sync.
 
-1. Add an Android `CredentialStore` over the app-private sandbox (Android
-   Keystore via JNI is preferred; a mode-0600 file is the minimal fallback).
-   `keyring` v1 cannot be used — it returns `Error::Invalid("platform")` on
-   Android (`03-android-platform-integration.md`, §2).
-2. Wire a Custom Tab / intent OAuth callback through `RuneActivity` into a
-   native sync runner that calls `muninn_sync::run_sync_with_parts` with a
-   `VaultStore` over the app-private vault.
-3. Drive first; GitHub PAT entry is a small follow-up. Tailscale's host role
-   stays a desktop door.
-4. Add no foreground service in v1: sync runs only while the app is open.
+Device smoke (Pixel 10, Android 17, arm64 release APK signed with the
+registered debug key) on 2026-12-07:
 
-This work cannot be compiled or verified in the research environment: no
-Android SDK, NDK or `kotlinc` is installed, and OAuth needs a registered
-client id. It is the next slice after device verification of #365.
+- Cold launch: no crash; the first frame is the saved theme surface, not pure
+  black.
+- Settings > Sync: the Drive-only card renders Connect, Sync now, Cancel,
+  Disconnect and a readable status line.
+- Disconnect with no token: "Nothing is connected. Local notes were not
+  changed."; notes still open with their text intact.
+- Fake custom-scheme redirect (`state=bogus`): delivered to the running
+  activity without a crash; the UI stayed disconnected and logcat carried no
+  token or redirect URI.
+- Real Google consent: not attempted; it needs an account on the consent
+  screen's test-user list.
+
+**Known blocker from the smoke.** On a cold start the Rust host installs the
+Android sync hooks during `RuneView`'s `nativeInit()`, before
+`RuneActivity` calls `MuninnKeystore.install()`. The hooks capture
+`credentials: None`, so **Connect reports "Credentials unavailable: the
+Android Keystore key is unavailable; sign in again"** even though the
+Keystore install succeeds immediately after. Repro: force-stop, launch,
+Settings > Sync > Connect. Instrumented order:
+`nativeInit` end -> `runeView constructed` -> `keystore install: native=true`.
+Fix the host order (install the key before `nativeInit`, or resolve the
+credential store lazily); stage 8 does not change code.
+
+Remaining manual prerequisites:
+
+- register an Android OAuth client for the release/Play app-signing SHA-1 (the
+  debug SHA-1 above does not cover a Play-installed build);
+- add test users or publish the consent screen, then wait for the new client
+  to activate;
+- run the real-account walkthrough: Connect, consent, Sync now, Drive round-trip.
+
+The app-private vault and view-only phone Board are unchanged; this closes the
+sync gap only.
 
 ## Verification commands
 
@@ -67,5 +95,7 @@ cargo run -p xtask -- check
 cargo run -p xtask -- wasm-check
 bash scripts/web-build.sh muninn-web --out target/web
 python3 web/nginx/csp-hash.py --html target/web/index.html --out /tmp/h --check
-ANDROID_HOME=... ANDROID_NDK_LATEST_HOME=... scripts/android-build.sh --abi arm64-v8a
+cargo test -p muninn-android -p muninn-ui
+ANDROID_HOME=... ANDROID_NDK_LATEST_HOME=... scripts/android-build.sh --release --abi arm64-v8a
+adb install -r target/android/muninn-android/arm64-v8a/muninn-android-arm64-v8a.apk
 ```
