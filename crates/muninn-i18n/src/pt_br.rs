@@ -403,6 +403,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::AndroidSyncErrorSignInInterrupted => {
             "O login do Google foi interrompido ou o código expirou. Toque em Conectar de novo para iniciar um novo login."
         }
+        Key::AndroidSyncErrorGrantExpired => {
+            "A permissão de usuário de teste do Google expira após 7 dias. Toque em Conectar para entrar novamente ou publique a tela de consentimento OAuth para acabar com o consentimento semanal."
+        }
+        Key::AndroidSyncDriveNote => {
+            "O Drive mantém um histórico de commits gerenciado pelo app nos dados privados do Muninn, não em uma pasta visível. Conectar pede acesso ao Google Play services; nenhum token é exibido ou colado. Enquanto a tela de consentimento estiver em Teste, as permissões duram sete dias."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "Esta pasta de cofre não pode ser canonicalizada, então não pode ser vinculada."
         }

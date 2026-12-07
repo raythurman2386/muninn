@@ -108,10 +108,10 @@ fn startup_theme_resources_are_wired() {
     );
 }
 
-/// Stage 9a replaced the custom-scheme redirect with Play services'
-/// `AuthorizationClient`. The manifest must not claim a redirect URI again, and
-/// the Kotlin bridge, its JNI symbol and the no-token logging rule must stay
-/// wired together.
+/// Stage 9b replaced the launch-intent trigger and the custom-scheme redirect
+/// with Play services' `AuthorizationClient` called through JNI. The manifest
+/// must not claim a redirect URI, and the Kotlin bridge, its JNI symbols and
+/// the no-token logging rule must stay wired together.
 #[test]
 fn authorization_client_bridge_is_wired_and_the_redirect_is_gone() {
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -135,9 +135,8 @@ fn authorization_client_bridge_is_wired_and_the_redirect_is_gone() {
             .expect("RuneActivity.kt");
     for needle in [
         "MuninnKeystore.install(this)",
+        "MuninnAuthorization.install(this)",
         "MuninnAuthorization.onActivityResult(this, requestCode, resultCode, data)",
-        "MuninnAuthorization.ACTION_AUTHORIZE_DRIVE",
-        "MuninnAuthorization.authorize(this)",
     ] {
         assert!(
             activity.contains(needle),
@@ -147,6 +146,10 @@ fn authorization_client_bridge_is_wired_and_the_redirect_is_gone() {
     assert!(
         !activity.contains("MuninnOAuth.deliver"),
         "the custom-scheme handshake must leave the runtime path"
+    );
+    assert!(
+        !activity.contains("ACTION_AUTHORIZE_DRIVE"),
+        "the launch-intent trigger must leave the runtime path"
     );
 
     let bridge =
@@ -161,6 +164,8 @@ fn authorization_client_bridge_is_wired_and_the_redirect_is_gone() {
         "getAuthorizationResultFromIntent",
         "nativeInstallAccessToken",
         "nativeAuthorizationFailed",
+        "nativeInstallBridge",
+        "requestFromNative",
         "AuthorizationResult",
     ] {
         assert!(
@@ -234,11 +239,15 @@ if bad:
 
     let jars = crate_root.join("vendor/jar");
     let jar_sums = std::fs::read_to_string(jars.join("SHA256SUMS")).expect("jar SHA256SUMS");
-    {
-        let name = "androidx-collection-1.0.0.jar";
-        assert!(jar_sums.contains(name), "jar SHA256SUMS must pin {name}");
-        assert!(jars.join(name).is_file(), "vendored jar missing: {name}");
-    }
+    let collection_jar = "androidx-collection-1.0.0.jar";
+    assert!(
+        jar_sums.contains(collection_jar),
+        "jar SHA256SUMS must pin {collection_jar}"
+    );
+    assert!(
+        jars.join(collection_jar).is_file(),
+        "vendored jar missing: {collection_jar}"
+    );
     let output = Command::new("python3")
         .current_dir(&jars)
         .args([
@@ -577,12 +586,10 @@ fn apk_version_fields_track_the_workspace_version() {
 /// copy-paste command cannot drift from the build.
 #[test]
 fn android_docs_keep_the_authorization_checklist_in_step() {
-    use muninn_android::ANDROID_GOOGLE_CLIENT_ID;
-
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let docs = std::fs::read_to_string(root.join("docs/android.md")).expect("docs/android.md");
     for needle in [
-        ANDROID_GOOGLE_CLIENT_ID,
+        "39034215624-5eh3qto7g11571gj713u26de8su27nuq",
         "39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm",
         "72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8",
         "A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3",
@@ -592,7 +599,9 @@ fn android_docs_keep_the_authorization_checklist_in_step() {
         "DEVELOPER_ERROR",
         "Play App Signing",
         "files/muninn-state/credentials",
-        "dev.rune.action.AUTHORIZE_DRIVE",
+        "requestFromNative",
+        "seven days",
+        "silently",
     ] {
         assert!(docs.contains(needle), "docs/android.md is missing {needle}");
     }
@@ -600,8 +609,15 @@ fn android_docs_keep_the_authorization_checklist_in_step() {
         docs.contains("## Sync"),
         "the permanent Sync section is missing"
     );
-    assert!(
-        !docs.contains("state=bogus&code=fake"),
-        "the removed redirect is still in the device checklist"
-    );
+    for removed in [
+        "state=bogus&code=fake",
+        "dev.rune.action.AUTHORIZE_DRIVE",
+        "assetlinks.json",
+        "MUNINN_GOOGLE_ANDROID_CLIENT_ID",
+    ] {
+        assert!(
+            !docs.contains(removed),
+            "docs/android.md still carries the removed redirect path ({removed})"
+        );
+    }
 }

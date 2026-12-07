@@ -14,8 +14,9 @@ needs a device or a further slice. It is a status document, not a promise.
 | #363 | `mobile/04-visible-actions` | Note/folder overflow buttons; safe-area and keyboard insets |
 | #364 | `mobile/05-pwa` | Installable offline PWA; app-shell service worker; eviction notice |
 | #365 | `mobile/06-android-host` | Native `cdylib` host, app-private vault, Kotlin host, APK build script |
-| #391 | `feat/android-drive-sync-ui` | Native Drive sync stack through stage 7: Android client id, Keystore credentials, custom-scheme OAuth, Drive-only Sync tab and runner |
-| (stacked) | `docs/android-drive-e2e` | Stage 8 device smoke, docs and the cold-start credential-order fix |
+| #391 | `feat/android-drive-sync-ui` | Native Drive sync foundation: Android client registration, Keystore credentials, Drive-only Sync tab and runner |
+| #394 | `feat/android-drive-access-token` | Stage 9a: Play services `AuthorizationClient` bridge and a zeroizing token holder |
+| (stacked) | `feat/android-drive-access-token` | Stage 9b: access-token-only Connect and renewal, redirect path removed, authorization states rendered, docs settled |
 
 ## Comfort criteria (from `04-mobile-ux-requirements.md`)
 
@@ -45,29 +46,35 @@ runner) is closed in code. The native host now has:
 
 - an Android Keystore-backed `CredentialStore` (wrapped 32-byte data key, one
   AES-GCM ciphertext file per account);
-- ~~a custom-scheme OAuth redirect through `RuneActivity`/`MuninnOAuth` and a
-  public-client, secretless code exchange and refresh;~~ **superseded**: stage
-  9a (#394) replaced the Connect path with Play services'
-  `AuthorizationClient`, which returns the access token on-device with no
-  redirect. The older redirect code remains only for the pre-stage-9a flow;
-- a Drive-only Sync tab with Connect / Sync now / Cancel / Disconnect; and
+- Google authorization through Play services' `AuthorizationClient`, triggered
+  from Rust through the Kotlin bridge's `requestFromNative()`, with no client
+  id, redirect URI or secret in the app;
+- access-token-only persistence (`refresh: None`) with renewal before a run
+  when the token is missing or expires within five minutes;
+- a Drive-only Sync tab that renders **Missing / Ready / Expired / Failed**,
+  with Connect / Sync now / Cancel / Disconnect; and
 - a manual native runner over the same `muninn_sync::run_sync` engine, with no
   foreground service and no background sync.
+
+The old browser-redirect path (`oauth.rs`, `AndroidBrowser`, the launch-action
+trigger, the custom scheme and its client-id constants) is deleted. The
+Android `url` dependency went with it.
 
 Device smoke (Pixel 10, Android 17, arm64 release APK signed with the
 registered debug key) on 2026-12-07:
 
 - Cold launch: no crash; the first frame is the saved theme surface, not pure
   black.
-- Settings > Sync: the Drive-only card renders Connect, Sync now, Cancel,
-  Disconnect and a readable status line.
+- Settings > Sync: the Drive-only card renders the authorization state and
+  Connect / Sync now / Cancel / Disconnect.
 - Disconnect with no token: "Nothing is connected. Local notes were not
   changed."; notes still open with their text intact.
-- Fake custom-scheme redirect, pre-stage-9a (`state=bogus`): delivered to the
-  running activity without a crash; the UI stayed disconnected and logcat
-  carried no token or redirect URI.
-- Real Google consent: not attempted; it needs an account on the consent
-  screen's test-user list.
+- Connect with a listed test user already signed in returned silently through
+  Play services (no consent screen needed while the grant was valid); logcat
+  showed `muninn: Google authorization token installed`, the card moved to
+  Connected and no token string appeared in logcat. Disconnect then removed
+  the credential, showed Missing with the "notes were not deleted" copy, and
+  the open note kept its text.
 
 **Cold-start credential ordering (fixed in code).** The first device smoke
 found that sync hooks were installed during `RuneView`'s `nativeInit()`, before
@@ -75,16 +82,16 @@ found that sync hooks were installed during `RuneView`'s `nativeInit()`, before
 "Credentials unavailable" on a cold start. The host now installs the key
 before constructing `RuneView` and resolves the credential store lazily on
 each operation; unit tests pin both the Kotlin call order and the fail-closed
-path when no key is installed. Re-running Connect on the device is pending a
-device unlock.
+path when no key is installed.
 
 Remaining manual prerequisites:
 
-- register an Android OAuth client for the release/Play app-signing SHA-1 (the
-  debug SHA-1 above does not cover a Play-installed build);
-- add test users or publish the consent screen, then wait for the new client
-  to activate;
-- run the real-account walkthrough: Connect, consent, Sync now, Drive round-trip.
+- keep the debug and Play-app-signing Android clients registered against the
+  certificate each build actually uses;
+- add test users or publish the consent screen; under Testing, test-user
+  grants expire after seven days, so weekly re-consent is expected;
+- run the real-account walkthrough: Connect, consent, Sync now, Drive
+  round-trip.
 
 The app-private vault and view-only phone Board are unchanged; this closes the
 sync gap only.

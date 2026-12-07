@@ -87,6 +87,10 @@ open class RuneActivity : Activity() {
         // with "credentials unavailable". A Keystore failure means "signed
         // out, sign in again" — never a crash or a stopped note UI.
         runCatching { MuninnKeystore.install(this) }
+        // Stage 9b: Rust asks this bridge for a Drive token through JNI. The
+        // activity is registered before native init so the first Connect can
+        // reach Play services; the bridge itself keeps only a weak reference.
+        runCatching { MuninnAuthorization.install(this) }
         runeView = RuneView(this, nativeLibraryName())
         // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
         // compositor a beat before uncovering the surface. `onFirstFrame`
@@ -116,37 +120,6 @@ open class RuneActivity : Activity() {
             )
         }
 
-        handleMuninnIntent(intent)
-    }
-
-    /**
-     * Muninn patch: a `singleTop` launch reuses the running activity, where a
-     * stage-9a authorization trigger arrives. Google's answer now comes back
-     * through `startIntentSenderForResult`, not a custom-scheme intent, so
-     * nothing here writes redirect files.
-     */
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleMuninnIntent(intent)
-    }
-
-    /** Stage 9a test/entry hook for the Play services authorization bridge. */
-    private fun handleMuninnIntent(intent: Intent?) {
-        if (intent?.action != MuninnAuthorization.ACTION_AUTHORIZE_DRIVE) return
-        // Resolving the GMS types can throw NoClassDefFoundError on a device
-        // without Play services. The bridge's contract is a readable state and
-        // a retry, never a crash in the note UI.
-        runCatching { MuninnAuthorization.authorize(this) }
-            .onFailure { logAuthorizationUnavailable(it) }
-    }
-
-    /**
-     * Token-free diagnostic for a bridge failure. Only the exception class is
-     * logged: a message could in principle carry request material.
-     */
-    private fun logAuthorizationUnavailable(error: Throwable) {
-        Log.w("Muninn", "Google authorization unavailable: ${error.javaClass.name}")
     }
 
     override fun onResume() {

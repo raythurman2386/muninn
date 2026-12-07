@@ -4,7 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.IntentSender
 import android.os.SystemClock
-import android.widget.Toast
+import java.lang.ref.WeakReference
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -26,7 +26,7 @@ import com.google.android.gms.common.api.Scope
  * The token goes straight to Rust through [nativeInstallAccessToken]; it is
  * never logged, written to a file or placed in an Intent. Failures (cancel,
  * missing/outdated Play services, `DEVELOPER_ERROR`, no network) become a
- * readable status in Rust plus a short toast; nothing here crashes the
+ * readable status in Rust that the Sync tab renders; nothing here crashes the
  * activity, and a failed attempt can be retried.
  *
  * The scope is the value of the server client's `DriveScopes.DRIVE_APPDATA`
@@ -35,11 +35,18 @@ import com.google.android.gms.common.api.Scope
  * supported spelling. See `vendor/aar/README.md`.
  */
 object MuninnAuthorization {
-    /** Intent action that asks the activity to attempt authorization now. */
-    const val ACTION_AUTHORIZE_DRIVE: String = "dev.rune.action.AUTHORIZE_DRIVE"
-
     /** Request code for the consent `PendingIntent`. */
     const val REQUEST_CODE: Int = 0x5256
+
+    /**
+     * The running activity, kept weakly. Rust calls [requestFromNative] from a
+     * sync worker; the consent screen and its result need the activity, but
+     * the worker must not keep it alive after a configuration change.
+     */
+    private var activityRef: WeakReference<Activity>? = null
+
+    /** Whether the native side holds this object and can call back into it. */
+    private var bridgeInstalled: Boolean = false
 
     private const val DRIVE_APPDATA_SCOPE: String =
         "https://www.googleapis.com/auth/drive.appdata"
@@ -47,7 +54,7 @@ object MuninnAuthorization {
     /**
      * `AuthorizationResult` carries no expiry and the access token is opaque
      * (`ya29...`), so assume Google's usual one hour minus a safety margin.
-     * The sync slice refreshes before this instant rather than mid-request.
+     * Android reauthorizes before this instant rather than refreshing mid-run.
      */
     private const val TOKEN_LIFETIME_MILLIS: Long = 55L * 60L * 1000L
 
@@ -56,6 +63,35 @@ object MuninnAuthorization {
 
     @Volatile
     private var inFlightSince: Long = 0L
+
+    /**
+     * Register the activity and hand Rust a handle to this bridge.
+     *
+     * Called once from [RuneActivity.onCreate], before Rune's native init, so
+     * the sync worker can ask for authorization through
+     * [nativeInstallBridge] instead of a launch intent.
+     */
+    fun install(activity: Activity) {
+        activityRef = WeakReference(activity)
+        if (!bridgeInstalled) {
+            bridgeInstalled = runCatching { nativeInstallBridge(this) }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Entry point Rust calls through JNI. The worker runs off the UI thread,
+     * so move the actual request onto the activity's thread; Play services
+     * returns silently when the grant is still valid or opens its consent
+     * screen when it is not.
+     */
+    fun requestFromNative() {
+        val activity = activityRef?.get()
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            fail("Google sign-in needs the app window; reopen Muninn and try again.")
+            return
+        }
+        activity.runOnUiThread { authorize(activity) }
+    }
 
     /** Ask Play services for a Drive app-data token, resolving consent if needed. */
     fun authorize(activity: Activity) {
@@ -68,7 +104,7 @@ object MuninnAuthorization {
                 .setRequestedScopes(listOf(Scope(DRIVE_APPDATA_SCOPE)))
                 .build()
         } catch (_: Throwable) {
-            fail(activity, "Could not build the Google authorization request.")
+            fail("Could not build the Google authorization request.")
             return
         }
 
@@ -85,17 +121,17 @@ object MuninnAuthorization {
                     try {
                         resolveOrDeliver(activity, result)
                     } catch (error: Throwable) {
-                        fail(activity, describe(error))
+                        fail(describe(error))
                     }
                 }
-                .addOnFailureListener { error -> fail(activity, describe(error)) }
+                .addOnFailureListener { error -> fail(describe(error)) }
         } catch (error: Throwable) {
             // Catch Throwable, not Exception: a missing optional Play services
             // class arrives as NoClassDefFoundError, and stage 9a's contract is
             // a readable retryable state rather than a process crash. The
             // class name (and a linkage error's missing-class message) is the
             // diagnostic; it never contains token material.
-            fail(activity, unavailable(error))
+            fail(unavailable(error))
         }
     }
 
@@ -113,14 +149,14 @@ object MuninnAuthorization {
     ): Boolean {
         if (requestCode != REQUEST_CODE) return false
         if (resultCode != Activity.RESULT_OK || data == null) {
-            fail(activity, "Google sign-in was cancelled.")
+            fail("Google sign-in was cancelled.")
             return true
         }
         val result = try {
             Identity.getAuthorizationClient(activity.applicationContext)
                 .getAuthorizationResultFromIntent(data)
         } catch (error: Throwable) {
-            fail(activity, describe(error))
+            fail(describe(error))
             return true
         }
         deliver(activity, result)
@@ -134,7 +170,7 @@ object MuninnAuthorization {
         }
         val pending = result.pendingIntent
         if (pending == null) {
-            fail(activity, "Google returned no consent screen to open.")
+            fail("Google returned no consent screen to open.")
             return
         }
         try {
@@ -148,16 +184,16 @@ object MuninnAuthorization {
                 0,
             )
         } catch (_: IntentSender.SendIntentException) {
-            fail(activity, "Could not open the Google consent screen.")
+            fail("Could not open the Google consent screen.")
         } catch (_: Throwable) {
-            fail(activity, "Could not open the Google consent screen.")
+            fail("Could not open the Google consent screen.")
         }
     }
 
     private fun deliver(activity: Activity, result: AuthorizationResult) {
         val token = result.accessToken
         if (token.isNullOrEmpty()) {
-            fail(activity, "Google returned no access token.")
+            fail("Google returned no access token.")
             return
         }
         val expiresAtMillis = System.currentTimeMillis() + TOKEN_LIFETIME_MILLIS
@@ -168,17 +204,15 @@ object MuninnAuthorization {
         }
         inFlightSince = 0L
         if (!accepted) {
-            fail(activity, "The app could not hold the Google token; try again.")
+            fail("The app could not hold the Google token; try again.")
         }
     }
 
-    private fun fail(activity: Activity, detail: String) {
+    private fun fail(detail: String) {
         inFlightSince = 0L
-        // Rust owns the durable status the sync UI reads in the next slice.
+        // Rust owns the durable status the Sync tab renders; keep the bridge
+        // token-free and silent, with no transient toast to duplicate it.
         runCatching { nativeAuthorizationFailed(detail) }
-        // A toast is the only UI this bridge has before the Sync tab is wired;
-        // it is deliberately token-free and disappears on its own.
-        runCatching { Toast.makeText(activity, detail, Toast.LENGTH_LONG).show() }
     }
 
     private fun unavailable(error: Throwable): String {
@@ -209,6 +243,15 @@ object MuninnAuthorization {
                 "Google sign-in failed (code ${error.statusCode}); try again."
         }
     }
+
+    /**
+     * `MuninnAuthorization.nativeInstallBridge(MuninnAuthorization): boolean`
+     *
+     * Rust keeps one global reference to this object and calls
+     * [requestFromNative] on it. Repeat installs are harmless.
+     */
+    @JvmStatic
+    private external fun nativeInstallBridge(bridge: MuninnAuthorization): Boolean
 
     /**
      * `MuninnAuthorization.nativeInstallAccessToken(String, long): boolean`

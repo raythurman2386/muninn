@@ -414,6 +414,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::AndroidSyncErrorSignInInterrupted => {
             "La connexion Google a été interrompue ou son code a expiré. Appuyez de nouveau sur Connecter pour recommencer."
         }
+        Key::AndroidSyncErrorGrantExpired => {
+            "L’autorisation de test utilisateur Google expire après 7 jours. Appuyez sur Connecter pour vous reconnecter, ou publiez l’écran de consentement OAuth pour arrêter le consentement hebdomadaire."
+        }
+        Key::AndroidSyncDriveNote => {
+            "Drive conserve un historique de validations géré par l’application dans les données privées de Muninn, pas dans un dossier visible. Connecter demande l’accès à Google Play services ; aucun jeton n’est affiché ni collé. Tant que l’écran de consentement est en mode Test, les autorisations durent sept jours."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "Le dossier de ce coffre ne peut pas être résolu en chemin canonique\u{a0}; il ne peut donc pas être lié à la synchronisation."
         }

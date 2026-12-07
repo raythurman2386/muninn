@@ -407,6 +407,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::AndroidSyncErrorSignInInterrupted => {
             "El inicio de sesión de Google se interrumpió o su código caducó. Pulsa Conectar de nuevo para iniciar una sesión nueva."
         }
+        Key::AndroidSyncErrorGrantExpired => {
+            "El permiso de usuario de prueba de Google caduca a los 7 días. Pulsa Conectar para iniciar sesión de nuevo, o publica la pantalla de consentimiento de OAuth para dejar de repetir el consentimiento cada semana."
+        }
+        Key::AndroidSyncDriveNote => {
+            "Drive guarda un historial de confirmaciones gestionado por la app en los datos privados de Muninn, no en una carpeta visible. Conectar pide acceso a Google Play services; no se muestra ni se pega ningún token. Mientras la pantalla de consentimiento esté en Pruebas, los permisos duran siete días."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "Esta carpeta de bóveda no se puede canonicalizar, así que no se puede vincular."
         }

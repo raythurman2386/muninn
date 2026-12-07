@@ -2,9 +2,10 @@
 //!
 //! `MuninnAuthorization.kt` asks Google Play services'
 //! `AuthorizationClient` for a Drive `drive.appdata` token and passes it to
-//! the crate's private `jni` module, which calls [`install`]. The sync slice in the next stage
-//! reads [`access_token`] / [`state`]; this stage only stores the token so it
-//! can be exercised on a device without rewiring the engine.
+//! the crate's private `jni` module, which calls [`install`]. The Android sync host reads
+//! [`access_token`] / [`expires_at`] after [`begin_attempt`] and stores the
+//! resulting `TokenSet` in the Keystore-backed credential store; this holder is
+//! only the hand-off between Kotlin and Rust.
 //!
 //! The access token is opaque and short-lived, so it lives in a process-wide
 //! `Zeroizing<String>` and is never written to disk, put in settings or logged
@@ -83,6 +84,9 @@ pub enum AuthorizationState {
 struct Holder {
     token: Option<AuthorizedToken>,
     error: Option<String>,
+    /// One per successful install, so a caller can tell a token that arrived
+    /// after its own request from an older one it already held.
+    generation: u64,
 }
 
 fn holder() -> &'static Mutex<Holder> {
@@ -149,7 +153,42 @@ pub fn install(access_token: &str, expires_at_millis: i64) -> bool {
         expires_at,
     });
     holder.error = None;
+    holder.generation = holder.generation.wrapping_add(1);
     true
+}
+
+/// Start an authorization attempt the host will wait on.
+///
+/// Clears the previous attempt's failure but keeps any still-valid token, so a
+/// cancelled re-consent does not sign a working session out. The returned
+/// generation is the value [`generation`] must move past before a caller may
+/// treat a token as this attempt's answer.
+pub fn begin_attempt() -> u64 {
+    let mut holder = holder()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    holder.error = None;
+    holder.generation
+}
+
+/// How many tokens this process has installed. Only equality is meaningful.
+#[must_use]
+pub fn generation() -> u64 {
+    holder()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .generation
+}
+
+/// The last attempt's token-free failure, independent of whether an earlier
+/// valid token still hides it from [`state`].
+#[must_use]
+pub fn last_error() -> Option<String> {
+    holder()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .error
+        .clone()
 }
 
 /// Record a token-free failure for the UI. A still-valid earlier token is kept
@@ -355,6 +394,23 @@ mod tests {
         .expect("token installed");
         assert!(!token.contains("super-secret"), "{token}");
         assert!(token.contains("<redacted>"), "{token}");
+        clear();
+    }
+
+    #[test]
+    fn an_attempt_clears_its_error_and_a_new_install_moves_the_generation() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        clear();
+        fail("old failure");
+        let before = begin_attempt();
+        assert_eq!(last_error(), None, "a new attempt forgets the old failure");
+        assert_eq!(generation(), before, "no token has arrived yet");
+        let future = millis(SystemTime::now()) as i64 + 60_000;
+        assert!(install("ya29.after-attempt", future));
+        assert_eq!(generation(), before.wrapping_add(1));
+        assert_eq!(last_error(), None);
         clear();
     }
 

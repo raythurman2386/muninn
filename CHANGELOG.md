@@ -8,7 +8,11 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Added
 
-- **Android Google authorization** — Drive sign-in now uses Google Identity Services' `AuthorizationClient` from Play services instead of a custom-scheme OAuth redirect. Play services matches the app by package and signing SHA-1, so no client id, redirect URI or secret is passed in code; the access token and a conservative expiry land in a zeroizing in-memory holder, ready for the sync slice. The build vendors the minimal Play services AARs plus `androidx.collection` and verifies them with SHA-256. The old browser flow stays compiled but unreachable until the sync slice removes it.
+- **Android Google authorization** — Drive sign-in now uses Google Identity Services' `AuthorizationClient` from Play services. Play services matches the app by package and signing SHA-1, so no client id, redirect URI or secret is passed in code. Rust triggers the Kotlin bridge through JNI (`requestFromNative`), then stores the access token and its conservative expiry in the Keystore-backed credential store with `refresh: None`. Before a run, a missing or nearly expired token is reauthorized (silently when Play services can, with consent when it must); if the engine reaches its refresh path with no refresh token it fails closed with readable copy. The Sync tab renders Missing / Ready / Expired / Failed instead of a transient toast. The build vendors the minimal Play services AARs plus `androidx.collection` and verifies them with SHA-256.
+
+### Removed
+
+- **Android browser redirect** — the custom-scheme OAuth module, its `AndroidBrowser` queue, the `android_sign_in` hook, the launch-action trigger and the bundled Android client-id constants are gone. Android no longer has a redirect URI, and the crate no longer depends on `url`.
 
 ### Fixed
 

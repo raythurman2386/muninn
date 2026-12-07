@@ -258,9 +258,7 @@ static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Write a file only the app's user can read, atomically.
 ///
 /// The temporary file is created with mode 0600 before any bytes are written,
-/// so a crash cannot leave a world-readable partial file. Shared with the
-/// OAuth handshake, whose redirect and outcome files carry a short-lived code
-/// and the sign-in result.
+/// so a crash cannot leave a world-readable partial file.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "credential path has no parent")

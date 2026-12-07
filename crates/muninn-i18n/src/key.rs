@@ -296,6 +296,8 @@ keys! {
     AndroidSyncErrorClientMismatch => "sync.android.error.client_mismatch",
     AndroidSyncErrorConsentUnverified => "sync.android.error.consent_unverified",
     AndroidSyncErrorSignInInterrupted => "sync.android.error.sign_in_interrupted",
+    AndroidSyncErrorGrantExpired => "sync.android.error.grant_expired",
+    AndroidSyncDriveNote => "sync.android.drive.note",
     SyncErrorVaultNotCanonical => "sync.error.vault_not_canonical",
     SyncErrorGithubScope => "sync.error.github_scope",
     SyncErrorLoopbackPort => "sync.error.loopback_port",

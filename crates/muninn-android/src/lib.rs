@@ -7,12 +7,11 @@
 //! Settings is the durable copy. See `docs/research/android/05-mobile-plan.md`.
 //!
 //! Deliberately absent here: desktop tray/autostart/self-update and the shared
-//! native UI. Google authorization now goes through Play services'
+//! native UI. Google authorization goes through Play services'
 //! `AuthorizationClient` on the Kotlin side ([`authorization`] holds the
-//! result); the older browser redirect and public-client sign-in remain in
-//! [`oauth`] until the sync slice that consumes the new token lands. The
-//! credential store lives in [`credentials`]; the app initializer installs it
-//! as the shared UI's [`AndroidSyncHooks`].
+//! result); `jni` asks the Kotlin bridge for a fresh token, and the
+//! credential store in [`credentials`] keeps it encrypted at rest. The app
+//! initializer installs both as the shared UI's [`AndroidSyncHooks`].
 
 #![deny(unsafe_code)]
 
@@ -25,26 +24,16 @@ use std::sync::Arc;
 
 #[cfg(any(target_os = "android", test))]
 use muninn_core::StateHome;
-use muninn_sync::{
-    CredentialKey, CredentialStore, DriveClient, ProviderKind, SignInEvents, SyncError, TokenSet,
-};
-use muninn_ui::android_sync::{AndroidSignInJob, AndroidSyncHooks};
+use muninn_sync::{CredentialStore, Secret, SyncError, TokenSet};
+use muninn_ui::android_sync::{AndroidAuthorizeJob, AndroidSyncHooks};
 use muninn_ui::fonts::{FAMILIES, FONTS};
 #[cfg(target_os = "android")]
 use muninn_ui::state_home;
 use muninn_ui::{Settings, State, on_key, poll, view};
 use rune::AppSpec;
 
-pub mod clients;
-pub use clients::{
-    ANDROID_GOOGLE_CLIENT_ID, ANDROID_REDIRECT_SCHEME, ClientIdError, android_client_id,
-};
-
 pub mod credentials;
 pub use credentials::{AndroidCredentialStore, LazyAndroidCredentialStore};
-
-pub mod oauth;
-pub use oauth::{AndroidBrowser, AndroidRedirect, android_sign_in, take_pending_url};
 
 pub mod authorization;
 pub use authorization::AuthorizationState;
@@ -195,22 +184,26 @@ fn init() -> State {
     }
     // Drive sign-in and sync are optional: a Keystore that cannot unwrap its
     // data key leaves sync disconnected in the UI, never a crash at boot.
-    let oauth_dir = files.join(oauth::OAUTH_DIR);
-    if let Err(error) = fs::create_dir_all(&oauth_dir) {
-        eprintln!("muninn: could not create {}: {error}", oauth_dir.display());
-    }
-    install_android_sync(&state_home, &oauth_dir);
+    install_android_sync(&state_home);
     let settings = Settings::load_from(&config_home);
-    State::with_settings(root, state_home, config_home, settings)
+    let mut state = State::with_settings(root, state_home, config_home, settings);
+    // Render the durable token, not just this process's first attempt.
+    state.refresh_android_authorization();
+    state
 }
+
+/// How long one authorization attempt may wait for Play services' answer.
+const AUTHORIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// How often the authorization worker checks the hand-off holder.
+const AUTHORIZE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Install the shared UI's Drive-only sync surface with this host's seams.
 ///
-/// Everything here is public client material: the Android OAuth client has no
-/// secret, and Google identifies the app by package name and signing
-/// certificate. No token is read here; the credential store is opened lazily
-/// and only handed to the sign-in and run paths.
-fn install_android_sync(state_home: &Path, redirect_dir: &Path) {
+/// Google identifies the app by package name and signing certificate; no
+/// client id, redirect URI or secret is passed. No token is read here; the
+/// credential store is opened lazily and only handed to the authorization and
+/// run paths.
+fn install_android_sync(state_home: &Path) {
     // Resolve the Keystore key on each operation: hooks are installed before
     // the activity can hand us the key, so capturing a store here would make
     // Connect fail forever on a cold start. Failures still fail closed.
@@ -218,70 +211,57 @@ fn install_android_sync(state_home: &Path, redirect_dir: &Path) {
         Some(Arc::new(LazyAndroidCredentialStore::new(state_home)));
     muninn_ui::android_sync::install(AndroidSyncHooks {
         credentials,
-        client_id: android_hook_client_id,
-        redirect_dir: redirect_dir.to_path_buf(),
         drive_api: "https://www.googleapis.com".to_owned(),
         drive_upload: "https://www.googleapis.com/upload".to_owned(),
         drive_oauth: "https://oauth2.googleapis.com".to_owned(),
-        drive_auth: muninn_sync::GOOGLE_AUTH_BASE.to_owned(),
         transport: None,
-        sign_in: Arc::new(android_sign_in_hook),
+        authorize: Arc::new(android_authorize_hook),
     });
 }
 
-fn android_hook_client_id() -> Result<String, String> {
-    android_client_id("").map_err(|error| error.to_string())
-}
-
-/// The host's browser sign-in: a Custom Tab through [`oauth::android_sign_in`].
+/// Ask Play services for a Drive token and turn the hand-off into a `TokenSet`.
 ///
-/// The token is written to the credential store inside the shared flow before
-/// Google's tab reports success. The URL is queued by [`AndroidBrowser`] and
-/// opened by the poll wrapper, never here.
-fn android_sign_in_hook(
-    job: AndroidSignInJob,
-    events: &mut dyn SignInEvents,
-) -> Result<TokenSet, SyncError> {
-    static SLEEPER: muninn_sync::RealSleeper = muninn_sync::RealSleeper;
-    let transport = muninn_sync::ReqwestTransport::production()?;
-    let client = DriveClient {
-        api_base: job.drive_api,
-        upload_base: job.drive_upload,
-        oauth_base: job.drive_oauth,
-        auth_base: job.drive_auth,
-        transport: &transport,
-        cancel: job.cancel,
-        sleeper: &SLEEPER,
-        request_timeout: std::time::Duration::from_secs(30),
-    };
-    let redirect = AndroidRedirect::new(job.redirect_dir);
-    let browser = AndroidBrowser;
-    let key = CredentialKey {
-        provider: ProviderKind::GoogleDrive,
-        binding: job.binding,
-    };
-    android_sign_in(
-        &client,
-        job.credentials.as_ref(),
-        &key,
-        &job.client_id,
-        &redirect,
-        &browser,
-        events,
-    )
-}
-
-/// `poll`, plus opening any consent URL the sign-in worker queued.
-///
-/// The wrapper is deliberately tiny: `muninn_ui::poll` owns every other
-/// per-frame behaviour, and this only hands the Custom Tab opener a URL that
-/// is never logged.
-fn poll_with_oauth(state: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
-    let changed = poll(state, t, tx);
-    while let Some(url) = take_pending_url() {
-        let _ = tx.open_url(&url);
+/// `MuninnAuthorization` never yields a refresh token, so the stored set has
+/// `refresh: None` and an absolute expiry. The token is read from the
+/// zeroizing holder exactly once and moved into `Secret`; it is never logged.
+fn android_authorize_hook(job: AndroidAuthorizeJob) -> Result<TokenSet, SyncError> {
+    let before = authorization::begin_attempt();
+    crate::jni::request_authorization().map_err(|detail| SyncError::Auth { detail })?;
+    let deadline = std::time::Instant::now() + AUTHORIZE_TIMEOUT;
+    loop {
+        job.cancel.check()?;
+        if authorization::generation() != before {
+            let now = std::time::SystemTime::now();
+            let Some(access) = authorization::access_token(now) else {
+                return Err(SyncError::Auth {
+                    detail: "Google returned a token that had already expired; try again."
+                        .to_owned(),
+                });
+            };
+            let Some(expires_at) = authorization::expires_at(now) else {
+                return Err(SyncError::Auth {
+                    detail: "Google returned a token with no expiry; try again.".to_owned(),
+                });
+            };
+            let expires_unix_ms = expires_at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or(0);
+            return Ok(TokenSet {
+                access: Secret::new(access.as_str().to_owned()),
+                refresh: None,
+                expires_unix_ms: Some(expires_unix_ms),
+                account: String::new(),
+            });
+        }
+        if let Some(detail) = authorization::last_error() {
+            return Err(SyncError::Auth { detail });
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(SyncError::Timeout { mutation: false });
+        }
+        std::thread::sleep(AUTHORIZE_POLL);
     }
-    changed
 }
 
 /// Entry point invoked by `rune::android_main!` through `JNI_OnLoad`.
@@ -292,7 +272,7 @@ pub fn start() {
         // Phones define their own floor; the desktop's 840 pt minimum would
         // letterbox a 360 dp viewport.
         min_size: None,
-        poll: Some(poll_with_oauth),
+        poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Muninn", (360.0, 800.0), init, view)
     };
@@ -301,7 +281,7 @@ pub fn start() {
 
 rune::android_main!(start);
 
-/// Small test fixtures shared by the credential and OAuth modules: one
+/// Small test fixtures shared by the credential module: one
 /// process-wide temp root and one Drive credential key. Keeping them here
 /// avoids the same helper being cloned per module.
 #[cfg(test)]

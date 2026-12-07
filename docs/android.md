@@ -28,8 +28,9 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   Play services
   matches the installed package and signing certificate to its Android OAuth
   client, returns the access token on-device, and the Kotlin bridge hands it to
-  a zeroizing Rust holder. No client id, redirect URI or client secret is
-  passed by the app.
+  a zeroizing Rust holder; Connect then stores it in the Keystore-backed
+  credential store with no refresh token. No client id, redirect URI or client
+  secret is passed by the app.
 - A signed debug APK build script, `scripts/android-build.sh`, using the NDK,
   Kotlin, `aapt2`, `d8`, `zipalign` and `apksigner` directly (no Gradle). The
   four Play services AARs the identity API needs are vendored under
@@ -87,20 +88,82 @@ background service. It is the shared UI's Android surface
 engine as the desktop, with the app-private vault as the store. GitHub PAT and
 the Tailscale host stay desktop/browser doors in this slice.
 
-The tab renders the store name, a status line, and **Connect / Sync now /
-Cancel / Disconnect**. Disconnect removes the binding and its credential only;
-local notes and the Drive copy are untouched.
+The tab renders the store name, the authorization state, a status line, and
+**Connect / Sync now / Cancel / Disconnect**. The state row is one of
+**Missing**, **Ready**, **Expired** or **Failed**; a failure carries readable
+copy instead of a transient toast. Disconnect removes the binding and its
+credential only; local notes and the Drive copy are untouched.
+
+### Authorization with Play services
+
+Google does not accept a redirect URI for an Android OAuth client in 2026, and
+an HTTPS App Link would need a Web client plus a verified domain. Muninn
+therefore uses Google Identity Services' `AuthorizationClient` from Play
+services and passes **no client id, no redirect URI and no secret**:
+
+1. `MuninnAuthorization.authorize(activity)` builds an `AuthorizationRequest`
+   with one scope, `https://www.googleapis.com/auth/drive.appdata` (the value
+   of the server client's `DriveScopes.DRIVE_APPDATA`; the Android artifacts do
+   not ship that class).
+2. `Identity.getAuthorizationClient(activity.applicationContext).authorize(request)`
+   returns a `Task<AuthorizationResult>`. Play services silently returns a
+   token when the grant is still valid; when it needs consent the result
+   carries a `PendingIntent`, which `RuneActivity` launches with
+   `startIntentSenderForResult` and routes back through
+   `getAuthorizationResultFromIntent`.
+   The **Context** overload is deliberate. The Activity overload registers a
+   connectionless lifecycle helper, and Play services then resolves
+   `androidx.fragment.app.FragmentActivity`; `RuneActivity` is a plain
+   `android.app.Activity` with no AndroidX, so the Activity overload fails with
+   `NoClassDefFoundError` before consent. The Context form returns the same
+   consent `PendingIntent` while the Activity still launches it and receives
+   the result.
+3. `RuneActivity.onCreate` calls `MuninnAuthorization.install(this)` before
+   Rune's native init. That hands Rust one global reference to the Kotlin
+   object (`nativeInstallBridge`). A Connect or renewal calls the object's
+   `requestFromNative()` through JNI; the bridge posts the request to the UI
+   thread, so the sync worker never touches the activity directly.
+4. On success the bridge computes a conservative expiry (55 minutes; the
+   result carries no expiry and the token is opaque) and calls
+   `nativeInstallAccessToken`. Rust copies it into a process-wide
+   `Zeroizing<String>` (`crates/muninn-android/src/authorization.rs`) and
+   `android_authorize_hook` turns it into a `TokenSet` with `refresh: None`.
+   The token is read once and stored in the Keystore-backed credential store;
+   it never reaches a log, a setting or the vault.
+5. Cancel, no network, missing/outdated Play services and `DEVELOPER_ERROR`
+   become a token-free status in Rust, which the Sync tab renders. The bridge
+   catches its own exceptions; it never crashes the activity, and a failed
+   attempt can be retried.
+
+The manifest keeps no `VIEW`/`BROWSABLE` filter and no OAuth scheme. Play
+services adds its required manifest entries (`com.google.android.gms.version`
+and its activities) at build time from the vendored AARs.
+
+### Renewal: access token only
+
+Android authorization returns an access token, not a refresh token. Before
+every run, `android_sync_now` reads the stored token and reauthorizes when it
+is missing or expires within **five minutes**. `AuthorizationClient` is called
+again: silently when the grant is still valid, with Google's consent screen
+when it is not. The new token and expiry replace the stored one.
+
+If the token expires *during* a run and the engine reaches its refresh path,
+there is no refresh token to send; the run fails closed with the weekly
+re-consent copy rather than panicking. The web token endpoint is never called
+from Android. Consent-screen Testing audiences issue grants for **seven days**
+to test users, so expect to tap Connect about once a week while the screen is
+in Testing. Publishing the consent screen removes that weekly limit.
 
 ### Build signing requirement
 
 The Android OAuth client is public: it has no secret, and Play services
 matches the package name `com.muninn.android` plus the signing certificate's
-SHA-1. The app passes neither the client id nor a redirect URI; the identity of
-the installed APK selects the client.
+SHA-1. The identity of the installed APK selects the client; app code never
+reads a client id or certificate.
 
 Two Android clients are registered for this project:
 
-| Build | Client id | SHA-1 |
+| Build | Client id (registration only) | SHA-1 |
 | --- | --- | --- |
 | debug / sideload | `39034215624-5eh3qto7g11571gj713u26de8su27nuq.apps.googleusercontent.com` | `A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3` |
 | Play-installed | `39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm.apps.googleusercontent.com` | `72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8` |
@@ -114,11 +177,11 @@ Two Android clients are registered for this project:
   which is not the upload key. That is why the Play-installed client uses the
   Play SHA-1. Never assume the debug or upload SHA-1 covers a Play build, and
   do not hardcode either certificate in the app.
+- `apps.googleusercontent.com` appears in this document only as the
+  registration name Google shows in the Cloud console; the app does not pass
+  it.
 
-The legacy browser path in `crates/muninn-android/src/clients.rs` still carries
-the debug client id and `MUNINN_GOOGLE_ANDROID_CLIENT_ID` until the sync slice
-removes it. The `AuthorizationClient` bridge does not read either; the Desktop
-client id and secret are unchanged.
+The desktop client id and secret are unchanged and are not used on Android.
 
 ### Registering a client for a different key or Play App Signing
 
@@ -126,20 +189,21 @@ client id and secret are unchanged.
 2. Configure the OAuth consent screen (External). While it is in **Testing**,
    only listed test users can sign in; Google allows 100 test users while the
    screen is in Testing. Publish it to lift the limit. Keep the privacy-policy
-   URL current. Under Testing, test-user refresh/authorization grants expire
-   after 7 days, so re-consent weekly.
+   URL current. Under Testing, test-user grants expire after **seven days**, so
+   expect a silent or consent reauthorization weekly.
 3. Create credentials → OAuth client ID → **Android**. Package name
    `com.muninn.android`; SHA-1 from the signing key that will actually install
-   the APK (debug, upload, or Play app-signing). No redirect URI exists for an
-   Android client.
+   the APK (debug, upload, or Play app-signing). An Android client has no
+   redirect URI to enter.
 4. Add every tester under Consent screen → Test users, then wait for the new
    client to activate. New clients can take minutes to hours.
 
 ### Activation delay and `DEVELOPER_ERROR` / code 10
 
 A newly created Android client can take minutes to hours to become usable.
-If sign-in fails with `DEVELOPER_ERROR` (Play may report code 10), the client
-is not active yet or package/signing SHA-1 does not match the installed APK:
+If authorization fails with `DEVELOPER_ERROR` (Play may report code 10), the
+client is not active yet or package/signing SHA-1 does not match the installed
+APK:
 
 - confirm the package is `com.muninn.android`;
 - compare the SHA-1 printed by the build with the client's registered SHA-1;
@@ -149,72 +213,16 @@ If the consent screen is in Testing, also confirm the account is a listed test
 user. Google's `access_denied` / "unverified app" page is a test-user or
 verification problem, not an app crash.
 
-### Authorization with Play services
-
-Google no longer accepts a custom-scheme or loopback redirect for an Android
-OAuth client, and an HTTPS App Link would require a Web client that Google
-policy does not allow native apps to use. Stage 9a therefore removed the
-custom-scheme intent filter and uses Google Identity Services'
-`AuthorizationClient`:
-
-1. `MuninnAuthorization.authorize(activity)` builds an `AuthorizationRequest`
-   with one scope, `https://www.googleapis.com/auth/drive.appdata` (the value
-   of the server client's `DriveScopes.DRIVE_APPDATA`; the Android artifacts do
-   not ship that class).
-2. `Identity.getAuthorizationClient(activity.applicationContext).authorize(request)`
-   returns a `Task<AuthorizationResult>`. If Google needs consent, the result
-   carries a `PendingIntent`; `RuneActivity` launches it with
-   `startIntentSenderForResult` and routes the result back through
-   `getAuthorizationResultFromIntent`.
-   The **Context** overload is deliberate. The Activity overload registers a
-   connectionless lifecycle helper, and Play services then resolves
-   `androidx.fragment.app.FragmentActivity`; `RuneActivity` is a plain
-   `android.app.Activity` with no AndroidX, so the Activity overload fails with
-   `NoClassDefFoundError` before consent. The Context form returns the same
-   consent `PendingIntent` while the Activity still launches it and receives
-   the result, so there is no behavioural difference for this flow.
-3. On success the bridge computes a conservative expiry (55 minutes; the
-   result carries no expiry and the token is opaque) and calls
-   `MuninnAuthorization.nativeInstallAccessToken`. Rust stores the token in a
-   process-wide `Zeroizing<String>` (`crates/muninn-android/src/authorization.rs`),
-   which the next sync slice will read. The token never reaches a log, a file,
-   settings or the vault.
-4. Cancel, no network, missing/outdated Play services and `DEVELOPER_ERROR`
-   become a readable status in Rust plus a short toast, and the attempt can be
-   retried. The bridge catches its own exceptions; it never crashes the
-   activity.
-
-The manifest keeps no `VIEW`/`BROWSABLE` filter and no OAuth scheme. Play
-services adds its required manifest entries (`com.google.android.gms.version`
-and its activities) at build time from the vendored AARs.
-
-Stage 9a deleted the custom-scheme Kotlin half (`MuninnOAuth.kt`) and leaves
-the old browser flow in `crates/muninn-android/src/oauth.rs` compiled but
-unreachable from the manifest. The next sync slice removes that Rust module
-and wires `Connect` to the new token.
-
-### Exercising the bridge
-
-Until `Connect` is rewired, the activity accepts an explicit launch action:
-
-```sh
-adb shell am start -a dev.rune.action.AUTHORIZE_DRIVE \
-  -n com.muninn.android/dev.rune.RuneActivity
-```
-
-It only opens Google's consent screen; no token is granted without the user.
-The action is the stage-9a entry hook and goes away with the UI wiring.
-
 ### Where tokens live
 
 The credential store is `crates/muninn-android/src/credentials.rs`; the Kotlin
 Keystore wrapper is `android/java/dev/rune/MuninnKeystore.kt`.
 
-- The `AuthorizationClient` token is **memory only** for now:
-  `crates/muninn-android/src/authorization.rs` holds it in a process-wide
-  `Zeroizing<String>` with its conservative expiry. It is not persisted; a
-  process restart means a new authorization attempt. The next slice decides
-  whether to reuse the Keystore credential store for the refresh path.
+- The `AuthorizationClient` access token is persisted in the same
+  Keystore-backed store the desktop's credentials use: `TokenSet { access,
+  refresh: None, expires_unix_ms }`, encrypted at rest. The process-wide
+  zeroizing holder in `crates/muninn-android/src/authorization.rs` is only the
+  hand-off from Kotlin; it is not the durable copy.
 - One ciphertext file per account under
   `files/muninn-state/credentials/<sha256(account)>.cred`:
   `version(1) || nonce(12) || AES-256-GCM ciphertext`, with the account string
@@ -251,29 +259,31 @@ adb shell am start -W -n com.muninn.android/dev.rune.RuneActivity
 adb exec-out screencap -p > /tmp/muninn-cold.png
 adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime"
 
-# 3. Settings > Sync: Drive-only card, Connect / Sync now / Cancel / Disconnect
-#    and a readable status line. Capture a screenshot.
+# 3. Settings > Sync: Drive-only card, authorization state (Missing), Connect /
+#    Sync now / Cancel / Disconnect and a readable status line. Capture a
+#    screenshot.
 
 # 4. Disconnect with no token is safe and never deletes notes.
 #    Expect "Nothing is connected. Local notes were not changed.", then open a
 #    note and confirm its text is intact.
 
-# 5. AuthorizationClient: no crash, no missing class, readable failure.
+# 5. Connect: the Play services consent screen appears. Approve with a listed
+#    test user, then confirm the card moves from Missing to Ready and logcat
+#    shows "muninn: Google authorization token installed" without the token.
 adb logcat -c
-adb shell am start -a dev.rune.action.AUTHORIZE_DRIVE \
-  -n com.muninn.android/dev.rune.RuneActivity
+# Tap Connect in the UI, then:
 adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime|NoClassDefFoundError|muninn: Google authorization"
-# With a signed-in test user this opens Google's consent screen and, after
-# approval, logs exactly "muninn: Google authorization token installed"; the
-# token itself must not appear. Cancel or a locked device must log a readable
-# "Google authorization failed" status, not a crash. Capture logcat.
+# Cancel must log a readable "Google authorization failed" status, not a crash.
 
-# 6. Keystore first run: clear app data to force it, relaunch, confirm the note
+# 6. Sync now with a Ready token publishes/pulls through the Drive app-data
+#    folder. A second Sync now while one runs is refused.
+
+# 7. Keystore first run: clear app data to force it, relaunch, confirm the note
 #    UI still starts and Connect reports the credential state (not a crash).
 adb shell pm clear com.muninn.android   # destructive: resets to the starter vault
 adb shell am start -W -n com.muninn.android/dev.rune.RuneActivity
 
-# 7. No secrets in logcat.
+# 8. No secrets in logcat.
 adb logcat -d | grep -iE "ya29\.|1//0|access_token|refresh_token|client_secret"
 # Expect no app lines. adb's own command echo is not app output.
 ```
@@ -283,37 +293,41 @@ The build script still looks for its APK below `target/<abi>/`; when
 `CARGO_TARGET_DIR` points elsewhere, make `target` a symlink to it
 (`ln -sfn "$CARGO_TARGET_DIR" target`) so the script's output checks resolve.
 
-Real Google consent for **Connect** is still the old browser flow until the
-next slice; the new bridge is exercised with the action above. Do not put a
-real account or token in a bug report.
+There is no launch-intent shortcut any more: Connect is the entry point, and
+the authorization state is the evidence the bridge ran. Do not put a real
+account or token in a bug report.
 
 ### Device status (2026-12-07)
 
 Tested on a Pixel 10 (Android 17, arm64 release APK signed with the registered
 debug key, package `com.muninn.android`):
 
-- Cold launch after installing stage 9a: no crash and no
+- Cold launch after installing stage 9b: no crash and no
   `NoClassDefFoundError`; the note UI and Sync tab render.
-- `dev.rune.action.AUTHORIZE_DRIVE` opened Google Play services'
-  `AuthorizationActivity`. The device has a listed test user signed in;
-  selecting it returned to Muninn and logcat showed
-  `muninn: Google authorization token installed`. The process stayed alive.
+- The Sync card renders the authorization state row and the four actions.
+- Connect on the unlocked device, with a listed test user already signed in, returned silently through Play services: the
+  card moved from Missing to Connected and logcat showed
+  `muninn: Google authorization token installed`. No consent screen was
+  needed because the grant was still valid; a fresh or expired grant shows
+  Play services' consent screen instead. The process stayed alive.
+- Disconnect after that Connect removed the binding and its credential, moved
+  the card to Missing with "Credentials for this binding were removed. Local
+  and remote notes were not deleted.", and the open note kept its text.
 - No access-token or refresh-token string (`ya29.`, `1//0`, `access_token`,
   `refresh_token`, `client_secret`) appeared in logcat.
-- Failure handling was exercised twice while bringing the bridge up: a missing
+- Failure handling was exercised while bringing the bridge up: a missing
   `androidx.collection.ArraySet` and then the Activity overload's missing
   `androidx.fragment.app.FragmentActivity` both produced a readable status
-  (`muninn: Google authorization failed: ...`) and a toast instead of a
-  process crash. The first is fixed by vendoring `androidx.collection`; the
-  second by using the Context overload, documented above.
+  instead of a process crash. The first is fixed by vendoring
+  `androidx.collection`; the second by using the Context overload, documented
+  above.
 
 **Cold-start ordering (fixed in code).** `init()` installs the sync hooks
-before the activity can hand Rust the Keystore data key. The host now installs
-that key before the `RuneView` constructor and resolves the store lazily on
-each credential operation, so Connect can use the key on the first launch. If
-no key can be unwrapped, Connect still fails closed with "sign in again"
-instead of crashing. Unit tests pin the Kotlin call order and the fail-closed
-path; the Connect tap-through still belongs to the slice that rewires it.
+before the activity can hand Rust the Keystore data key. The host installs that
+key before the `RuneView` constructor and resolves the store lazily on each
+credential operation, so Connect can use the key on the first launch. If no key
+can be unwrapped, Connect still fails closed with "sign in again" instead of
+crashing. Unit tests pin the Kotlin call order and the fail-closed path.
 
 ## Not in this slice
 

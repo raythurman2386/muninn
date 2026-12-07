@@ -17,11 +17,20 @@
 //! # What can cross the crate boundary
 //!
 //! `muninn-android` depends on this crate, so the UI cannot call the host's
-//! `android_sign_in` — that would be a dependency cycle.
-//! Sign-in is therefore a closure in the hooks. The host supplies the real
-//! Android Custom Tab flow; tests supply a scripted transport and a staged
-//! redirect file. Either way the token lands in the same
-//! [`CredentialStore`](muninn_sync::CredentialStore) the run reads.
+//! Google authorization directly — that would be a dependency cycle.
+//! Authorization is therefore a closure in the hooks. The host asks Play
+//! services' `AuthorizationClient` through its JNI bridge and returns the
+//! access token; tests return a scripted token. Either way this module writes
+//! the token into the same [`CredentialStore`](muninn_sync::CredentialStore)
+//! the run reads.
+//!
+//! # Access-token-only renewal
+//!
+//! Android has no refresh token. Before every run the stored token is checked;
+//! a missing token, or one expiring within five minutes, triggers a fresh
+//! `authorize()` (silent when Play services can, a consent screen when it
+//! must). If the engine still reaches its refresh path without a refresh
+//! token, it fails closed with readable copy instead of panicking.
 //!
 //! # One run at a time, manual only
 //!
@@ -30,15 +39,12 @@
 //! Disconnect removes the binding and its credential only: local notes and the
 //! Drive copy are never deleted.
 
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use muninn_i18n::{
-    Key as TextKey, connected_as, sync_credentials_unavailable, sync_not_configured, t,
-};
+use muninn_i18n::{Key as TextKey, connected_as, sync_credentials_unavailable, t};
 use muninn_sync::{
     BindingId, CancelToken, CredentialKey, CredentialStore, DriveScope, EngineParts, HttpRequest,
     HttpResponse, HttpTransport, ProviderKind, SyncError, SyncReport, TokenSet, VaultIdentity,
@@ -52,36 +58,33 @@ use crate::sync_session::{run_request, sync_error_text};
 /// How often the host's poll wakes while a run or sign-in is in flight.
 pub const SYNC_WAKE: Duration = Duration::from_millis(250);
 
-/// The browser sign-in implementation the host installs.
-///
-/// The job carries everything the flow needs, including the credential store
-/// and the redirect directory. It returns the stored token as well so the UI
-/// can show the account label; the credential itself must already be durable
-/// when the closure returns `Ok`.
-pub type SignInHook = Arc<
-    dyn Fn(AndroidSignInJob, &mut dyn muninn_sync::SignInEvents) -> Result<TokenSet, SyncError>
-        + Send
-        + Sync,
->;
+/// Unix milliseconds for expiry comparisons. The host runs this on Android;
+/// the web build compiles it without ever calling it.
+pub(crate) fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
 
-/// What one Connect attempt hands the host's sign-in.
-pub struct AndroidSignInJob {
+/// The Google authorization implementation the host installs.
+///
+/// The host triggers Play services' `AuthorizationClient` through its JNI
+/// bridge and returns the access token. The token is a secret; the UI stores
+/// it and never prints it.
+pub type AuthorizeHook =
+    Arc<dyn Fn(AndroidAuthorizeJob) -> Result<TokenSet, SyncError> + Send + Sync>;
+
+/// What one Connect or renewal attempt hands the host's authorization.
+pub struct AndroidAuthorizeJob {
     pub binding: BindingId,
-    pub client_id: String,
-    pub credentials: Arc<dyn CredentialStore>,
-    pub redirect_dir: PathBuf,
-    pub drive_api: String,
-    pub drive_upload: String,
-    pub drive_oauth: String,
-    pub drive_auth: String,
     pub cancel: CancelToken,
 }
 
-impl std::fmt::Debug for AndroidSignInJob {
+impl std::fmt::Debug for AndroidAuthorizeJob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The client id is public, but the directory and binding are not part
-        // of a person's diagnosis here; keep the printout useless to a log.
-        f.write_str("AndroidSignInJob { .. }")
+        f.write_str("AndroidAuthorizeJob { .. }")
     }
 }
 
@@ -93,21 +96,50 @@ impl std::fmt::Debug for AndroidSignInJob {
 #[derive(Clone)]
 pub struct AndroidSyncHooks {
     pub credentials: Option<Arc<dyn CredentialStore>>,
-    /// The Android public client id (or a build's override), resolved before
-    /// a request is sent.
-    pub client_id: fn() -> Result<String, String>,
-    /// `files/muninn-oauth` on the phone; a temporary directory in tests.
-    pub redirect_dir: PathBuf,
     pub drive_api: String,
     pub drive_upload: String,
     pub drive_oauth: String,
-    /// The consent page base (`https://accounts.google.com`).
-    pub drive_auth: String,
     /// Tests inject a scripted transport; production leaves this `None` and
     /// the worker builds a `ReqwestTransport`.
     pub transport: Option<Arc<dyn HttpTransport>>,
-    pub sign_in: SignInHook,
+    pub authorize: AuthorizeHook,
 }
+
+/// What the Sync card shows for Google authorization, without token material.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AndroidAuthorizationState {
+    /// No stored token for the Drive binding.
+    #[default]
+    Missing,
+    /// A token is stored and still inside its lifetime.
+    Ready {
+        /// Unix milliseconds; renewal happens five minutes before this.
+        expires_at_millis: u64,
+    },
+    /// The stored token's lifetime has elapsed; the next run reauthorizes.
+    Expired {
+        /// Unix milliseconds at which it expired.
+        expires_at_millis: u64,
+    },
+    /// The last attempt failed and there is no token to fall back on.
+    Failed { detail: String },
+}
+
+impl AndroidAuthorizationState {
+    /// The card's status copy for this state.
+    #[must_use]
+    pub fn status_text(&self) -> String {
+        match self {
+            Self::Missing => t(TextKey::SyncWebDriveNotConnected).to_owned(),
+            Self::Ready { .. } => t(TextKey::SyncWebDriveConnected).to_owned(),
+            Self::Expired { .. } => t(TextKey::AndroidSyncErrorGrantExpired).to_owned(),
+            Self::Failed { detail } => detail.clone(),
+        }
+    }
+}
+
+/// Reauthorize this far before the stored token's expiry.
+pub const ANDROID_RENEW_MARGIN_MS: u64 = 5 * 60 * 1000;
 
 static HOOKS: OnceLock<Mutex<Option<Arc<AndroidSyncHooks>>>> = OnceLock::new();
 
@@ -147,7 +179,7 @@ pub enum AndroidSyncPhase {
     /// No sign-in and no run in flight.
     #[default]
     Idle,
-    /// The Custom Tab is open and the redirect has not arrived.
+    /// Play services is resolving the authorization, possibly with consent.
     Connecting,
     /// A sync worker owns the run.
     Running,
@@ -158,10 +190,12 @@ pub struct AndroidSync {
     pub status: String,
     pub drive_store: TextEdit,
     pub phase: AndroidSyncPhase,
+    /// The authorization state the Drive card renders.
+    pub(crate) authorization: AndroidAuthorizationState,
     /// The binding a Connect is signing in for. It replaces the saved binding
     /// only after the token is stored.
     pub pending: Option<VaultSyncBinding>,
-    /// Why the last Connect failed, kept for the next Sync Now.
+    /// Why the last authorization failed, kept for the next Sync Now.
     pub sign_in_error: Option<String>,
     cancel: CancelToken,
     inbox: Option<Receiver<AndroidSyncMessage>>,
@@ -171,9 +205,12 @@ impl AndroidSync {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            status: t(TextKey::SyncWebDriveNotConnected).to_owned(),
+            // The authorization state row is the resting status; this line is
+            // for an operation's result and stays empty until one runs.
+            status: String::new(),
             drive_store: TextEdit::new(crate::web_sync::DEFAULT_DRIVE_STORE),
             phase: AndroidSyncPhase::Idle,
+            authorization: AndroidAuthorizationState::Missing,
             pending: None,
             sign_in_error: None,
             cancel: CancelToken::new(),
@@ -189,36 +226,14 @@ impl Default for AndroidSync {
 }
 
 enum AndroidSyncMessage {
-    SignedIn(SignedIn),
-    SignInFailed(String),
+    Authorized(Authorized),
+    AuthorizeFailed(String),
     RunFinished(Result<SyncReport, String>),
 }
 
-struct SignedIn {
+struct Authorized {
     binding_id: String,
     account: String,
-}
-
-/// Pass sign-in progress to the UI thread without ever naming the URL.
-struct ChannelEvents(Sender<AndroidSyncMessage>);
-
-impl muninn_sync::SignInEvents for ChannelEvents {
-    fn device_code(&mut self, _user_code: &str, _verification_uri: &str) {
-        // Android uses the redirect flow, never GitHub's device flow.
-    }
-
-    fn waiting_for_browser(&mut self, _url: &str) {
-        // The URL carries the OAuth state and the PKCE challenge; never log or
-        // copy it. The status line already says the browser is open.
-    }
-
-    fn browser_failed(&mut self, _url: &str, error: &SyncError) {
-        let _ = self
-            .0
-            .send(AndroidSyncMessage::SignInFailed(sign_in_failure_text(
-                error,
-            )));
-    }
 }
 
 /// A transport that is either the production reqwest client or a test script.
@@ -265,13 +280,6 @@ impl State {
             );
             return;
         };
-        let client_id = match (hooks.client_id)() {
-            Ok(id) => id,
-            Err(detail) => {
-                self.android_sync.status = sync_not_configured(&detail);
-                return;
-            }
-        };
         let Ok(identity) = VaultIdentity::of_canonical(&self.vault.root) else {
             self.android_sync.status = t(TextKey::SyncErrorVaultNotCanonical).to_owned();
             return;
@@ -311,29 +319,27 @@ impl State {
         let (tx, rx) = mpsc::channel();
         self.android_sync.inbox = Some(rx);
         let cancel = self.android_sync.cancel.clone();
-        let job = AndroidSignInJob {
+        let job = AndroidAuthorizeJob {
             binding: BindingId::parse(&binding.binding_id).unwrap_or_else(|_| BindingId::fresh()),
-            client_id,
-            credentials: Arc::clone(&credentials),
-            redirect_dir: hooks.redirect_dir.clone(),
-            drive_api: hooks.drive_api.clone(),
-            drive_upload: hooks.drive_upload.clone(),
-            drive_oauth: hooks.drive_oauth.clone(),
-            drive_auth: hooks.drive_auth.clone(),
             cancel,
         };
-        let sign_in = Arc::clone(&hooks.sign_in);
+        let authorize = Arc::clone(&hooks.authorize);
+        let key = CredentialKey {
+            provider: ProviderKind::GoogleDrive,
+            binding: job.binding.clone(),
+        };
         thread::spawn(move || {
-            let mut events = ChannelEvents(tx.clone());
-            // The host writes the token to the store inside its flow, before
-            // Google's tab reports success; do not write it a second time
-            // here. The token is dropped as soon as the account label is read.
-            let message = match sign_in(job, &mut events) {
-                Ok(token) => AndroidSyncMessage::SignedIn(SignedIn {
+            // The token is stored here, on the worker, so the UI never holds a
+            // secret longer than it takes to hand it to the credential store.
+            let message = match authorize(job).and_then(|token| {
+                credentials.put(&key, &token)?;
+                Ok(token)
+            }) {
+                Ok(token) => AndroidSyncMessage::Authorized(Authorized {
                     binding_id,
                     account: token.account,
                 }),
-                Err(error) => AndroidSyncMessage::SignInFailed(sign_in_failure_text(&error)),
+                Err(error) => AndroidSyncMessage::AuthorizeFailed(sign_in_failure_text(&error)),
             };
             let _ = tx.send(message);
         });
@@ -366,6 +372,7 @@ impl State {
             .retain(|known| known.identity != identity);
         self.save_settings();
         self.android_sync.status = t(TextKey::SyncStatusDisconnected).to_owned();
+        self.android_sync.authorization = AndroidAuthorizationState::Missing;
     }
 
     /// Start one manual Drive sync on a worker thread.
@@ -419,13 +426,6 @@ impl State {
                 return;
             }
         };
-        let client_id = match (hooks.client_id)() {
-            Ok(id) => id,
-            Err(detail) => {
-                self.android_sync.status = sync_not_configured(&detail);
-                return;
-            }
-        };
         let transport = match hooks.transport.clone() {
             Some(transport) => AndroidTransport::Scripted(transport),
             None => match muninn_sync::ReqwestTransport::production() {
@@ -441,10 +441,20 @@ impl State {
         self.android_sync.phase = AndroidSyncPhase::Running;
         self.android_sync.cancel = CancelToken::new();
         let cancel = self.android_sync.cancel.clone();
+        let key = CredentialKey {
+            provider: request.provider,
+            binding: request.binding.clone(),
+        };
+        let authorize = Arc::clone(&hooks.authorize);
+        let store = Arc::clone(&credentials);
         let engine = EngineParts {
             transport,
+            // Android has no refresh token; `run_sync` only reaches its
+            // refresh path if this token expires mid-run, and then fails
+            // closed with readable copy.
+            google_public_client_id: String::new(),
             credentials,
-            cancel,
+            cancel: cancel.clone(),
             sleeper: muninn_sync::production_sleeper(),
             github_api: "https://api.github.com".to_owned(),
             github_oauth: "https://github.com".to_owned(),
@@ -453,12 +463,13 @@ impl State {
             drive_oauth: hooks.drive_oauth.clone(),
             github_client_id: String::new(),
             google_client: None,
-            google_public_client_id: client_id,
             tailnet_api: None,
         };
+        let binding_id = request.binding.clone();
         thread::spawn(move || {
-            let result =
-                muninn_sync::run_sync(&engine, &request).map_err(|error| sync_error_text(&error));
+            let result = renew_android_access_token(&authorize, &store, &key, &cancel, binding_id)
+                .and_then(|()| muninn_sync::run_sync(&engine, &request))
+                .map_err(|error| sign_in_failure_text(&error));
             let _ = tx.send(AndroidSyncMessage::RunFinished(result));
         });
         self.android_sync.status = t(TextKey::SyncStatusSyncStarted).to_owned();
@@ -470,7 +481,8 @@ impl State {
         let signing_in = self.android_sync.phase == AndroidSyncPhase::Connecting;
         self.android_sync.cancel.cancel();
         if signing_in {
-            // Cancelling the browser wait leaves no attempt to finish later.
+            // Cancelling the authorization wait leaves no attempt to finish
+            // later; Play services may still deliver its own result.
             self.android_sync.pending = None;
             self.android_sync.phase = AndroidSyncPhase::Idle;
         }
@@ -494,37 +506,40 @@ impl State {
         }
         for message in pending {
             match message {
-                AndroidSyncMessage::SignedIn(signed) => self.android_signed_in(signed),
-                AndroidSyncMessage::SignInFailed(error) => {
+                AndroidSyncMessage::Authorized(authorized) => self.android_authorized(authorized),
+                AndroidSyncMessage::AuthorizeFailed(error) => {
                     self.android_sync.phase = AndroidSyncPhase::Idle;
                     self.android_sync.pending = None;
                     self.android_sync.sign_in_error = Some(error.clone());
                     self.android_sync.status = error;
+                    self.refresh_android_authorization();
                 }
                 AndroidSyncMessage::RunFinished(result) => {
                     self.android_sync.phase = AndroidSyncPhase::Idle;
                     self.finish_android_sync(result);
+                    self.refresh_android_authorization();
                 }
             }
         }
         true
     }
 
-    fn android_signed_in(&mut self, signed: SignedIn) {
+    fn android_authorized(&mut self, authorized: Authorized) {
         self.android_sync.phase = AndroidSyncPhase::Idle;
         let Some(mut binding) = self
             .android_sync
             .pending
             .take()
-            .filter(|pending| pending.binding_id == signed.binding_id)
+            .filter(|pending| pending.binding_id == authorized.binding_id)
         else {
-            // Disconnect while the browser was open: do not keep a token for
-            // a binding that no longer exists.
-            self.forget_android_credential(&signed.binding_id);
+            // Disconnect while consent was open: do not keep a token for a
+            // binding that no longer exists.
+            self.forget_android_credential(&authorized.binding_id);
             self.android_sync.status = t(TextKey::SyncStatusSignedInAfterDisconnect).to_owned();
+            self.refresh_android_authorization();
             return;
         };
-        binding.account.clone_from(&signed.account);
+        binding.account.clone_from(&authorized.account);
         self.settings
             .sync
             .vaults
@@ -532,11 +547,85 @@ impl State {
         self.settings.sync.vaults.push(binding);
         self.save_settings();
         self.android_sync.sign_in_error = None;
-        self.android_sync.status = if signed.account.is_empty() {
-            t(TextKey::SyncStatusConnectedToken).to_owned()
+        // The state row already says Connected (and names the account when
+        // one is known), so do not repeat it in the operation status line.
+        self.android_sync.status = if authorized.account.is_empty() {
+            String::new()
         } else {
-            connected_as(&signed.account)
+            connected_as(&authorized.account)
         };
+        self.refresh_android_authorization();
+    }
+
+    /// Re-read the stored token so the Drive card can render Missing, Ready,
+    /// Expired or Failed. Called after events, not on every frame: opening the
+    /// Keystore-backed store is real work.
+    pub fn refresh_android_authorization(&mut self) {
+        self.android_sync.authorization = self.load_android_authorization();
+    }
+
+    fn load_android_authorization(&self) -> AndroidAuthorizationState {
+        let Some(hooks) = hooks() else {
+            return AndroidAuthorizationState::Missing;
+        };
+        let Some(binding) = crate::sync_session::current_binding(
+            &self.vault.root,
+            &self.settings,
+            Some("google_drive"),
+        )
+        .cloned() else {
+            return match &self.android_sync.sign_in_error {
+                Some(detail) => AndroidAuthorizationState::Failed {
+                    detail: detail.clone(),
+                },
+                None => AndroidAuthorizationState::Missing,
+            };
+        };
+        let Some(credentials) = hooks.credentials.as_ref() else {
+            return AndroidAuthorizationState::Failed {
+                detail: sync_credentials_unavailable(
+                    "the Android Keystore key is unavailable; sign in again",
+                ),
+            };
+        };
+        let key = CredentialKey {
+            provider: ProviderKind::GoogleDrive,
+            binding: BindingId::parse(&binding.binding_id).unwrap_or_else(|_| BindingId::fresh()),
+        };
+        match credentials.get(&key) {
+            Ok(Some(token)) => match token.expires_unix_ms {
+                Some(expires_at_millis) => AndroidAuthorizationState::Ready { expires_at_millis },
+                // Android always installs an expiry; an old file without one
+                // is still a usable token until the next renewal.
+                None => AndroidAuthorizationState::Ready {
+                    expires_at_millis: 0,
+                },
+            },
+            Ok(None) => match &self.android_sync.sign_in_error {
+                Some(detail) => AndroidAuthorizationState::Failed {
+                    detail: detail.clone(),
+                },
+                None => AndroidAuthorizationState::Missing,
+            },
+            Err(error) => AndroidAuthorizationState::Failed {
+                detail: sync_error_text(&error),
+            },
+        }
+    }
+
+    /// The state to draw now, turning a stored token that has since reached
+    /// its expiry into `Expired` without another store read.
+    #[must_use]
+    pub fn android_authorization_state(&self) -> AndroidAuthorizationState {
+        let state = self.android_sync.authorization.clone();
+        match state {
+            AndroidAuthorizationState::Ready { expires_at_millis }
+                if expires_at_millis != 0 && now_unix_ms() >= expires_at_millis =>
+            {
+                AndroidAuthorizationState::Expired { expires_at_millis }
+            }
+            other => other,
+        }
     }
 
     fn delete_android_credential(&self, binding_id: &str) -> Result<(), String> {
@@ -600,15 +689,39 @@ impl State {
     }
 }
 
-/// Turn a sign-in failure into the copy the plan calls for.
+/// Reauthorize before a run when the stored token is missing or close to
+/// expiry. Android has no refresh token, so this is the only renewal path.
+fn renew_android_access_token(
+    authorize: &AuthorizeHook,
+    credentials: &Arc<dyn CredentialStore>,
+    key: &CredentialKey,
+    cancel: &CancelToken,
+    binding: BindingId,
+) -> Result<(), SyncError> {
+    let stored = credentials.get(key)?;
+    let needs_renewal = stored
+        .as_ref()
+        .is_none_or(|token| token.expires_within(now_unix_ms(), ANDROID_RENEW_MARGIN_MS));
+    if !needs_renewal {
+        return Ok(());
+    }
+    let token = authorize(AndroidAuthorizeJob {
+        binding,
+        cancel: cancel.clone(),
+    })?;
+    credentials.put(key, &token)
+}
+
+/// Turn an authorization or run failure into the copy the plan calls for.
 ///
-/// The three Android-specific cases are the ones the browser's OAuth page
-/// reports as an error code or that end without an answer at all:
+/// The Android-specific cases are:
 ///
 /// - a client/signing mismatch (`DEVELOPER_ERROR`, Play code 10);
 /// - an unverified consent screen whose Testing list does not include this
 ///   account (Google's `access_denied` page, or "unverified app");
-/// - an interrupted flow or an expired/reused code (`invalid_grant`).
+/// - a test-user grant that expired after seven days, or a run that reached
+///   the engine's refresh path with no refresh token;
+/// - an interrupted flow, a cancel or a timeout.
 pub(crate) fn sign_in_failure_text(error: &SyncError) -> String {
     let detail = match error {
         SyncError::Auth { detail }
@@ -633,6 +746,12 @@ pub(crate) fn sign_in_failure_text(error: &SyncError) -> String {
         || detail.contains("testing")
     {
         t(TextKey::AndroidSyncErrorConsentUnverified).to_owned()
+    } else if detail.contains("no refresh token")
+        || detail.contains("re-consent")
+        || detail.contains("7 days")
+        || detail.contains("seven days")
+    {
+        t(TextKey::AndroidSyncErrorGrantExpired).to_owned()
     } else if detail.contains("invalid_grant")
         || detail.contains("expired")
         || detail.contains("interrupted")
@@ -655,19 +774,16 @@ pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use muninn_sync::{BrowserOpener, DriveClient, HttpRequest, HttpResponse};
-    use muninn_sync::{
-        MemoryCredentialStore, OAuthRedirect, PendingRedirect, RealSleeper, RedirectFlow, SyncError,
-    };
+    use muninn_sync::{HttpRequest, HttpResponse, MemoryCredentialStore, Secret, SyncError};
 
     use super::*;
     use crate::settings::Settings;
 
-    static SLEEPER: RealSleeper = RealSleeper;
-
-    fn state() -> (State, std::path::PathBuf) {
+    fn state() -> (State, PathBuf) {
         let base = std::env::temp_dir().join(format!(
             "muninn-android-sync-{}-{}",
             std::process::id(),
@@ -688,131 +804,39 @@ mod tests {
         )
     }
 
-    fn token_reply() -> HttpResponse {
-        HttpResponse {
-            status: 200,
-            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-            body: br#"{"access_token":"ya29.android","refresh_token":"1//android","expires_in":3599,"scope":"https://www.googleapis.com/auth/drive.appdata"}"#.to_vec(),
-        }
+    fn scripted_authorize(calls: Arc<AtomicUsize>, lifetime_ms: u64) -> AuthorizeHook {
+        Arc::new(move |job: AndroidAuthorizeJob| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            job.cancel.check()?;
+            Ok(TokenSet {
+                access: Secret::new("ya29.android"),
+                refresh: None,
+                expires_unix_ms: Some(now_unix_ms() + lifetime_ms),
+                account: "person@example.com".to_owned(),
+            })
+        })
     }
 
-    /// The production sign-in is the host's; the test supplies the same
-    /// shared public flow over a fake transport and a test redirect that
-    /// stages `redirect.txt` exactly as Kotlin does.
-    struct TokenTransport;
-
-    impl HttpTransport for TokenTransport {
-        fn execute(&self, _request: &HttpRequest) -> Result<HttpResponse, SyncError> {
-            Ok(token_reply())
-        }
-    }
-
-    struct TestRedirect {
-        dir: PathBuf,
-        uri: String,
-    }
-
-    struct TestPending(OAuthRedirect);
-
-    impl PendingRedirect for TestPending {
-        fn redirect(&self) -> &OAuthRedirect {
-            &self.0
-        }
-        fn finish(self, _signed_in: bool) {}
-    }
-
-    impl RedirectFlow for TestRedirect {
-        type Pending = TestPending;
-
-        fn redirect_uri(&self) -> String {
-            self.uri.clone()
-        }
-
-        fn wait(
-            &self,
-            expected_state: &str,
-            cancel: &CancelToken,
-            _timeout: Duration,
-        ) -> Result<Self::Pending, SyncError> {
-            cancel.check()?;
-            fs::create_dir_all(&self.dir).map_err(SyncError::io)?;
-            let staged = format!(
-                "{}?state={expected_state}&code=test-code",
-                self.redirect_uri()
-            );
-            fs::write(self.dir.join("redirect.txt"), &staged).map_err(SyncError::io)?;
-            let read = fs::read_to_string(self.dir.join("redirect.txt")).map_err(SyncError::io)?;
-            let _ = fs::remove_file(self.dir.join("redirect.txt"));
-            let query = read.split_once('?').map_or("", |(_, query)| query);
-            Ok(TestPending(muninn_sync::parse_oauth_redirect(
-                query,
-                expected_state,
-            )?))
-        }
-    }
-
-    struct TestBrowser;
-
-    impl BrowserOpener for TestBrowser {
-        fn open(&self, url: &str) -> Result<(), SyncError> {
-            assert!(url.starts_with("https://accounts.google.com/"), "{url}");
-            Ok(())
-        }
-    }
-
-    fn scripted_sign_in(dir: PathBuf) -> SignInHook {
-        Arc::new(
-            move |job: AndroidSignInJob, events: &mut dyn muninn_sync::SignInEvents| {
-                let redirect = TestRedirect {
-                    dir: dir.clone(),
-                    uri: "com.googleusercontent.apps.test:/oauth2redirect".to_owned(),
-                };
-                let browser = TestBrowser;
-                let transport = TokenTransport;
-                let client = DriveClient {
-                    api_base: job.drive_api.clone(),
-                    upload_base: job.drive_upload.clone(),
-                    oauth_base: job.drive_oauth.clone(),
-                    auth_base: job.drive_auth.clone(),
-                    transport,
-                    cancel: job.cancel.clone(),
-                    sleeper: &SLEEPER,
-                    request_timeout: Duration::from_secs(2),
-                };
-                let key = CredentialKey {
-                    provider: ProviderKind::GoogleDrive,
-                    binding: job.binding.clone(),
-                };
-                muninn_sync::google_sign_in_public_with(
-                    &client,
-                    &job.client_id,
-                    &redirect,
-                    &browser,
-                    events,
-                    Duration::from_secs(2),
-                    &mut |token| job.credentials.put(&key, token),
-                )
-            },
-        )
+    fn failing_authorize(detail: &'static str) -> AuthorizeHook {
+        Arc::new(move |_job: AndroidAuthorizeJob| {
+            Err(SyncError::Auth {
+                detail: detail.to_owned(),
+            })
+        })
     }
 
     fn install_hooks(
         credentials: Arc<dyn CredentialStore>,
-        redirect_dir: PathBuf,
         transport: Option<Arc<dyn HttpTransport>>,
+        authorize: AuthorizeHook,
     ) {
         install(AndroidSyncHooks {
             credentials: Some(credentials),
-            client_id: || Ok("test.apps.googleusercontent.com".to_owned()),
-            redirect_dir,
             drive_api: "https://www.googleapis.com".to_owned(),
             drive_upload: "https://www.googleapis.com/upload".to_owned(),
             drive_oauth: "https://oauth2.googleapis.com".to_owned(),
-            drive_auth: "https://accounts.google.com".to_owned(),
             transport,
-            sign_in: scripted_sign_in(
-                std::env::temp_dir().join(format!("muninn-android-oauth-{}", std::process::id())),
-            ),
+            authorize,
         });
     }
 
@@ -830,18 +854,43 @@ mod tests {
         );
     }
 
+    fn offline_transport() -> Option<Arc<dyn HttpTransport>> {
+        struct Offline;
+        impl HttpTransport for Offline {
+            fn execute(&self, _request: &HttpRequest) -> Result<HttpResponse, SyncError> {
+                Err(SyncError::Offline {
+                    detail: "no network in this test".to_owned(),
+                })
+            }
+        }
+        Some(Arc::new(Offline))
+    }
+
+    fn key(binding_id: &str) -> CredentialKey {
+        CredentialKey {
+            provider: ProviderKind::GoogleDrive,
+            binding: BindingId::parse(binding_id).unwrap(),
+        }
+    }
+
     #[test]
-    fn connect_stores_a_token_and_disconnect_leaves_notes_and_drive_alone() {
+    fn connect_stores_an_access_token_with_no_refresh_and_disconnect_leaves_notes_alone() {
         let _guard = test_guard();
         let (mut state, base) = state();
         let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
-        install_hooks(Arc::clone(&credentials), base.join("oauth"), None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        install_hooks(
+            Arc::clone(&credentials),
+            None,
+            scripted_authorize(Arc::clone(&calls), 60 * 60 * 1000),
+        );
         fs::write(state.vault.root.join("Keep.md"), "local note").unwrap();
 
         state.android_sync.drive_store.replace_text("Muninn");
         state.connect_android_sync();
         wait_idle(&mut state);
 
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         let binding = crate::sync_session::current_binding(
             &state.vault.root,
             &state.settings,
@@ -851,14 +900,21 @@ mod tests {
         .expect("connect saved a Drive binding");
         assert_eq!(binding.provider, "google_drive");
         assert_eq!(binding.drive_store, "Muninn");
+        assert_eq!(binding.account, "person@example.com");
         let stored = credentials
-            .get(&CredentialKey {
-                provider: ProviderKind::GoogleDrive,
-                binding: BindingId::parse(&binding.binding_id).unwrap(),
-            })
+            .get(&key(&binding.binding_id))
             .unwrap()
             .expect("the token is in the test credential store");
         assert_eq!(stored.access.expose(), "ya29.android");
+        assert!(
+            stored.refresh.is_none(),
+            "Android authorization never yields a refresh token"
+        );
+        assert!(stored.expires_unix_ms.is_some_and(|at| at > now_unix_ms()));
+        assert!(matches!(
+            state.android_authorization_state(),
+            AndroidAuthorizationState::Ready { .. }
+        ));
 
         state.disconnect_android_sync();
         assert!(
@@ -872,13 +928,14 @@ mod tests {
         );
         assert!(
             credentials
-                .get(&CredentialKey {
-                    provider: ProviderKind::GoogleDrive,
-                    binding: BindingId::parse(&binding.binding_id).unwrap(),
-                })
+                .get(&key(&binding.binding_id))
                 .unwrap()
                 .is_none(),
             "Disconnect removes the token"
+        );
+        assert_eq!(
+            state.android_authorization_state(),
+            AndroidAuthorizationState::Missing
         );
         assert_eq!(
             fs::read_to_string(state.vault.root.join("Keep.md")).unwrap(),
@@ -890,54 +947,170 @@ mod tests {
     }
 
     #[test]
-    fn a_run_failure_fails_closed_and_keeps_the_last_head() {
-        struct Offline;
-        impl HttpTransport for Offline {
-            fn execute(&self, _request: &HttpRequest) -> Result<HttpResponse, SyncError> {
-                Err(SyncError::Offline {
-                    detail: "no network in this test".to_owned(),
-                })
-            }
-        }
-
+    fn an_expiring_token_reauthorizes_before_a_run() {
         let _guard = test_guard();
         let (mut state, base) = state();
         let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        let calls = Arc::new(AtomicUsize::new(0));
         install_hooks(
             Arc::clone(&credentials),
-            base.join("oauth"),
-            Some(Arc::new(Offline)),
+            offline_transport(),
+            scripted_authorize(Arc::clone(&calls), 60 * 60 * 1000),
         );
         state.android_sync.drive_store.replace_text("Muninn");
         state.connect_android_sync();
         wait_idle(&mut state);
-        let before = crate::sync_session::current_binding(
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Age the stored token into the five-minute renewal margin. The next
+        // run must authorize again before it touches the network.
+        let binding = crate::sync_session::current_binding(
             &state.vault.root,
             &state.settings,
             Some("google_drive"),
         )
-        .unwrap()
-        .last_head
-        .clone();
+        .cloned()
+        .unwrap();
+        credentials
+            .put(
+                &key(&binding.binding_id),
+                &TokenSet {
+                    access: Secret::new("ya29.nearly-expired"),
+                    refresh: None,
+                    expires_unix_ms: Some(now_unix_ms() + 60_000),
+                    account: "person@example.com".to_owned(),
+                },
+            )
+            .unwrap();
+        state.refresh_android_authorization();
 
         state.android_sync_now();
         wait_idle(&mut state);
 
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "an expiring token triggers a fresh authorize before the run"
+        );
         assert!(
             state.android_sync_status().contains("Offline"),
-            "failure copy names the offline run: {}",
+            "the run still reached the engine and failed offline: {}",
             state.android_sync_status()
         );
+        assert!(matches!(
+            state.android_authorization_state(),
+            AndroidAuthorizationState::Ready { .. }
+        ));
+        uninstall_for_tests();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_missing_token_reauthorizes_before_a_run() {
+        let _guard = test_guard();
+        let (mut state, base) = state();
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        install_hooks(
+            Arc::clone(&credentials),
+            offline_transport(),
+            scripted_authorize(Arc::clone(&calls), 60 * 60 * 1000),
+        );
+        state.android_sync.drive_store.replace_text("Muninn");
+        state.connect_android_sync();
+        wait_idle(&mut state);
+        let binding = crate::sync_session::current_binding(
+            &state.vault.root,
+            &state.settings,
+            Some("google_drive"),
+        )
+        .cloned()
+        .unwrap();
+        credentials.delete(&key(&binding.binding_id)).unwrap();
+        state.refresh_android_authorization();
         assert_eq!(
-            crate::sync_session::current_binding(
-                &state.vault.root,
-                &state.settings,
-                Some("google_drive"),
-            )
-            .unwrap()
-            .last_head,
-            before,
-            "a failed run does not advance the saved head"
+            state.android_authorization_state(),
+            AndroidAuthorizationState::Missing
+        );
+
+        state.android_sync_now();
+        wait_idle(&mut state);
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(
+            credentials
+                .get(&key(&binding.binding_id))
+                .unwrap()
+                .is_some(),
+            "reauthorization stores a fresh token"
+        );
+        assert!(
+            state.android_sync_status().contains("Offline"),
+            "{}",
+            state.android_sync_status()
+        );
+        uninstall_for_tests();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_token_still_inside_the_margin_fails_closed_with_reconsent_copy() {
+        let _guard = test_guard();
+        let (mut state, base) = state();
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        install_hooks(
+            Arc::clone(&credentials),
+            offline_transport(),
+            scripted_authorize(Arc::clone(&calls), 60_000),
+        );
+        state.android_sync.drive_store.replace_text("Muninn");
+        state.connect_android_sync();
+        wait_idle(&mut state);
+
+        // The renewal itself returns a token already inside the engine's
+        // refresh margin. With no refresh token the engine must fail closed
+        // with the weekly re-consent copy, not panic.
+        state.android_sync_now();
+        wait_idle(&mut state);
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            state.android_sync_status(),
+            t(TextKey::AndroidSyncErrorGrantExpired)
+        );
+        uninstall_for_tests();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_failed_authorization_renders_the_failure_copy_and_keeps_notes() {
+        let _guard = test_guard();
+        let (mut state, base) = state();
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        install_hooks(
+            credentials,
+            None,
+            failing_authorize("DEVELOPER_ERROR: client not active"),
+        );
+        fs::write(state.vault.root.join("Keep.md"), "local note").unwrap();
+        state.android_sync.drive_store.replace_text("Muninn");
+        state.connect_android_sync();
+        wait_idle(&mut state);
+
+        assert_eq!(
+            state.android_sync_status(),
+            t(TextKey::AndroidSyncErrorClientMismatch)
+        );
+        assert_eq!(
+            state.android_authorization_state(),
+            AndroidAuthorizationState::Failed {
+                detail: t(TextKey::AndroidSyncErrorClientMismatch).to_owned()
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(state.vault.root.join("Keep.md")).unwrap(),
+            "local note"
         );
         uninstall_for_tests();
         let _ = fs::remove_dir_all(&base);
@@ -948,7 +1121,11 @@ mod tests {
         let _guard = test_guard();
         let (mut state, base) = state();
         let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
-        install_hooks(credentials, base.join("oauth"), None);
+        install_hooks(
+            credentials,
+            None,
+            scripted_authorize(Arc::new(AtomicUsize::new(0)), 60 * 60 * 1000),
+        );
         state.android_sync.cancel = CancelToken::new();
         state.cancel_android_sync();
         assert!(state.android_sync.cancel.is_cancelled());
@@ -965,7 +1142,11 @@ mod tests {
         let _guard = test_guard();
         let (mut state, base) = state();
         let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
-        install_hooks(credentials, base.join("oauth"), None);
+        install_hooks(
+            credentials,
+            None,
+            scripted_authorize(Arc::new(AtomicUsize::new(0)), 60 * 60 * 1000),
+        );
         state.android_sync.drive_store.replace_text("Muninn");
         state.connect_android_sync();
         wait_idle(&mut state);
@@ -994,7 +1175,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_failures_use_the_plan_copy() {
+    fn authorization_failures_use_the_plan_copy() {
         let cases = [
             (
                 SyncError::Auth {
@@ -1015,6 +1196,13 @@ mod tests {
                 TextKey::AndroidSyncErrorClientMismatch,
             ),
             (
+                SyncError::Auth {
+                    detail: "the access token expired and there is no refresh token; connect again"
+                        .to_owned(),
+                },
+                TextKey::AndroidSyncErrorGrantExpired,
+            ),
+            (
                 SyncError::Timeout { mutation: false },
                 TextKey::AndroidSyncErrorSignInInterrupted,
             ),
@@ -1033,19 +1221,45 @@ mod tests {
     }
 
     #[test]
+    fn authorization_states_render_their_copy() {
+        assert_eq!(
+            AndroidAuthorizationState::Missing.status_text(),
+            t(TextKey::SyncWebDriveNotConnected)
+        );
+        assert_eq!(
+            AndroidAuthorizationState::Ready {
+                expires_at_millis: 1
+            }
+            .status_text(),
+            t(TextKey::SyncWebDriveConnected)
+        );
+        assert_eq!(
+            AndroidAuthorizationState::Expired {
+                expires_at_millis: 1
+            }
+            .status_text(),
+            t(TextKey::AndroidSyncErrorGrantExpired)
+        );
+        assert_eq!(
+            AndroidAuthorizationState::Failed {
+                detail: "Google sign-in was cancelled.".to_owned()
+            }
+            .status_text(),
+            "Google sign-in was cancelled."
+        );
+    }
+
+    #[test]
     fn an_unavailable_credential_store_disables_connect_without_panicking() {
         let _guard = test_guard();
         let (mut state, base) = state();
         install(AndroidSyncHooks {
             credentials: None,
-            client_id: || Ok("test.apps.googleusercontent.com".to_owned()),
-            redirect_dir: base.join("oauth"),
             drive_api: "https://www.googleapis.com".to_owned(),
             drive_upload: "https://www.googleapis.com/upload".to_owned(),
             drive_oauth: "https://oauth2.googleapis.com".to_owned(),
-            drive_auth: "https://accounts.google.com".to_owned(),
             transport: None,
-            sign_in: Arc::new(|_, _| Err(SyncError::Cancelled)),
+            authorize: failing_authorize("unused"),
         });
         state.connect_android_sync();
         assert!(

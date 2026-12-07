@@ -2071,7 +2071,7 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
                         .wrap(),
                 )
                 .child(
-                    text(t(TextKey::SyncWebDriveNote))
+                    text(t(TextKey::AndroidSyncDriveNote))
                         .key("settings-sync-android-note")
                         .font(k.ty.caption())
                         .color(k.c.text_faint)
@@ -2079,11 +2079,16 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
                 ),
         )
         .child(divider_h(k))
-        .child(
-            col()
-                .w_full()
-                .gap(10.0)
-                .child(
+        .child({
+            let mut details = col().w_full().gap(10.0).child(
+                text(s.android_authorization_state().status_text())
+                    .key("settings-sync-android-authorization")
+                    .font(k.ty.caption())
+                    .color(k.c.text_base)
+                    .wrap(),
+            );
+            if !s.android_sync_status().is_empty() {
+                details = details.child(
                     text(format!(
                         "{}. {}",
                         t(TextKey::SyncProviderDriveName),
@@ -2091,17 +2096,18 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
                     ))
                     .key("settings-sync-status")
                     .font(k.ty.caption())
-                    .color(k.c.text_base)
+                    .color(k.c.text_faint)
                     .wrap(),
-                )
-                .child(sync_actions_row(
-                    k,
-                    State::connect_android_sync,
-                    State::android_sync_now,
-                    State::cancel_android_sync,
-                    State::disconnect_android_sync,
-                )),
-        )
+                );
+            }
+            details.child(sync_actions_row(
+                k,
+                State::connect_android_sync,
+                State::android_sync_now,
+                State::cancel_android_sync,
+                State::disconnect_android_sync,
+            ))
+        })
 }
 
 /// The browser's sync tab (#240 slices 8b, 9): a two-option provider control
@@ -6974,14 +6980,11 @@ mod android_sync_tab_tests {
         let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
         AndroidSyncHooks {
             credentials: Some(credentials),
-            client_id: || Ok("test.apps.googleusercontent.com".to_owned()),
-            redirect_dir: std::env::temp_dir().join("muninn-android-tab-oauth"),
             drive_api: "https://www.googleapis.com".to_owned(),
             drive_upload: "https://www.googleapis.com/upload".to_owned(),
             drive_oauth: "https://oauth2.googleapis.com".to_owned(),
-            drive_auth: "https://accounts.google.com".to_owned(),
             transport: None,
-            sign_in: Arc::new(|_, _| Err(SyncError::Cancelled)),
+            authorize: Arc::new(|_| Err(SyncError::Cancelled)),
         }
     }
 
@@ -6989,7 +6992,8 @@ mod android_sync_tab_tests {
     fn the_android_section_lays_out_every_action_and_the_status() {
         let _guard = crate::android_sync::test_guard();
         install(hooks());
-        let (state, root) = temp_state("android-tab");
+        let (mut state, root) = temp_state("android-tab");
+        state.android_sync.status = t(TextKey::SyncStatusSyncStarted).to_owned();
         let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
         rt.frame(0.0);
         for key in [
@@ -6997,6 +7001,7 @@ mod android_sync_tab_tests {
             "sync-field-store-name",
             "settings-sync-android-caption",
             "settings-sync-android-note",
+            "settings-sync-android-authorization",
             "settings-sync-status",
             "settings-sync-connect",
             "settings-sync-now",
@@ -7011,6 +7016,36 @@ mod android_sync_tab_tests {
         );
         uninstall_for_tests();
         remove_temp(&root);
+    }
+
+    #[test]
+    fn every_authorization_state_renders_in_the_drive_card() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let now = crate::android_sync::now_unix_ms();
+        for authorization in [
+            crate::android_sync::AndroidAuthorizationState::Missing,
+            crate::android_sync::AndroidAuthorizationState::Ready {
+                expires_at_millis: now + 3_600_000,
+            },
+            crate::android_sync::AndroidAuthorizationState::Expired {
+                expires_at_millis: now,
+            },
+            crate::android_sync::AndroidAuthorizationState::Failed {
+                detail: "Google Play services is unavailable for sign-in.".to_owned(),
+            },
+        ] {
+            let (mut state, root) = temp_state("android-tab-state");
+            state.android_sync.authorization = authorization.clone();
+            let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            assert!(
+                rt.find("settings-sync-android-authorization").is_some(),
+                "the Drive card renders {authorization:?}"
+            );
+            remove_temp(&root);
+        }
+        uninstall_for_tests();
     }
 
     /// A unified workspace build compiles this module into the desktop binary

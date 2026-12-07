@@ -359,6 +359,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::AndroidSyncErrorSignInInterrupted => {
             "The Google sign-in was interrupted or its code expired. Tap Connect again to start a fresh sign-in."
         }
+        Key::AndroidSyncErrorGrantExpired => {
+            "Google's test-user grant expires after 7 days. Tap Connect to sign in again, or publish the OAuth consent screen to stop the weekly re-consent."
+        }
+        Key::AndroidSyncDriveNote => {
+            "Drive keeps an app-managed commit history in Muninn's private app data, not a visible folder. Connect asks Google Play services for access; no token is shown or pasted. While the consent screen is in Testing, grants last seven days."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "This vault folder cannot be canonicalized, so it cannot be bound."
         }

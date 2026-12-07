@@ -404,6 +404,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::AndroidSyncErrorSignInInterrupted => {
             "Die Google-Anmeldung wurde unterbrochen oder ihr Code ist abgelaufen. Tippe erneut auf Verbinden, um eine neue Anmeldung zu starten."
         }
+        Key::AndroidSyncErrorGrantExpired => {
+            "Die Google-Testnutzer-Berechtigung läuft nach 7 Tagen ab. Tippe erneut auf Verbinden, oder veröffentliche den OAuth-Zustimmungsbildschirm, um die wöchentliche Zustimmung zu beenden."
+        }
+        Key::AndroidSyncDriveNote => {
+            "Drive speichert einen von der App verwalteten Commit-Verlauf in Muninns privaten App-Daten, nicht in einem sichtbaren Ordner. Verbinden fragt Google Play services nach Zugriff; es wird kein Token angezeigt oder eingefügt. Solange der Zustimmungsbildschirm im Testmodus ist, gelten Berechtigungen sieben Tage."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "Der Pfad dieses Tresorordners kann nicht kanonisiert werden, daher kann er nicht gebunden werden."
         }

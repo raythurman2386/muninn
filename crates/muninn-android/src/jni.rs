@@ -21,9 +21,9 @@
 
 use std::sync::OnceLock;
 
-use ::jni::JNIEnv;
-use ::jni::objects::{JByteArray, JClass, JString};
+use ::jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
 use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong};
+use ::jni::{JNIEnv, JavaVM};
 use zeroize::Zeroizing;
 
 /// The process-wide key. `None` until Kotlin installs one; a second install is
@@ -75,6 +75,69 @@ pub extern "system" fn Java_dev_rune_MuninnKeystore_nativeInstallDataKey(
     }
     let _ = DATA_KEY.set(Zeroizing::new(bytes));
     JNI_TRUE
+}
+
+/// The Kotlin `MuninnAuthorization` object, installed once by the activity.
+/// Rust calls its `requestFromNative()` instead of launching an intent.
+static AUTH_BRIDGE: OnceLock<GlobalRef> = OnceLock::new();
+/// The VM that owns [`AUTH_BRIDGE`]; a worker thread attaches through it.
+static AUTH_VM: OnceLock<JavaVM> = OnceLock::new();
+
+/// `dev.rune.MuninnAuthorization.nativeInstallBridge(MuninnAuthorization)`.
+///
+/// # Safety
+///
+/// Called by the JVM with a valid object reference. The `jni` crate copies it
+/// into a global reference; this function never dereferences a raw pointer and
+/// never retains a JNI local reference.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeInstallBridge(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    bridge: JObject<'_>,
+) -> jboolean {
+    if AUTH_BRIDGE.get().is_some() {
+        return JNI_TRUE;
+    }
+    let Ok(vm) = env.get_java_vm() else {
+        return JNI_FALSE;
+    };
+    let Ok(bridge) = env.new_global_ref(&bridge) else {
+        return JNI_FALSE;
+    };
+    if AUTH_VM.set(vm).is_err() {
+        return JNI_FALSE;
+    }
+    if AUTH_BRIDGE.set(bridge).is_err() {
+        return JNI_FALSE;
+    }
+    JNI_TRUE
+}
+
+/// Ask the Kotlin bridge to start `AuthorizationClient.authorize`.
+///
+/// Safe to call from the sync worker: the bridge posts to the activity's UI
+/// thread, and Play services returns silently when the grant is still valid or
+/// opens its consent screen when it is not. The token never passes through
+/// this call.
+pub fn request_authorization() -> Result<(), String> {
+    let bridge = AUTH_BRIDGE.get().ok_or_else(|| {
+        "Google authorization is unavailable; reopen Muninn and try again.".to_owned()
+    })?;
+    let vm = AUTH_VM.get().ok_or_else(|| {
+        "Google authorization is unavailable; reopen Muninn and try again.".to_owned()
+    })?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|_| "Could not reach Android to start Google sign-in; try again.".to_owned())?;
+    if env
+        .call_method(bridge.as_obj(), "requestFromNative", "()V", &[])
+        .is_err()
+    {
+        let _ = env.exception_clear();
+        return Err("Could not start Google sign-in; try again.".to_owned());
+    }
+    Ok(())
 }
 
 /// `dev.rune.MuninnAuthorization.nativeInstallAccessToken(String, long)`.
