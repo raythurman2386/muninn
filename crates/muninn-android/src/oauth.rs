@@ -234,9 +234,9 @@ pub fn take_pending_url() -> Option<String> {
 ///
 /// The same [`SyncError`] the shared sign-in returns, plus `Config` when no
 /// client id is configured.
-pub fn android_sign_in<T: HttpTransport, C: CredentialStore>(
+pub fn android_sign_in<T: HttpTransport>(
     client: &DriveClient<'_, T>,
-    store: &C,
+    store: &dyn CredentialStore,
     key: &CredentialKey,
     user_client_id: &str,
     redirect: &AndroidRedirect,
@@ -249,10 +249,10 @@ pub fn android_sign_in<T: HttpTransport, C: CredentialStore>(
     sign_in_with_client_id(client, &client_id, store, key, redirect, browser, events)
 }
 
-fn sign_in_with_client_id<T: HttpTransport, C: CredentialStore>(
+fn sign_in_with_client_id<T: HttpTransport>(
     client: &DriveClient<'_, T>,
     client_id: &str,
-    store: &C,
+    store: &dyn CredentialStore,
     key: &CredentialKey,
     redirect: &AndroidRedirect,
     browser: &AndroidBrowser,

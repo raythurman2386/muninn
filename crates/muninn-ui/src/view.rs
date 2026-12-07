@@ -2021,11 +2021,87 @@ fn settings_sync_tab(s: &State, k: &Kit) -> El {
     // so it keeps its key and the body is this host's own.
     #[cfg(not(feature = "native"))]
     {
+        // The Android host installs hooks at boot; a browser session never
+        // does. The choice is runtime-only, so a unified workspace build that
+        // compiles `android-sync` into the browser still draws `web_sync`.
+        #[cfg(feature = "android-sync")]
+        {
+            if crate::android_sync::installed() {
+                return col()
+                    .key("settings-tab-sync")
+                    .w_full()
+                    .child(android_sync_section(s, k));
+            }
+        }
         col()
             .key("settings-tab-sync")
             .w_full()
             .child(web_sync_section(s, k))
     }
+}
+
+/// The Android host's Drive-only Sync tab (stages 6-7). One Google Drive
+/// binding, Connect / Sync now / Cancel / Disconnect, and the same status
+/// element key the desktop and browser use. Drawn only when the host installed
+/// `android_sync` hooks.
+#[cfg(all(feature = "android-sync", any(test, not(feature = "native"))))]
+fn android_sync_section(s: &State, k: &Kit) -> El {
+    settings_card(k)
+        .key("settings-sync-android")
+        .child(settings_heading(
+            k,
+            t(TextKey::SyncProviderDriveName),
+            Some(t(TextKey::SyncProviderDriveCaption)),
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(sync_field(
+                    k,
+                    TextKey::SyncFieldStoreName,
+                    &s.android_sync.drive_store,
+                    |state| &mut state.android_sync.drive_store,
+                ))
+                .child(
+                    text(t(TextKey::SyncProviderDriveCaption))
+                        .key("settings-sync-android-caption")
+                        .font(k.ty.caption())
+                        .color(k.c.text_faint)
+                        .wrap(),
+                )
+                .child(
+                    text(t(TextKey::SyncWebDriveNote))
+                        .key("settings-sync-android-note")
+                        .font(k.ty.caption())
+                        .color(k.c.text_faint)
+                        .wrap(),
+                ),
+        )
+        .child(divider_h(k))
+        .child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(
+                    text(format!(
+                        "{}. {}",
+                        t(TextKey::SyncProviderDriveName),
+                        s.android_sync_status()
+                    ))
+                    .key("settings-sync-status")
+                    .font(k.ty.caption())
+                    .color(k.c.text_base)
+                    .wrap(),
+                )
+                .child(sync_actions_row(
+                    k,
+                    State::connect_android_sync,
+                    State::android_sync_now,
+                    State::cancel_android_sync,
+                    State::disconnect_android_sync,
+                )),
+        )
 }
 
 /// The browser's sync tab (#240 slices 8b, 9): a two-option provider control
@@ -6863,5 +6939,119 @@ mod web_sync_tab_tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(root.with_extension("state"));
+    }
+}
+
+/// Stage 6-7: the Android host's Drive-only Sync tab. Hooks are installed at
+/// boot on a phone; these tests install them headlessly and prove the runtime
+/// choice, not a compile-time one.
+#[cfg(all(test, feature = "android-sync"))]
+mod android_sync_tab_tests {
+    use super::*;
+    use crate::android_sync::{AndroidSyncHooks, install, uninstall_for_tests};
+    use crate::test_support::{remove_temp, temp_state};
+    use muninn_sync::{CredentialStore, MemoryCredentialStore, SyncError};
+    use rune::{Env, Runtime};
+    use std::sync::Arc;
+
+    fn sync_view(s: &State, cx: &mut Cx<State>) -> El {
+        let k = crate::omarchy::resolve_kit(s, cx.system_dark());
+        col()
+            .key("android-sync-test")
+            .w_full()
+            .child(android_sync_section(s, &k))
+    }
+
+    fn host_tab_view(s: &State, cx: &mut Cx<State>) -> El {
+        let k = crate::omarchy::resolve_kit(s, cx.system_dark());
+        col()
+            .key("host-sync-tab-test")
+            .w_full()
+            .child(settings_sync_tab(s, &k))
+    }
+
+    fn hooks() -> AndroidSyncHooks {
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        AndroidSyncHooks {
+            credentials: Some(credentials),
+            client_id: || Ok("test.apps.googleusercontent.com".to_owned()),
+            redirect_dir: std::env::temp_dir().join("muninn-android-tab-oauth"),
+            drive_api: "https://www.googleapis.com".to_owned(),
+            drive_upload: "https://www.googleapis.com/upload".to_owned(),
+            drive_oauth: "https://oauth2.googleapis.com".to_owned(),
+            drive_auth: "https://accounts.google.com".to_owned(),
+            transport: None,
+            sign_in: Arc::new(|_, _| Err(SyncError::Cancelled)),
+        }
+    }
+
+    #[test]
+    fn the_android_section_lays_out_every_action_and_the_status() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let (state, root) = temp_state("android-tab");
+        let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "settings-sync-android",
+            "sync-field-store-name",
+            "settings-sync-android-caption",
+            "settings-sync-android-note",
+            "settings-sync-status",
+            "settings-sync-connect",
+            "settings-sync-now",
+            "settings-sync-cancel",
+            "settings-sync-disconnect",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} is on the Android tab");
+        }
+        assert!(
+            rt.find("settings-sync-provider").is_none(),
+            "the Android tab is Drive-only and has no provider switch"
+        );
+        uninstall_for_tests();
+        remove_temp(&root);
+    }
+
+    /// A unified workspace build compiles this module into the desktop binary
+    /// too. The desktop still draws `sync_ui`; installing the Android hooks
+    /// must not move it.
+    #[cfg(feature = "native")]
+    #[test]
+    fn installed_hooks_do_not_change_the_desktop_sync_tab() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let (state, root) = temp_state("android-tab");
+        let mut rt = Runtime::new(state, host_tab_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-sync").is_some(),
+            "the desktop Sync card still draws"
+        );
+        assert!(
+            rt.find("settings-sync-android").is_none(),
+            "the Android card never replaces the desktop's"
+        );
+        uninstall_for_tests();
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn without_hooks_the_sync_tab_keeps_the_hosts_own_surface() {
+        let _guard = crate::android_sync::test_guard();
+        uninstall_for_tests();
+        assert!(!crate::android_sync::installed());
+        let (state, root) = temp_state("android-tab");
+        let mut rt = Runtime::new(state, host_tab_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-sync").is_some(),
+            "the desktop or browser Sync card still draws"
+        );
+        assert!(
+            rt.find("settings-sync-android").is_none(),
+            "the Android card never appears without its hooks"
+        );
+        remove_temp(&root);
     }
 }

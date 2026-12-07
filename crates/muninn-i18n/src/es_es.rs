@@ -398,6 +398,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SyncWebDriveStoreShape => {
             "Un nombre de almacén de Drive tiene de 1 a 64 letras, dígitos, espacios, '.', '-' o '_'."
         }
+        Key::AndroidSyncErrorClientMismatch => {
+            "Google rechazó la clave de firma de esta aplicación. Si el cliente OAuth es nuevo, espera unos minutos y vuelve a intentarlo. Comprueba que el paquete com.muninn.android y el SHA-1 de esta compilación estén registrados en el cliente de Android; una compilación firmada por Play necesita su propio cliente para el SHA-1 de firma de aplicaciones de Play."
+        }
+        Key::AndroidSyncErrorConsentUnverified => {
+            "El inicio de sesión de Google sigue en modo de prueba. Añade esta cuenta como usuario de prueba en la pantalla de consentimiento OAuth (hasta 100) o publica la aplicación, y luego pulsa Conectar de nuevo."
+        }
+        Key::AndroidSyncErrorSignInInterrupted => {
+            "El inicio de sesión de Google se interrumpió o su código caducó. Pulsa Conectar de nuevo para iniciar una sesión nueva."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "Esta carpeta de bóveda no se puede canonicalizar, así que no se puede vincular."
         }

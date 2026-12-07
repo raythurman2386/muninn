@@ -37,10 +37,12 @@ zeroize = "1"
 # builds use the native configuration, so host tests exercise the same
 # filesystem settings path the desktop uses.
 [target.'cfg(target_os = "android")'.dependencies]
-muninn-ui = { workspace = true, default-features = false }
+muninn-ui = { workspace = true, default-features = false, features = ["android-sync"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-muninn-ui = { workspace = true, features = ["native"] }
+# Host checks and tests compile the same Android surface the phone does, so
+# `cargo test -p muninn-android` exercises its unit tests without a device.
+muninn-ui = { workspace = true, features = ["native", "android-sync"] }
 
 # The workspace forbids `unsafe_code`; this crate's single JNI handshake is the
 # narrow exception, so the crate root can `deny` and the `jni` module can

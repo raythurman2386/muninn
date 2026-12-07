@@ -6,10 +6,11 @@
 //! are not a user-visible folder in this first native slice, and export from
 //! Settings is the durable copy. See `docs/research/android/05-mobile-plan.md`.
 //!
-//! Deliberately absent here: desktop tray/autostart/self-update, the native
-//! sync transports and the sync runner. The OAuth redirect and public-client
-//! sign-in exist in [`oauth`], but are not installed into `State` or driven
-//! from the UI yet (stage 7+).
+//! Deliberately absent here: desktop tray/autostart/self-update and the shared
+//! native UI. The OAuth redirect, public-client sign-in and credential store
+//! exist in [`oauth`] and [`credentials`]; the app initializer installs them as
+//! the shared UI's [`AndroidSyncHooks`], and the poll wrapper opens the consent
+//! URL the sign-in worker queues.
 
 #![deny(unsafe_code)]
 
@@ -18,11 +19,14 @@ use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "android", test))]
 use std::io;
-#[cfg(target_os = "android")]
 use std::sync::Arc;
 
 #[cfg(any(target_os = "android", test))]
 use muninn_core::StateHome;
+use muninn_sync::{
+    CredentialKey, CredentialStore, DriveClient, ProviderKind, SignInEvents, SyncError, TokenSet,
+};
+use muninn_ui::android_sync::{AndroidSignInJob, AndroidSyncHooks};
 use muninn_ui::fonts::{FAMILIES, FONTS};
 #[cfg(target_os = "android")]
 use muninn_ui::state_home;
@@ -183,8 +187,93 @@ fn init() -> State {
     {
         eprintln!("muninn: could not seed the starter vault: {error}");
     }
+    // Drive sign-in and sync are optional: a Keystore that cannot unwrap its
+    // data key leaves sync disconnected in the UI, never a crash at boot.
+    let oauth_dir = files.join(oauth::OAUTH_DIR);
+    if let Err(error) = fs::create_dir_all(&oauth_dir) {
+        eprintln!("muninn: could not create {}: {error}", oauth_dir.display());
+    }
+    install_android_sync(&state_home, &oauth_dir);
     let settings = Settings::load_from(&config_home);
     State::with_settings(root, state_home, config_home, settings)
+}
+
+/// Install the shared UI's Drive-only sync surface with this host's seams.
+///
+/// Everything here is public client material: the Android OAuth client has no
+/// secret, and Google identifies the app by package name and signing
+/// certificate. No token is read here; the credential store is opened lazily
+/// and only handed to the sign-in and run paths.
+fn install_android_sync(state_home: &Path, redirect_dir: &Path) {
+    let credentials = AndroidCredentialStore::from_installed_key(state_home)
+        .ok()
+        .map(|store| Arc::new(store) as Arc<dyn CredentialStore>);
+    muninn_ui::android_sync::install(AndroidSyncHooks {
+        credentials,
+        client_id: android_hook_client_id,
+        redirect_dir: redirect_dir.to_path_buf(),
+        drive_api: "https://www.googleapis.com".to_owned(),
+        drive_upload: "https://www.googleapis.com/upload".to_owned(),
+        drive_oauth: "https://oauth2.googleapis.com".to_owned(),
+        drive_auth: muninn_sync::GOOGLE_AUTH_BASE.to_owned(),
+        transport: None,
+        sign_in: Arc::new(android_sign_in_hook),
+    });
+}
+
+fn android_hook_client_id() -> Result<String, String> {
+    android_client_id("").map_err(|error| error.to_string())
+}
+
+/// The host's browser sign-in: a Custom Tab through [`oauth::android_sign_in`].
+///
+/// The token is written to the credential store inside the shared flow before
+/// Google's tab reports success. The URL is queued by [`AndroidBrowser`] and
+/// opened by the poll wrapper, never here.
+fn android_sign_in_hook(
+    job: AndroidSignInJob,
+    events: &mut dyn SignInEvents,
+) -> Result<TokenSet, SyncError> {
+    static SLEEPER: muninn_sync::RealSleeper = muninn_sync::RealSleeper;
+    let transport = muninn_sync::ReqwestTransport::production()?;
+    let client = DriveClient {
+        api_base: job.drive_api,
+        upload_base: job.drive_upload,
+        oauth_base: job.drive_oauth,
+        auth_base: job.drive_auth,
+        transport: &transport,
+        cancel: job.cancel,
+        sleeper: &SLEEPER,
+        request_timeout: std::time::Duration::from_secs(30),
+    };
+    let redirect = AndroidRedirect::new(job.redirect_dir);
+    let browser = AndroidBrowser;
+    let key = CredentialKey {
+        provider: ProviderKind::GoogleDrive,
+        binding: job.binding,
+    };
+    android_sign_in(
+        &client,
+        job.credentials.as_ref(),
+        &key,
+        &job.client_id,
+        &redirect,
+        &browser,
+        events,
+    )
+}
+
+/// `poll`, plus opening any consent URL the sign-in worker queued.
+///
+/// The wrapper is deliberately tiny: `muninn_ui::poll` owns every other
+/// per-frame behaviour, and this only hands the Custom Tab opener a URL that
+/// is never logged.
+fn poll_with_oauth(state: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
+    let changed = poll(state, t, tx);
+    while let Some(url) = take_pending_url() {
+        let _ = tx.open_url(&url);
+    }
+    changed
 }
 
 /// Entry point invoked by `rune::android_main!` through `JNI_OnLoad`.
@@ -195,7 +284,7 @@ pub fn start() {
         // Phones define their own floor; the desktop's 840 pt minimum would
         // letterbox a 360 dp viewport.
         min_size: None,
-        poll: Some(poll),
+        poll: Some(poll_with_oauth),
         on_key: Some(on_key),
         ..AppSpec::new("Muninn", (360.0, 800.0), init, view)
     };

@@ -4,6 +4,11 @@
 //! tested headlessly lives here.
 
 pub mod accent;
+/// The Android host's Drive-only sync surface (stage 6-7). Compiled only when
+/// the host asks for it; desktop and web builds never install its hooks, so
+/// the module is inert even when workspace feature unification enables it.
+#[cfg(feature = "android-sync")]
+pub mod android_sync;
 #[cfg(feature = "native")]
 mod autostart;
 mod board_camera;
@@ -56,8 +61,14 @@ mod sidebar_drag;
 mod state;
 #[cfg(not(feature = "native"))]
 pub mod state_home;
+/// Run-request and error-copy helpers shared by the desktop sync session and
+/// the Android host. Native `muninn-sync` supplies the scope types on both.
+#[cfg(any(feature = "native", feature = "android-sync"))]
+mod sync_session;
 #[cfg(feature = "native")]
 mod sync_ui;
+#[cfg(test)]
+mod test_support;
 #[cfg(feature = "native")]
 mod tray;
 #[cfg(feature = "native")]

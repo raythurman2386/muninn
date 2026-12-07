@@ -405,6 +405,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SyncWebDriveStoreShape => {
             "Un nom de stockage Drive contient 1 à 64 lettres, chiffres ou espaces, ainsi que le point, le tiret et le souligné."
         }
+        Key::AndroidSyncErrorClientMismatch => {
+            "Google a refusé la clé de signature de cette application. Si le client OAuth est nouveau, attendez quelques minutes puis réessayez. Vérifiez que le paquet com.muninn.android et l\u{2019}empreinte SHA-1 de cette compilation sont enregistrés pour le client Android\u{a0}; une compilation signée par Play a besoin de son propre client pour l\u{2019}empreinte SHA-1 de signature d\u{2019}application de Play."
+        }
+        Key::AndroidSyncErrorConsentUnverified => {
+            "La connexion Google est encore en mode Test. Ajoutez ce compte comme utilisateur test sur l\u{2019}écran de consentement OAuth (jusqu\u{2019}à 100), ou publiez l\u{2019}application, puis appuyez de nouveau sur Connecter."
+        }
+        Key::AndroidSyncErrorSignInInterrupted => {
+            "La connexion Google a été interrompue ou son code a expiré. Appuyez de nouveau sur Connecter pour recommencer."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "Le dossier de ce coffre ne peut pas être résolu en chemin canonique\u{a0}; il ne peut donc pas être lié à la synchronisation."
         }

@@ -975,6 +975,11 @@ pub struct State {
     /// desktop: the Sync tab draws [`State::sync_ui`], and no browser host is
     /// registered, so `web_sync_now` reports the honest unavailable status.
     pub web_sync: crate::web_sync::WebSyncUi,
+    /// The Android host's Drive-only sync form and worker. Inert unless the
+    /// host installed `android_sync` hooks at boot; a desktop or web build
+    /// that unifies the feature never selects this surface.
+    #[cfg(feature = "android-sync")]
+    pub android_sync: crate::android_sync::AndroidSync,
     /// #234: the newer stable release offered by the last completed check.
     /// `None` when no banner should draw (current, skipped, failed or off).
     /// native: release check.
@@ -1356,6 +1361,9 @@ impl State {
             sync_ui: crate::sync_ui::SyncUi::memory(),
             // The browser's sync form and status; inert on the desktop.
             web_sync: crate::web_sync::WebSyncUi::new(),
+            // The Android host's surface; inert unless its hooks are installed.
+            #[cfg(feature = "android-sync")]
+            android_sync: crate::android_sync::AndroidSync::new(),
             // native: release check.
             #[cfg(feature = "native")]
             update_available: None,

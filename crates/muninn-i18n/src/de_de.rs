@@ -395,6 +395,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SyncWebDriveStoreShape => {
             "Ein Drive-Speichername hat 1–64 Buchstaben, Ziffern, Leerzeichen, '.', '-' oder '_'."
         }
+        Key::AndroidSyncErrorClientMismatch => {
+            "Google hat den Signaturschlüssel dieser App abgelehnt. Wenn der OAuth-Client neu ist, warte einige Minuten und versuche es erneut. Prüfe, ob das Paket com.muninn.android und der SHA-1 dieser Build-Version für den Android-Client registriert sind; ein von Play signierter Build braucht einen eigenen Client für den App-Signatur-SHA-1 von Play."
+        }
+        Key::AndroidSyncErrorConsentUnverified => {
+            "Die Google-Anmeldung ist noch im Testmodus. Füge dieses Konto als Testnutzer im OAuth-Zustimmungsbildschirm hinzu (bis zu 100) oder veröffentliche die App, und tippe dann erneut auf Verbinden."
+        }
+        Key::AndroidSyncErrorSignInInterrupted => {
+            "Die Google-Anmeldung wurde unterbrochen oder ihr Code ist abgelaufen. Tippe erneut auf Verbinden, um eine neue Anmeldung zu starten."
+        }
         Key::SyncErrorVaultNotCanonical => {
             "Der Pfad dieses Tresorordners kann nicht kanonisiert werden, daher kann er nicht gebunden werden."
         }

@@ -105,9 +105,9 @@ challenge.
 
 Sign-in itself is `oauth::android_sign_in`, which uses the public client's
 `google_sign_in_public_with` and sends no `client_secret`. The consent URL is
-queued by `AndroidBrowser`; the UI's poll wrapper takes it with
-`take_pending_url()` and opens a Custom Tab. This entry point is not wired into
-the sync UI yet (stage 7).
+queued by `AndroidBrowser`; the host's poll wrapper takes it with
+`take_pending_url()` and opens a Custom Tab. `muninn-ui`'s runtime
+`android_sync` hooks connect this path to the Drive-only Sync tab.
 
 If the consent screen answers `DEVELOPER_ERROR` (or Play reports code 10), the
 Android client is not active yet or does not match this APK's package and
@@ -124,8 +124,9 @@ app-signing SHA-1, not the upload or debug key.
 The credential store lives in `crates/muninn-android/src/credentials.rs` and
 the Kotlin Keystore wrapper in `android/java/dev/rune/MuninnKeystore.kt`.
 `RuneActivity` installs the Keystore-unwrapped key once per process, right after
-`RuneView` loads the Rust library; it is not wired into the sync UI yet
-(stage 5 of the Drive slice).
+`RuneView` loads the Rust library. `init()` hands an `AndroidCredentialStore`
+built from that key to the shared UI's sync hooks; if the key is unavailable,
+sync stays disconnected instead of crashing.
 
 - One ciphertext file per account under `files/muninn-state/credentials/`,
   named `<sha256(account)>.cred`. The format is
@@ -148,11 +149,10 @@ the Kotlin Keystore wrapper in `android/java/dev/rune/MuninnKeystore.kt`.
 
 ## Not in this slice
 
-- **The sync runner and UI sign-in.** The redirect intent, the public-client
-  sign-in entry and the credential backend exist, but nothing opens a Custom
-  Tab from the UI yet, there is no Drive runner and nothing is installed into
-  `State`; those are the next stages. The shared UI's GitHub/Drive surface is
-  present but cannot run a sync yet.
+- **Device end-to-end proof.** The redirect intent, public-client sign-in,
+  credential backend, Drive runner and the runtime `android_sync` hooks are in
+  place. The on-device sign-in/sync walkthrough is the remaining stage; nothing
+  here claims it has run on hardware.
 - SAF document-tree vaults, biometrics, and background sync are deferred per
   `docs/research/android/05-mobile-plan.md`.
 - No APK was built in the research/stack environment: no Android SDK or NDK is
