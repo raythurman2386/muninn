@@ -48,6 +48,66 @@ fn expected_version_code(version: &str) -> u64 {
     major * 10000 + minor * 100 + patch
 }
 
+/// The launch surface is painted by Android before Rune's first frame. Keep
+/// the manifest, the resource file and the build script's overlay flag in step
+/// so a future edit cannot silently restore the pure-black flash (#378).
+#[test]
+fn startup_theme_resources_are_wired() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(crate_root.join("AndroidManifest.xml"))
+        .expect("AndroidManifest.xml");
+    assert!(
+        manifest.contains("android:theme=\"@style/MuninnTheme\""),
+        "manifest must use the Muninn launch theme"
+    );
+
+    let styles = std::fs::read_to_string(crate_root.join("res/values/styles.xml"))
+        .expect("res/values/styles.xml");
+    assert!(
+        styles.contains("<style name=\"MuninnTheme\""),
+        "MuninnTheme style is missing"
+    );
+    assert!(
+        styles.contains("android:windowSplashScreenBackground"),
+        "the system splash screen would stay pure black"
+    );
+
+    let launch =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/MuninnLaunchTheme.kt"))
+            .expect("MuninnLaunchTheme.kt");
+    assert!(
+        launch.contains("\"dark\" -> true") && launch.contains("\"light\" -> false"),
+        "saved theme modes must drive the activity window colour"
+    );
+
+    let view = std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneView.kt"))
+        .expect("RuneView.kt");
+    assert!(
+        view.contains("onFirstFrame?.invoke()"),
+        "the first-frame cover must be released after Rune draws"
+    );
+    assert!(
+        !view.contains("setBackgroundColor(") && !view.contains("lockCanvas("),
+        "view backgrounds and canvas locks break Rune's GPU surface"
+    );
+
+    let activity =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
+            .expect("RuneActivity.kt");
+    assert!(
+        activity.contains("container.foreground") && activity.contains("onFirstFrame"),
+        "the activity must cover the surface until the first frame"
+    );
+
+    let root = crate_root.join("../..");
+    let script = std::fs::read_to_string(root.join("scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+    assert!(
+        script.contains("--auto-add-overlay"),
+        "aapt2 must add the new style instead of treating it as an overlay"
+    );
+}
+
 #[test]
 fn apk_version_fields_track_the_workspace_version() {
     let version = workspace_version();

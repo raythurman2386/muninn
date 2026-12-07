@@ -27,9 +27,15 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   Kotlin, `aapt2`, `d8`, `zipalign` and `apksigner` directly (no Gradle).
 
 The Kotlin host under `crates/muninn-android/android/java/dev/rune/` is copied
-verbatim from Rune `f3e914e863b5` (`crates/rune/android/src/main/java`), and
-`scripts/check_android_so.py` from the same revision. Keep both in step with
-the Rune pin; do not edit them locally.
+from Rune `f3e914e863b5` (`crates/rune/android/src/main/java`), with local
+startup-theme patches. `MuninnLaunchTheme.kt` reads the saved theme;
+`RuneActivity` uses it for the window background and covers the still-black GPU
+surface with a `FrameLayout` foreground until `RuneView` reports its first
+frame. Do not set a SurfaceView background or lock its canvas instead: the
+former draws over the GPU surface and hides the UI, the latter keeps Vulkan
+from connecting to the native window. `scripts/check_android_so.py` is from the
+same revision. Keep the upstream files in step with the Rune pin; any local
+change must be marked as a Muninn patch.
 
 ## Building
 

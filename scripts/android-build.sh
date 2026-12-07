@@ -158,7 +158,10 @@ fi
 
 echo "Packaging APK..."
 "$BUILD_TOOLS/aapt2" compile --dir "$ROOT/crates/$PKG/res" -o "$OUT/res.zip"
-"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" -R "$OUT/res.zip" -o "$OUT/unaligned.apk"
+# `-R` treats resources as overlays; our new style has nothing to override, so
+# let aapt2 add it to the table instead of failing the merge.
+"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
+  -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 cp "$SO_PATH" "$OUT/apk/lib/$ABI/lib${LIB_STEM}.so"
 (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" classes.dex "lib/$ABI/lib${LIB_STEM}.so")

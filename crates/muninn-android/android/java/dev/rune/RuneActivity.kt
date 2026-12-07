@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 
@@ -65,12 +67,30 @@ open class RuneActivity : Activity() {
         super.onCreate(savedInstanceState)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         configureEdgeToEdge()
+        // Muninn patch: paint the saved theme's surface before Rune's first
+        // frame so launch does not flash a fixed black/white window. Never set
+        // this on the SurfaceView itself: its background draws over the GPU
+        // surface and hides the whole UI.
+        window.setBackgroundDrawable(ColorDrawable(MuninnLaunchTheme.surfaceColor(this)))
         lastDark = isDark(resources.configuration)
+        // Muninn patch: the GPU surface is black until Rune's first frame.
+        // Cover it with the saved theme's surface in the window layer, then
+        // remove the cover once that frame has been submitted.
+        val container = FrameLayout(this)
+        container.foreground = ColorDrawable(MuninnLaunchTheme.surfaceColor(this))
         runeView = RuneView(this, nativeLibraryName())
+        // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
+        // compositor a beat before uncovering the surface.
+        runeView.onFirstFrame = {
+            container.postDelayed({ container.foreground = null }, 32)
+        }
+        // Safety net: never leave the cover in place if a frame is never drawn.
+        runeView.postDelayed({ container.foreground = null }, 1000)
         runeView.onDocumentPick = { requestId, intent ->
             launchDocumentPicker(requestId, intent)
         }
-        setContentView(runeView)
+        container.addView(runeView)
+        setContentView(container)
         actionBar?.hide()
 
         if (Build.VERSION.SDK_INT >= 33) {

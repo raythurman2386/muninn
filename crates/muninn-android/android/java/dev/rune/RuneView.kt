@@ -104,6 +104,10 @@ open class RuneView(
      */
     var onDocumentPick: ((requestId: Long, intent: Intent) -> Unit)? = null
 
+    /** Muninn patch: notified after Rune has submitted its first frame. */
+    var onFirstFrame: (() -> Unit)? = null
+    private var firstFrameNotified = false
+
     init {
         System.loadLibrary(libName)
         clipboard = RuneClipboard.getOrCreate(context)
@@ -567,6 +571,10 @@ open class RuneView(
     override fun doFrame(frameTimeNanos: Long) {
         frameScheduled = false
         nativeFrame()
+        if (!firstFrameNotified) {
+            firstFrameNotified = true
+            onFirstFrame?.invoke()
+        }
     }
 
     /** Called by Rust (UI thread) when a redraw is needed on the next vsync. */
