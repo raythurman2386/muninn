@@ -79,6 +79,7 @@ fn engine(
         drive_oauth: String::new(),
         github_client_id: String::new(),
         google_client: None,
+        google_public_client_id: String::new(),
         tailnet_api: api,
     }
 }

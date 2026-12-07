@@ -1150,6 +1150,7 @@ fn engine_pushes_and_pulls_between_two_synthetic_vaults() {
             id: "Iv1.testclient".to_owned(),
             secret: Secret::new("test-only-google-secret"),
         }),
+        google_public_client_id: String::new(),
         tailnet_api: None,
     };
     let root = std::env::temp_dir().join(format!("muninn-engine-{}", std::process::id()));
@@ -1417,6 +1418,7 @@ fn github_engine<'a>(
             id: "Iv1.testclient".to_owned(),
             secret: Secret::new("test-only-google-secret"),
         }),
+        google_public_client_id: String::new(),
         tailnet_api: None,
     }
 }
@@ -2654,8 +2656,14 @@ fn drive_losing_head_device_keeps_both_edits_after_a_head_merge() {
     );
 }
 
-#[test]
-fn drive_refresh_without_a_google_client_fails_closed_and_sends_nothing() {
+/// One Drive refresh through a scripted server. The returned bodies are the
+/// token requests Google saw, one per refresh attempt.
+fn drive_refresh(
+    google_client: Option<crate::clients::GoogleOAuthClient>,
+    public_id: &str,
+    vault: &str,
+    operation: &str,
+) -> (Result<SyncReport, SyncError>, Vec<String>) {
     let drive = Arc::new(Mutex::new(DriveStore::default()));
     drive.lock().unwrap().token_reply = Some((
         200,
@@ -2663,18 +2671,95 @@ fn drive_refresh_without_a_google_client_fails_closed_and_sends_nothing() {
     ));
     let server = drive_server(Arc::clone(&drive));
     let (credentials, binding, _key) = expiring_token(ProviderKind::GoogleDrive, 1);
-    // No secret in this build, or the person set their own client id.
     let engine = EngineParts {
-        google_client: None,
+        google_client,
+        google_public_client_id: public_id.to_owned(),
         ..drive_engine(&server, &credentials)
     };
-    let device = TestVault::new("drive-refresh-no-secret");
+    let device = TestVault::new(vault);
     std::fs::write(device.root.join("a.md"), "hello").unwrap();
-    let error = run_sync(
+    let result = run_sync(
         &engine,
-        &device.request(ProviderKind::GoogleDrive, &binding, "abcde00000000078"),
-    )
-    .unwrap_err();
+        &device.request(ProviderKind::GoogleDrive, &binding, operation),
+    );
+    let bodies = drive.lock().unwrap().token_bodies.clone();
+    (result, bodies)
+}
+
+#[test]
+fn drive_refresh_without_a_google_client_fails_closed_and_sends_nothing() {
+    // No secret in this build, or the person set their own client id.
+    let (result, bodies) = drive_refresh(None, "", "drive-refresh-no-secret", "abcde00000000078");
+    let error = result.unwrap_err();
     assert!(matches!(error, SyncError::Config { .. }), "{error}");
-    assert_eq!(drive.lock().unwrap().refreshes, 0, "no token request");
+    assert!(bodies.is_empty(), "no token request");
+}
+
+#[test]
+fn drive_refresh_uses_the_public_id_when_there_is_no_secret_client() {
+    let (result, bodies) = drive_refresh(
+        None,
+        "39034215624-android.apps.googleusercontent.com",
+        "drive-refresh-public",
+        "abcde00000000079",
+    );
+    succeeded(result.unwrap());
+    assert_eq!(bodies.len(), 1);
+    let body = &bodies[0];
+    assert!(
+        body.contains("client_id=39034215624-android.apps.googleusercontent.com"),
+        "{body}"
+    );
+    assert!(body.contains("grant_type=refresh_token"), "{body}");
+    assert!(body.contains("refresh_token=refresh-1"), "{body}");
+    assert!(
+        !body.contains("client_secret"),
+        "a public client never sends a secret: {body}"
+    );
+}
+
+#[test]
+fn drive_refresh_prefers_the_secret_client_over_the_public_id() {
+    let (result, bodies) = drive_refresh(
+        Some(crate::clients::GoogleOAuthClient {
+            id: "Iv1.testclient".to_owned(),
+            secret: Secret::new("test-only-google-secret"),
+        }),
+        "a-public-client.apps.googleusercontent.com",
+        "drive-refresh-prefer-secret",
+        "abcde0000000007a",
+    );
+    succeeded(result.unwrap());
+    assert_eq!(bodies.len(), 1);
+    assert!(
+        bodies[0].contains("client_id=Iv1.testclient"),
+        "{}",
+        bodies[0]
+    );
+    assert!(
+        bodies[0].contains("client_secret=test-only-google-secret"),
+        "{}",
+        bodies[0]
+    );
+}
+
+#[test]
+fn drive_refresh_falls_back_to_the_public_id_when_the_secret_is_blank() {
+    let (result, bodies) = drive_refresh(
+        Some(crate::clients::GoogleOAuthClient {
+            id: "desktop.apps.googleusercontent.com".to_owned(),
+            secret: Secret::new(""),
+        }),
+        "39034215624-android.apps.googleusercontent.com",
+        "drive-refresh-blank-secret",
+        "abcde0000000007b",
+    );
+    succeeded(result.unwrap());
+    assert_eq!(bodies.len(), 1);
+    assert!(
+        bodies[0].contains("client_id=39034215624-android.apps.googleusercontent.com"),
+        "{}",
+        bodies[0]
+    );
+    assert!(!bodies[0].contains("client_secret"), "{}", bodies[0]);
 }

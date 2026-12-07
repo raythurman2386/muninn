@@ -941,6 +941,9 @@ impl State {
                     drive_oauth: "https://oauth2.googleapis.com".to_owned(),
                     github_client_id,
                     google_client,
+                    // The desktop refreshes with its secret-bearing Desktop
+                    // client; a public-id refresh is for hosts without one.
+                    google_public_client_id: String::new(),
                     tailnet_api: None,
                 },
                 Err(error) => {
