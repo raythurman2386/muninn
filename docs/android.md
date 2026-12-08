@@ -125,11 +125,16 @@ blocks updates until the Play Console's upload-certificate reset flow completes.
 
 The upload key is **not** the Play app-signing key. Play re-signs the APKs it
 serves with its app-signing certificate, so the upload SHA-1 never identifies
-the installed app. The registered Play **Android OAuth client** matches the
-app-signing SHA-1
-`72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8`, not the upload
-key; do not register the upload-key SHA-1 for Drive sync. A sideloaded APK from
-this script still uses the debug key and the debug client
+the installed app. Each Android OAuth client holds exactly one SHA-1, so the
+debug key and Play's app-signing key need two separate clients; the upload key
+is never used at runtime. The registered Play **Android OAuth client** matches
+the app-signing SHA-1
+`F0:E5:69:79:CC:A3:D3:E4:B7:BD:AB:74:0E:6F:01:F5:F9:62:EE:09`, not the upload
+key; do not register the upload-key SHA-1 for Drive sync. Play Console also
+records that certificate's SHA-256 as
+`6E:51:24:94:BB:8A:18:E6:BE:4C:1E:93:63:FB:66:1D:00:12:3E:CF:A2:A1:B1:57:2F:B7:32:19:D9:71:3E:E6`
+(recorded from the Play Console, not verified by this repository). A sideloaded
+APK from this script still uses the debug key and the debug client
 `A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3`.
 
 The build already enforces NDK r28+ for 16 KB page alignment, and bundletool
@@ -138,10 +143,9 @@ of this AAB confirmed the arm64 split stores
 `lib/arm64-v8a/libmuninn_android.so` uncompressed, 16 KB aligned, with
 `android:extractNativeLibs="false"`.
 
-Under the **Testing** consent screen, test-user grants expire after **seven
-days**, so expect weekly re-consent; publishing the consent screen removes that
-limit. Play internal app sharing is for quick device checks; only the `.aab`
-goes to the Play listing.
+The consent screen is published (In production), so access is not limited to a
+temporary test cohort. Play internal app sharing is for quick device checks;
+only the `.aab` goes to the Play listing.
 
 ## Sync
 
@@ -220,9 +224,9 @@ run fails closed with the grant-expiry copy rather than panicking. The web
 token endpoint is never called from Android.
 
 There are two independent clocks. The **access token** lasts about an hour
-(55 minutes here) and renews silently. The **test-user grant** on a consent
-screen in Testing expires after **seven days**, which is what forces the weekly
-consent screen; publishing the consent screen removes that weekly limit.
+(55 minutes here) and renews silently. The consent screen is published (In
+production), so the grant is not a short-lived trial grant; the access token is
+still refreshed about hourly.
 
 ### Build signing requirement
 
@@ -236,7 +240,7 @@ Two Android clients are registered for this project:
 | Build | Client id (registration only) | SHA-1 |
 | --- | --- | --- |
 | debug / sideload | `39034215624-5eh3qto7g11571gj713u26de8su27nuq.apps.googleusercontent.com` | `A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3` |
-| Play-installed | `39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm.apps.googleusercontent.com` | `72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8` |
+| Play-installed | `39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm.apps.googleusercontent.com` | `F0:E5:69:79:CC:A3:D3:E4:B7:BD:AB:74:0E:6F:01:F5:F9:62:EE:09` |
 
 - Debug builds sign with `~/.android/muninn-debug.keystore` (created only if
   missing). Its SHA-1 must stay the debug value above; a different debug
@@ -256,17 +260,17 @@ The desktop client id and secret are unchanged and are not used on Android.
 ### Registering a client for a different key or Play App Signing
 
 1. In the Google Cloud project, enable the **Google Drive API**.
-2. Configure the OAuth consent screen (External). While it is in **Testing**,
-   only listed test users can sign in; Google allows 100 test users while the
-   screen is in Testing. Publish it to lift the limit. Keep the privacy-policy
-   URL current. Under Testing, test-user grants expire after **seven days**, so
-   expect a silent or consent reauthorization weekly.
+2. Configure the OAuth consent screen (External) and keep it published (In
+   production) so any Google account can sign in. Keep the privacy-policy URL
+   current. With the screen published, the account allowed by the consent
+   screen is the signed-in account; no separate list has to be maintained.
 3. Create credentials → OAuth client ID → **Android**. Package name
-   `com.muninn.android`; SHA-1 from the signing key that will actually install
-   the APK (debug, upload, or Play app-signing). An Android client has no
-   redirect URI to enter.
-4. Add every tester under Consent screen → Test users, then wait for the new
-   client to activate. New clients can take minutes to hours.
+   `com.muninn.android`; SHA-1 from the one signing key that will actually
+   install the APK. An Android OAuth client holds exactly one SHA-1, so the
+   debug key and Play's app-signing key are registered as two separate clients;
+   the upload key is never used at runtime. An Android client has no redirect
+   URI to enter.
+4. Wait for the new client to activate. New clients can take minutes to hours.
 
 ### Activation delay and `DEVELOPER_ERROR` / code 10
 
@@ -279,9 +283,9 @@ APK:
 - compare the SHA-1 printed by the build with the client's registered SHA-1;
 - wait and retry; do not create a second client for the same key in a loop.
 
-If the consent screen is in Testing, also confirm the account is a listed test
-user. Google's `access_denied` / "unverified app" page is a test-user or
-verification problem, not an app crash.
+If Google shows `access_denied` or an "unverified app" page, check that the
+consent screen is published and that the account is allowed to use the app;
+it is an authorization problem, not an app crash.
 
 ### Where tokens live
 
@@ -338,8 +342,8 @@ adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime"
 #    note and confirm its text is intact.
 
 # 5. Connect: Play services completes authorization. A still-valid grant
-#    returns without a screen; a fresh or expired one opens consent, which a
-#    listed test user approves. Then confirm the card moves to connected and
+#    returns without a screen; a fresh or expired one opens consent, which the
+#    signed-in account approves. Then confirm the card moves to connected and
 #    logcat shows "muninn: Google authorization token installed" without the
 #    token.
 adb logcat -c
@@ -377,9 +381,9 @@ debug key, package `com.muninn.android`):
 - Cold launch after installing stage 9b: no crash and no
   `NoClassDefFoundError`; the note UI and Sync tab render.
 - The Sync card renders the authorization state row and the four actions.
-- Connect on the unlocked device, with a listed test user already signed in,
-  returned silently through Play services: the card moved from not connected
-  to connected and logcat showed
+- Connect on the unlocked device, with the signed-in account already
+  authorized, returned silently through Play services: the card moved from not
+  connected to connected and logcat showed
   `muninn: Google authorization token installed`. No consent screen was
   needed because the grant was still valid; a fresh or expired grant shows
   Play services' consent screen instead. The process stayed alive.

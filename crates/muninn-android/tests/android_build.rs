@@ -748,7 +748,6 @@ fn android_docs_describe_play_aab_distribution() {
         "back up",
         "internal app sharing",
         "first AAB",
-        "seven days",
         "16 KB",
     ] {
         assert!(docs.contains(needle), "docs/android.md is missing {needle}");
@@ -765,16 +764,14 @@ fn android_docs_keep_the_authorization_checklist_in_step() {
     for needle in [
         "39034215624-5eh3qto7g11571gj713u26de8su27nuq",
         "39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm",
-        "72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8",
+        "F0:E5:69:79:CC:A3:D3:E4:B7:BD:AB:74:0E:6F:01:F5:F9:62:EE:09",
         "A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3",
         "AuthorizationClient",
         "drive.appdata",
-        "100 test users",
         "DEVELOPER_ERROR",
         "Play App Signing",
         "files/muninn-state/credentials",
         "requestFromNative",
-        "seven days",
         "silently",
     ] {
         assert!(docs.contains(needle), "docs/android.md is missing {needle}");
@@ -788,10 +785,14 @@ fn android_docs_keep_the_authorization_checklist_in_step() {
         "dev.rune.action.AUTHORIZE_DRIVE",
         "assetlinks.json",
         "MUNINN_GOOGLE_ANDROID_CLIENT_ID",
+        "seven days",
+        "100 test users",
+        "test user",
+        "Testing",
     ] {
         assert!(
             !docs.contains(removed),
-            "docs/android.md still carries the removed redirect path ({removed})"
+            "docs/android.md still carries stale copy ({removed})"
         );
     }
 }

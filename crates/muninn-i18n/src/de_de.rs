@@ -399,10 +399,14 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Ein Drive-Speichername hat 1–64 Buchstaben, Ziffern, Leerzeichen, '.', '-' oder '_'."
         }
         Key::AndroidSyncErrorClientMismatch => {
-            "Google hat den Signaturschlüssel dieser App abgelehnt. Wenn der OAuth-Client neu ist, warte einige Minuten und versuche es erneut. Prüfe, ob das Paket com.muninn.android und der SHA-1 dieser Build-Version für den Android-Client registriert sind; ein von Play signierter Build braucht einen eigenen Client für den App-Signatur-SHA-1 von Play."
+            "Google meldet, dass diese App nicht für die Google-Anmeldung registriert ist. Wenn der OAuth-Client neu ist, warte einige Minuten und versuche es erneut. Prüfe, ob das Paket com.muninn.android und der SHA-1 dieser Build-Version für den Android-Client registriert sind; ein von Play signierter Build braucht einen eigenen Client für den App-Signatur-SHA-1 von Play."
         }
+        Key::AndroidSyncErrorCancelled => {
+            "Die Google-Anmeldung wurde abgebrochen. Tippe auf Verbinden, um es erneut zu versuchen."
+        }
+        Key::AndroidSyncErrorDetails => "Einzelheiten",
         Key::AndroidSyncErrorConsentUnverified => {
-            "Die Google-Anmeldung ist noch im Testmodus. Füge dieses Konto als Testnutzer im OAuth-Zustimmungsbildschirm hinzu (bis zu 100) oder veröffentliche die App, und tippe dann erneut auf Verbinden."
+            "Google hat diesem Konto keinen Drive-Zugriff gewährt. Tippe auf Verbinden und wähle ein Konto, das Drive nutzen darf, oder bitte die Person, die die App verwaltet, den OAuth-Zustimmungsbildschirm zu prüfen."
         }
         Key::AndroidSyncErrorSignInInterrupted => {
             "Die Google-Anmeldung wurde unterbrochen oder ihr Code ist abgelaufen. Tippe erneut auf Verbinden, um eine neue Anmeldung zu starten."
@@ -417,10 +421,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Die Google-Anmeldung braucht eine Netzwerkverbindung. Prüfe deine Verbindung und tippe erneut auf Verbinden."
         }
         Key::AndroidSyncErrorGrantExpired => {
-            "Die Google-Testnutzer-Berechtigung läuft nach 7 Tagen ab. Tippe erneut auf Verbinden, oder veröffentliche den OAuth-Zustimmungsbildschirm, um die wöchentliche Zustimmung zu beenden."
+            "Die frühere Drive-Berechtigung von Google ist abgelaufen. Tippe auf Verbinden, um dich erneut anzumelden."
         }
         Key::AndroidSyncDriveNote => {
-            "Drive speichert einen von der App verwalteten Commit-Verlauf in Muninns privaten App-Daten, nicht in einem sichtbaren Ordner. Verbinden fragt Google Play services nach Zugriff; es wird kein Token angezeigt oder eingefügt. Solange der Zustimmungsbildschirm im Testmodus ist, gelten Berechtigungen sieben Tage."
+            "Drive speichert einen von der App verwalteten Commit-Verlauf in Muninns privaten App-Daten, nicht in einem sichtbaren Ordner. Verbinden fragt Google Play services nach Zugriff; es wird kein Token angezeigt oder eingefügt."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Der Pfad dieses Tresorordners kann nicht kanonisiert werden, daher kann er nicht gebunden werden."
