@@ -295,6 +295,8 @@ keys! {
     SyncWebDriveStoreMissing => "sync.web.drive.store_missing",
     SyncWebDriveStoreShape => "sync.web.drive.store_shape",
     AndroidSyncErrorClientMismatch => "sync.android.error.client_mismatch",
+    AndroidSyncErrorCancelled => "sync.android.error.cancelled",
+    AndroidSyncErrorDetails => "sync.android.error.details",
     AndroidSyncErrorConsentUnverified => "sync.android.error.consent_unverified",
     AndroidSyncErrorSignInInterrupted => "sync.android.error.sign_in_interrupted",
     AndroidSyncErrorAccessTokenExpired => "sync.android.error.access_token_expired",

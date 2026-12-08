@@ -400,10 +400,14 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Un nombre de almacén de Drive tiene de 1 a 64 letras, dígitos, espacios, '.', '-' o '_'."
         }
         Key::AndroidSyncErrorClientMismatch => {
-            "Google rechazó la clave de firma de esta aplicación. Si el cliente OAuth es nuevo, espera unos minutos y vuelve a intentarlo. Comprueba que el paquete com.muninn.android y el SHA-1 de esta compilación estén registrados en el cliente de Android; una compilación firmada por Play necesita su propio cliente para el SHA-1 de firma de aplicaciones de Play."
+            "Google indica que esta aplicación no está registrada para el inicio de sesión de Google. Si el cliente OAuth es nuevo, espera unos minutos y vuelve a intentarlo. Comprueba que el paquete com.muninn.android y el SHA-1 de esta compilación estén registrados en el cliente de Android; una compilación firmada por Play necesita su propio cliente para el SHA-1 de firma de aplicaciones de Play."
         }
+        Key::AndroidSyncErrorCancelled => {
+            "El inicio de sesión de Google se canceló. Pulsa Conectar para intentarlo de nuevo."
+        }
+        Key::AndroidSyncErrorDetails => "Detalles",
         Key::AndroidSyncErrorConsentUnverified => {
-            "El inicio de sesión de Google sigue en modo de prueba. Añade esta cuenta como usuario de prueba en la pantalla de consentimiento OAuth (hasta 100) o publica la aplicación, y luego pulsa Conectar de nuevo."
+            "Google no concedió acceso a Drive a esta cuenta. Pulsa Conectar y elige una cuenta que pueda usar Drive, o pide a la persona que administra la app que revise la pantalla de consentimiento OAuth."
         }
         Key::AndroidSyncErrorSignInInterrupted => {
             "El inicio de sesión de Google se interrumpió o su código caducó. Pulsa Conectar de nuevo para iniciar una sesión nueva."
@@ -418,10 +422,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "El inicio de sesión de Google necesita conexión de red. Comprueba tu conexión y vuelve a pulsar Conectar."
         }
         Key::AndroidSyncErrorGrantExpired => {
-            "El permiso de usuario de prueba de Google caduca a los 7 días. Pulsa Conectar para iniciar sesión de nuevo, o publica la pantalla de consentimiento de OAuth para dejar de repetir el consentimiento cada semana."
+            "El permiso anterior de Google para Drive ha caducado. Pulsa Conectar para iniciar sesión de nuevo."
         }
         Key::AndroidSyncDriveNote => {
-            "Drive guarda un historial de confirmaciones gestionado por la app en los datos privados de Muninn, no en una carpeta visible. Conectar pide acceso a Google Play services; no se muestra ni se pega ningún token. Mientras la pantalla de consentimiento esté en Pruebas, los permisos duran siete días."
+            "Drive guarda un historial de confirmaciones gestionado por la app en los datos privados de Muninn, no en una carpeta visible. Conectar pide acceso a Google Play services; no se muestra ni se pega ningún token."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Esta carpeta de bóveda no se puede canonicalizar, así que no se puede vincular."

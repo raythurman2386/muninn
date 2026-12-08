@@ -127,7 +127,7 @@ The upload key is **not** the Play app-signing key. Play re-signs the APKs it
 serves with its app-signing certificate, so the upload SHA-1 never identifies
 the installed app. The registered Play **Android OAuth client** matches the
 app-signing SHA-1
-`72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8`, not the upload
+`F0:E5:69:79:CC:A3:D3:E4:B7:BD:AB:74:0E:6F:01:F5:F9:62:EE:09`, not the upload
 key; do not register the upload-key SHA-1 for Drive sync. A sideloaded APK from
 this script still uses the debug key and the debug client
 `A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3`.
@@ -138,10 +138,10 @@ of this AAB confirmed the arm64 split stores
 `lib/arm64-v8a/libmuninn_android.so` uncompressed, 16 KB aligned, with
 `android:extractNativeLibs="false"`.
 
-Under the **Testing** consent screen, test-user grants expire after **seven
-days**, so expect weekly re-consent; publishing the consent screen removes that
-limit. Play internal app sharing is for quick device checks; only the `.aab`
-goes to the Play listing.
+The consent screen is published (In production), so the old **Testing** rule
+that test-user grants expire after **seven days** no longer applies. Play
+internal app sharing is for quick device checks; only the `.aab` goes to the
+Play listing.
 
 ## Sync
 
@@ -220,9 +220,10 @@ run fails closed with the grant-expiry copy rather than panicking. The web
 token endpoint is never called from Android.
 
 There are two independent clocks. The **access token** lasts about an hour
-(55 minutes here) and renews silently. The **test-user grant** on a consent
-screen in Testing expires after **seven days**, which is what forces the weekly
-consent screen; publishing the consent screen removes that weekly limit.
+(55 minutes here) and renews silently. The consent screen is published (In
+production), so the old **Testing** rule that test-user grants expire after
+**seven days** no longer applies; the access token is still refreshed about
+hourly.
 
 ### Build signing requirement
 
@@ -236,7 +237,7 @@ Two Android clients are registered for this project:
 | Build | Client id (registration only) | SHA-1 |
 | --- | --- | --- |
 | debug / sideload | `39034215624-5eh3qto7g11571gj713u26de8su27nuq.apps.googleusercontent.com` | `A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3` |
-| Play-installed | `39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm.apps.googleusercontent.com` | `72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8` |
+| Play-installed | `39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm.apps.googleusercontent.com` | `F0:E5:69:79:CC:A3:D3:E4:B7:BD:AB:74:0E:6F:01:F5:F9:62:EE:09` |
 
 - Debug builds sign with `~/.android/muninn-debug.keystore` (created only if
   missing). Its SHA-1 must stay the debug value above; a different debug
@@ -256,11 +257,11 @@ The desktop client id and secret are unchanged and are not used on Android.
 ### Registering a client for a different key or Play App Signing
 
 1. In the Google Cloud project, enable the **Google Drive API**.
-2. Configure the OAuth consent screen (External). While it is in **Testing**,
-   only listed test users can sign in; Google allows 100 test users while the
-   screen is in Testing. Publish it to lift the limit. Keep the privacy-policy
-   URL current. Under Testing, test-user grants expire after **seven days**, so
-   expect a silent or consent reauthorization weekly.
+2. Configure the OAuth consent screen (External). Keep it published (In
+   production) so any Google account can sign in; while a screen is in
+   **Testing**, only listed test users can sign in and Google allows 100 test users.
+   Keep the privacy-policy URL current. The old Testing rule that
+   test-user grants expire after **seven days** does not apply to this app.
 3. Create credentials → OAuth client ID → **Android**. Package name
    `com.muninn.android`; SHA-1 from the signing key that will actually install
    the APK (debug, upload, or Play app-signing). An Android client has no
@@ -279,9 +280,9 @@ APK:
 - compare the SHA-1 printed by the build with the client's registered SHA-1;
 - wait and retry; do not create a second client for the same key in a loop.
 
-If the consent screen is in Testing, also confirm the account is a listed test
-user. Google's `access_denied` / "unverified app" page is a test-user or
-verification problem, not an app crash.
+If Google shows `access_denied` or an "unverified app" page, check that the
+consent screen is published and that the account is allowed to use the app;
+it is an authorization problem, not an app crash.
 
 ### Where tokens live
 

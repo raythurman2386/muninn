@@ -201,6 +201,9 @@ pub struct AndroidSync {
     pub pending: Option<VaultSyncBinding>,
     /// Why the last authorization failed, kept for the next Sync Now.
     pub sign_in_error: Option<String>,
+    /// The token-free raw detail behind a failed authorization or run, shown
+    /// under the friendly copy so testers can report the real cause.
+    pub(crate) sign_in_detail: Option<String>,
     /// A run was refused as unauthorized (401/revoked grant). The card must
     /// show the failure even if dropping the stored credential failed.
     auth_failed: bool,
@@ -220,6 +223,7 @@ impl AndroidSync {
             authorization: AndroidAuthorizationState::Missing,
             pending: None,
             sign_in_error: None,
+            sign_in_detail: None,
             auth_failed: false,
             cancel: CancelToken::new(),
             inbox: None,
@@ -235,7 +239,10 @@ impl Default for AndroidSync {
 
 enum AndroidSyncMessage {
     Authorized(Authorized),
-    AuthorizeFailed(String),
+    AuthorizeFailed {
+        message: String,
+        detail: Option<String>,
+    },
     /// The renewal leg finished; the run itself now owns the worker.
     RunStarted,
     RunFinished {
@@ -243,6 +250,8 @@ enum AndroidSyncMessage {
         /// The run stopped on a 401/revoked grant and its stored token was
         /// removed, so the card must not keep rendering it as connected.
         auth_failed: bool,
+        /// Token-free raw detail for the failure line.
+        detail: Option<String>,
     },
 }
 
@@ -340,6 +349,7 @@ impl State {
         self.android_sync.phase = AndroidSyncPhase::Connecting;
         self.android_sync.cancel = CancelToken::new();
         self.android_sync.sign_in_error = None;
+        self.android_sync.sign_in_detail = None;
         self.android_sync.auth_failed = false;
         self.android_sync.status = t(TextKey::AndroidSyncStatusOpeningGoogle).to_owned();
         let (tx, rx) = mpsc::channel();
@@ -365,7 +375,10 @@ impl State {
                     binding_id,
                     account: token.account,
                 }),
-                Err(error) => AndroidSyncMessage::AuthorizeFailed(sign_in_failure_text(&error)),
+                Err(error) => AndroidSyncMessage::AuthorizeFailed {
+                    message: sign_in_failure_text(&error),
+                    detail: sign_in_failure_detail(&error),
+                },
             };
             let _ = tx.send(message);
         });
@@ -377,6 +390,7 @@ impl State {
         self.android_sync.cancel.cancel();
         self.android_sync.pending = None;
         self.android_sync.sign_in_error = None;
+        self.android_sync.sign_in_detail = None;
         self.android_sync.auth_failed = false;
         self.android_sync.phase = AndroidSyncPhase::Idle;
         // The in-memory holder is the host's, not the credential store's: drop
@@ -478,6 +492,7 @@ impl State {
                 Ok(report) => AndroidSyncMessage::RunFinished {
                     result: Ok(report),
                     auth_failed: false,
+                    detail: None,
                 },
                 Err(error) => {
                     let auth_failed = matches!(error, SyncError::Auth { .. });
@@ -490,6 +505,7 @@ impl State {
                     AndroidSyncMessage::RunFinished {
                         result: Err(sign_in_failure_text(&error)),
                         auth_failed,
+                        detail: sign_in_failure_detail(&error),
                     }
                 }
             };
@@ -568,6 +584,7 @@ impl State {
             self.android_sync.phase = AndroidSyncPhase::Idle;
         }
         self.android_sync.sign_in_error = None;
+        self.android_sync.sign_in_detail = None;
         self.android_sync.status = t(TextKey::SyncStatusCancelling).to_owned();
     }
 
@@ -588,11 +605,12 @@ impl State {
         for message in pending {
             match message {
                 AndroidSyncMessage::Authorized(authorized) => self.android_authorized(authorized),
-                AndroidSyncMessage::AuthorizeFailed(error) => {
+                AndroidSyncMessage::AuthorizeFailed { message, detail } => {
                     self.android_sync.phase = AndroidSyncPhase::Idle;
                     self.android_sync.pending = None;
-                    self.android_sync.sign_in_error = Some(error.clone());
-                    self.android_sync.status = error;
+                    self.android_sync.sign_in_error = Some(message.clone());
+                    self.android_sync.sign_in_detail = detail;
+                    self.android_sync.status = message;
                     self.refresh_android_authorization();
                 }
                 AndroidSyncMessage::RunStarted => {
@@ -602,6 +620,7 @@ impl State {
                 AndroidSyncMessage::RunFinished {
                     result,
                     auth_failed,
+                    detail,
                 } => {
                     self.android_sync.phase = AndroidSyncPhase::Idle;
                     self.android_sync.auth_failed = auth_failed;
@@ -609,6 +628,9 @@ impl State {
                         // Keep the cause for the card even if deleting the
                         // dead credential itself failed.
                         self.android_sync.sign_in_error = result.as_ref().err().cloned();
+                        self.android_sync.sign_in_detail = detail;
+                    } else {
+                        self.android_sync.sign_in_detail = None;
                     }
                     self.finish_android_sync(result);
                     self.refresh_android_authorization();
@@ -655,6 +677,7 @@ impl State {
         self.settings.sync.vaults.push(binding);
         self.save_settings();
         self.android_sync.sign_in_error = None;
+        self.android_sync.sign_in_detail = None;
         // The state row already says Connected (and names the account when
         // one is known), so do not repeat it in the operation status line.
         self.android_sync.status = if authorized.account.is_empty() {
@@ -836,41 +859,53 @@ fn renew_android_access_token(
 ///
 /// The Android-specific cases are:
 ///
-/// - a client/signing mismatch (`DEVELOPER_ERROR`, Play code 10);
-/// - an unverified consent screen whose Testing list does not include this
-///   account (Google's `access_denied` page, or "unverified app");
-/// - a test-user grant that expired after seven days, or a run that reached
-///   the engine's refresh path with no refresh token;
+/// - a cancel the person made, or Play services' own cancellation;
+/// - a client/signing mismatch (`DEVELOPER_ERROR`, Play code 10, or code 8
+///   carrying `UNREGISTERED_ON_API_CONSOLE` / "not registered");
+/// - a consent screen or account that Google did not authorize;
+/// - an expired grant, or a run that reached the engine's refresh path with no
+///   refresh token;
 /// - Play services missing/disabled/outdated, or no network;
-/// - an interrupted flow, a cancel or a timeout.
+/// - an interrupted flow or a timeout.
 pub(crate) fn sign_in_failure_text(error: &SyncError) -> String {
+    sign_in_failure_key(error).map_or_else(|| sync_error_text(error), |key| t(key).to_owned())
+}
+
+/// The Android-specific key for a failure, or `None` to use the generic copy.
+fn sign_in_failure_key(error: &SyncError) -> Option<TextKey> {
     let detail = match error {
+        SyncError::Cancelled => return Some(TextKey::AndroidSyncErrorCancelled),
         SyncError::Auth { detail }
         | SyncError::Config { detail }
         | SyncError::Permission { detail }
         | SyncError::Protocol { detail } => detail.to_ascii_lowercase(),
-        SyncError::Timeout { .. } => "timed out".to_owned(),
-        SyncError::Offline { .. } => return t(TextKey::AndroidSyncErrorNoNetwork).to_owned(),
-        _ => return sync_error_text(error),
+        SyncError::Timeout { .. } => return Some(TextKey::AndroidSyncErrorSignInInterrupted),
+        SyncError::Offline { .. } => return Some(TextKey::AndroidSyncErrorNoNetwork),
+        _ => return None,
     };
+    if detail.contains("cancelled") || detail.contains("canceled") {
+        return Some(TextKey::AndroidSyncErrorCancelled);
+    }
     if detail.contains("developer_error")
         || detail.contains("developer error")
         || detail.contains("code 10")
         || detail.contains("signing")
         || detail.contains("client mismatch")
+        || detail.contains("not registered")
+        || detail.contains("unregistered")
         || detail.contains("not active")
     {
-        return t(TextKey::AndroidSyncErrorClientMismatch).to_owned();
+        return Some(TextKey::AndroidSyncErrorClientMismatch);
     }
     if detail.contains("play services") || detail.contains("play_services") {
-        return t(TextKey::AndroidSyncErrorPlayServicesUnavailable).to_owned();
+        return Some(TextKey::AndroidSyncErrorPlayServicesUnavailable);
     }
     if detail.contains("network")
         || detail.contains("offline")
         || detail.contains("no connection")
         || detail.contains("connection refused")
     {
-        return t(TextKey::AndroidSyncErrorNoNetwork).to_owned();
+        return Some(TextKey::AndroidSyncErrorNoNetwork);
     }
     if detail.contains("unverified")
         || detail.contains("access_denied")
@@ -878,23 +913,48 @@ pub(crate) fn sign_in_failure_text(error: &SyncError) -> String {
         || detail.contains("test user")
         || detail.contains("testing")
     {
-        t(TextKey::AndroidSyncErrorConsentUnverified).to_owned()
+        Some(TextKey::AndroidSyncErrorConsentUnverified)
     } else if detail.contains("no refresh token")
         || detail.contains("re-consent")
         || detail.contains("7 days")
         || detail.contains("seven days")
     {
-        t(TextKey::AndroidSyncErrorGrantExpired).to_owned()
+        Some(TextKey::AndroidSyncErrorGrantExpired)
     } else if detail.contains("invalid_grant")
         || detail.contains("expired")
         || detail.contains("interrupted")
         || detail.contains("timed out")
-        || matches!(error, SyncError::Auth { .. } | SyncError::Timeout { .. })
     {
-        t(TextKey::AndroidSyncErrorSignInInterrupted).to_owned()
+        Some(TextKey::AndroidSyncErrorSignInInterrupted)
     } else {
-        sync_error_text(error)
+        None
     }
+}
+
+/// The token-free raw detail behind a failure, collapsed to one line.
+///
+/// Kotlin's `describe()` puts Google's status code and message here, so the
+/// Sync tab can show what actually happened (for example
+/// `UNREGISTERED_ON_API_CONSOLE`) under the friendly copy. No token material
+/// is ever part of these details.
+pub(crate) fn sign_in_failure_detail(error: &SyncError) -> Option<String> {
+    let raw = match error {
+        SyncError::Auth { detail }
+        | SyncError::Config { detail }
+        | SyncError::Permission { detail }
+        | SyncError::Protocol { detail }
+        | SyncError::Offline { detail } => detail,
+        SyncError::Timeout { .. } => "timed out",
+        _ => return None,
+    };
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then_some(collapsed)
+}
+
+/// One short line under the friendly failure copy: `Details: <raw detail>`.
+#[cfg(any(test, all(feature = "android-sync", not(feature = "native"))))]
+pub(crate) fn sign_in_detail_line(detail: &str) -> String {
+    format!("{}: {detail}", t(TextKey::AndroidSyncErrorDetails))
 }
 
 /// Serialize tests that install the process-wide hooks.
@@ -1641,6 +1701,67 @@ mod tests {
             }),
             t(TextKey::AndroidSyncErrorNoNetwork),
             "an offline run gets network copy, not the interrupted-flow line"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_sign_in_has_its_own_copy() {
+        assert_eq!(
+            sign_in_failure_text(&SyncError::Cancelled),
+            t(TextKey::AndroidSyncErrorCancelled)
+        );
+        assert_eq!(
+            sign_in_failure_text(&SyncError::Auth {
+                detail: "Google sign-in was cancelled.".to_owned(),
+            }),
+            t(TextKey::AndroidSyncErrorCancelled),
+            "Play services' own cancellation is not an interrupted flow"
+        );
+    }
+
+    #[test]
+    fn unregistered_on_api_console_is_a_client_mismatch_with_raw_detail() {
+        let error = SyncError::Auth {
+            detail: "Google sign-in failed (code 8, INTERNAL_ERROR): 8: \
+                     UNREGISTERED_ON_API_CONSOLE: This android application is not \
+                     registered to use OAuth2.0"
+                .to_owned(),
+        };
+        assert_eq!(
+            sign_in_failure_text(&error),
+            t(TextKey::AndroidSyncErrorClientMismatch)
+        );
+        let raw = sign_in_failure_detail(&error).expect("raw detail for the card");
+        assert!(raw.contains("UNREGISTERED_ON_API_CONSOLE"), "{raw}");
+        assert!(raw.contains("code 8"), "{raw}");
+        let line = sign_in_detail_line(&raw);
+        assert!(line.contains(t(TextKey::AndroidSyncErrorDetails)), "{line}");
+        assert!(line.contains("not registered"), "{line}");
+    }
+
+    #[test]
+    fn developer_error_is_a_client_mismatch() {
+        assert_eq!(
+            sign_in_failure_text(&SyncError::Auth {
+                detail: "Google Play services rejected the app (DEVELOPER_ERROR); check the \
+                         package and signing certificate."
+                    .to_owned(),
+            }),
+            t(TextKey::AndroidSyncErrorClientMismatch)
+        );
+    }
+
+    #[test]
+    fn invalid_grant_and_timeouts_stay_on_the_interrupted_copy() {
+        assert_eq!(
+            sign_in_failure_text(&SyncError::Auth {
+                detail: "invalid_grant: code already used".to_owned(),
+            }),
+            t(TextKey::AndroidSyncErrorSignInInterrupted)
+        );
+        assert_eq!(
+            sign_in_failure_text(&SyncError::Timeout { mutation: false }),
+            t(TextKey::AndroidSyncErrorSignInInterrupted)
         );
     }
 

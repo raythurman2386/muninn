@@ -765,7 +765,7 @@ fn android_docs_keep_the_authorization_checklist_in_step() {
     for needle in [
         "39034215624-5eh3qto7g11571gj713u26de8su27nuq",
         "39034215624-furjncah4pkc2d54idfgmuvdi0oqr7sm",
-        "72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8",
+        "F0:E5:69:79:CC:A3:D3:E4:B7:BD:AB:74:0E:6F:01:F5:F9:62:EE:09",
         "A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3",
         "AuthorizationClient",
         "drive.appdata",

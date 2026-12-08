@@ -352,10 +352,12 @@ pub(crate) fn text(key: Key) -> &'static str {
             "A Drive store name is 1–64 letters, digits, spaces, '.', '-' or '_'."
         }
         Key::AndroidSyncErrorClientMismatch => {
-            "Google rejected this app's signing key. If the OAuth client is new, wait a few minutes and try again. Check that package com.muninn.android and this build's SHA-1 are registered for the Android client; a Play-signed build needs its own client for Play's app-signing SHA-1."
+            "Google says this app is not registered for Google sign-in. If the OAuth client is new, wait a few minutes and try again. Check that package com.muninn.android and this build's SHA-1 are registered for the Android client; a Play-signed build needs its own client for Play's app-signing SHA-1."
         }
+        Key::AndroidSyncErrorCancelled => "Google sign-in was cancelled. Tap Connect to try again.",
+        Key::AndroidSyncErrorDetails => "Details",
         Key::AndroidSyncErrorConsentUnverified => {
-            "The Google sign-in is still in Testing. Add this account as a test user on the OAuth consent screen (up to 100), or publish the app, then tap Connect again."
+            "Google did not grant Drive access to this account. Tap Connect and choose an account that can use Drive, or ask the app owner to check the OAuth consent screen."
         }
         Key::AndroidSyncErrorSignInInterrupted => {
             "The Google sign-in was interrupted or its code expired. Tap Connect again to start a fresh sign-in."
@@ -370,10 +372,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Google sign-in needs a network connection. Check your connection and tap Connect again."
         }
         Key::AndroidSyncErrorGrantExpired => {
-            "Google's test-user grant expires after 7 days. Tap Connect to sign in again, or publish the OAuth consent screen to stop the weekly re-consent."
+            "Google's earlier Drive grant has expired. Tap Connect to sign in again."
         }
         Key::AndroidSyncDriveNote => {
-            "Drive keeps an app-managed commit history in Muninn's private app data, not a visible folder. Connect asks Google Play services for access; no token is shown or pasted. While the consent screen is in Testing, grants last seven days."
+            "Drive keeps an app-managed commit history in Muninn's private app data, not a visible folder. Connect asks Google Play services for access; no token is shown or pasted."
         }
         Key::SyncErrorVaultNotCanonical => {
             "This vault folder cannot be canonicalized, so it cannot be bound."

@@ -163,8 +163,17 @@ object MuninnAuthorization {
         data: Intent?,
     ): Boolean {
         if (requestCode != REQUEST_CODE) return false
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            fail("Google sign-in was cancelled.")
+        if (data == null) {
+            // A refusal with no Intent is the user backing out of the consent
+            // screen. Anything that carries an Intent still goes through Play
+            // services below: it may hold a real ApiException (for example
+            // UNREGISTERED_ON_API_CONSOLE), which must not be reported as a
+            // cancel.
+            if (resultCode != Activity.RESULT_OK) {
+                fail("Google sign-in was cancelled.")
+            } else {
+                fail("Google sign-in returned no result; try again.")
+            }
             return true
         }
         val result = try {
@@ -252,6 +261,15 @@ object MuninnAuthorization {
                 "Google Play services is out of date; update it and try again."
             ConnectionResult.NETWORK_ERROR ->
                 "Google sign-in needs a network connection; try again."
+            ConnectionResult.INTERNAL_ERROR -> {
+                // Status 8 carries Google's own diagnostic, including
+                // `UNREGISTERED_ON_API_CONSOLE` when this package and signing
+                // certificate are not registered for the Android OAuth
+                // client. Keep the message so Rust can classify it and the
+                // Sync tab can show the raw cause.
+                val message = error.message?.takeIf { it.isNotBlank() } ?: "no detail"
+                "Google sign-in failed (code 8, INTERNAL_ERROR): $message"
+            }
             ConnectionResult.CANCELED ->
                 "Google sign-in was cancelled."
             else ->

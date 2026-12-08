@@ -89,8 +89,8 @@ Remaining manual prerequisites:
 
 - keep the debug and Play-app-signing Android clients registered against the
   certificate each build actually uses;
-- add test users or publish the consent screen; under Testing, test-user
-  grants expire after seven days, so weekly re-consent is expected.
+- keep the consent screen published (In production); the old Testing rule
+  that test-user grants expire after seven days no longer applies.
 
 The real-account walkthrough is now verified end to end: Connect returned a
 token through Play services and Sync now brought the local vault's files into

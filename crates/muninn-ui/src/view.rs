@@ -2048,11 +2048,7 @@ fn settings_sync_tab(s: &State, k: &Kit) -> El {
 fn android_sync_section(s: &State, k: &Kit) -> El {
     settings_card(k)
         .key("settings-sync-android")
-        .child(settings_heading(
-            k,
-            t(TextKey::SyncProviderDriveName),
-            Some(t(TextKey::SyncProviderDriveCaption)),
-        ))
+        .child(settings_heading(k, t(TextKey::SyncProviderDriveName), None))
         .child(
             col()
                 .w_full()
@@ -2080,24 +2076,34 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
         )
         .child(divider_h(k))
         .child({
+            let authorization = s.android_authorization_state();
+            let authorization_text = authorization.status_text();
             let mut details = col().w_full().gap(10.0).child(
-                text(s.android_authorization_state().status_text())
+                text(authorization_text.clone())
                     .key("settings-sync-android-authorization")
                     .font(k.ty.caption())
                     .color(k.c.text_base)
                     .wrap(),
             );
-            if !s.android_sync_status().is_empty() {
+            if let (crate::android_sync::AndroidAuthorizationState::Failed { .. }, Some(detail)) =
+                (&authorization, s.android_sync.sign_in_detail.as_deref())
+            {
                 details = details.child(
-                    text(format!(
-                        "{}. {}",
-                        t(TextKey::SyncProviderDriveName),
-                        s.android_sync_status()
-                    ))
-                    .key("settings-sync-status")
-                    .font(k.ty.caption())
-                    .color(k.c.text_faint)
-                    .wrap(),
+                    text(crate::android_sync::sign_in_detail_line(detail))
+                        .key("settings-sync-android-detail")
+                        .font(k.ty.caption())
+                        .color(k.c.text_faint)
+                        .wrap(),
+                );
+            }
+            let status = s.android_sync_status();
+            if !status.is_empty() && status != authorization_text {
+                details = details.child(
+                    text(format!("{}. {}", t(TextKey::SyncProviderDriveName), status))
+                        .key("settings-sync-status")
+                        .font(k.ty.caption())
+                        .color(k.c.text_faint)
+                        .wrap(),
                 );
             }
             details.child(sync_actions_row(
@@ -7047,6 +7053,34 @@ mod android_sync_tab_tests {
             remove_temp(&root);
         }
         uninstall_for_tests();
+    }
+
+    #[test]
+    fn a_failed_authorization_shows_one_detail_line_and_no_duplicate_status() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let (mut state, root) = temp_state("android-tab-detail");
+        let friendly = t(TextKey::AndroidSyncErrorClientMismatch).to_owned();
+        state.android_sync.authorization = crate::android_sync::AndroidAuthorizationState::Failed {
+            detail: friendly.clone(),
+        };
+        state.android_sync.sign_in_detail =
+            Some("code 8: UNREGISTERED_ON_API_CONSOLE: not registered".to_owned());
+        // The operation status repeats the same failure in this state; the tab
+        // must not draw it a second time.
+        state.android_sync.status = friendly;
+        let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-sync-android-detail").is_some(),
+            "the raw detail line is under the friendly copy"
+        );
+        assert!(
+            rt.find("settings-sync-status").is_none(),
+            "the same failure is not repeated as a status line"
+        );
+        uninstall_for_tests();
+        remove_temp(&root);
     }
 
     /// A unified workspace build compiles this module into the desktop binary
