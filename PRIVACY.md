@@ -1,26 +1,36 @@
 # Privacy Policy
 
-Effective date: November 14, 2026
+Effective date: December 7, 2026
 
-Muninn is a local-first notes app made by Raymond Thurman, doing business as Ravenwood Software. This policy describes what happens when you use optional sync, when you visit the Muninn website, and when you join the Early access list.
+Muninn is a local-first notes app made by Raymond Thurman, doing business as Ravenwood Software. This policy describes what happens when you use the desktop or Android app, when you use optional sync, when you visit the Muninn website, and when you join the Early access list.
 
 ## Notes stay on your device
 
-Muninn stores your notes as Markdown files in a folder you choose on your computer. We do not host your notes on a Muninn server.
+We do not host your notes on a Muninn server.
+
+On a computer, Muninn stores your notes as Markdown files in a folder you choose. You can read them with any editor, copy them, or keep them in version control.
+
+On Android, notes live in the app's private storage on your phone. They are not a folder you can browse in the Files app. Uninstalling Muninn deletes that on-device vault. Android Auto Backup is off, so the system does not upload your notes.
 
 If you lock a note with its own password, its file is ciphertext on disk, in backups and in the
 connected sync store: Muninn uploads the envelope bytes and never the body. Muninn keeps only the
 derived key in memory, for 15 idle minutes after the note is last used, and holds no escrow, reset
-or recovery key — losing the password loses the note. Some metadata stays visible by design: the
+or recovery key. Losing the password loses the note. Some metadata stays visible by design: the
 filename (title), folder, file size and modification time.
 
 ## Optional sync
 
-You can choose to sync a vault with Google Drive, GitHub, or another device on your Tailscale network. Sync is off until you connect it.
+Sync is off until you connect it. You choose whether to sync, and you can disconnect at any time.
+
+On a computer, you can sync a vault with Google Drive, a GitHub repository, or another device on your Tailscale network. The web app can use Google Drive or GitHub. On Android, optional Google Drive sync is the sync method offered in this release.
 
 ### Google Drive
 
-If you connect Google Drive, Muninn asks only for access to this app's hidden app folder in Drive (`drive.appdata`). Muninn cannot see, read, or change the rest of your Drive files. The sync store is not visible in the Drive website. It counts against your Google storage. If you revoke Muninn's access in your Google Account, Google deletes that hidden store; the notes on your devices are not deleted.
+If you connect Google Drive, Muninn asks only for access to this app's hidden app folder in Drive (`drive.appdata`). Muninn cannot see, read, or change the rest of your Drive files. The sync store is not visible in the Drive website. It counts against your Google storage. The files go to your own Google account over HTTPS. They are not sent to a Muninn or Ravenwood server, and we cannot read them.
+
+On Android, you sign in with Google on the device. The app requests the same `drive.appdata` scope. It does not ask for access to the rest of your Drive, and it does not request email or profile scopes.
+
+In the app, Disconnect removes the saved sign-in tokens and turns Drive sync off. That does not delete the notes on your device, and it does not by itself delete the copy in Drive. If you revoke Muninn's access in your Google Account (under the apps that have access to your account), Google deletes that hidden store. The notes on your devices are not deleted.
 
 ### GitHub
 
@@ -32,7 +42,7 @@ If you use Tailscale sync, traffic stays on your private tailnet. A shared key i
 
 ## Credentials
 
-Sign-in tokens and the Tailscale key are stored in your operating system's credential store (such as Keychain, Credential Manager, or Secret Service). They are not saved in settings files or notes.
+Sign-in tokens and the Tailscale key stay on your device. On a computer they are stored in the operating system's credential store (such as Keychain, Credential Manager, or Secret Service). On Android they also stay on the device. They are not saved in settings files or notes.
 
 ## What we do not collect
 
@@ -40,9 +50,9 @@ Muninn does not create a Muninn account, and the app does not send your notes or
 
 ## Update check
 
-Muninn can check whether a newer release exists. This check is on by default and can be turned off in Settings; turning it off makes no request at all.
+The desktop, Linux, macOS, and Windows apps can check whether a newer release exists. This check is on by default and can be turned off in Settings; turning it off makes no request at all. The Android app does not run this check. Android updates come through Google Play.
 
-When it runs, the app asks GitHub's public releases API for the latest release of `raythurman2386/muninn`. After a successful check Muninn waits about a day, plus a small random delay, before checking again; after a failed check it backs off from one hour, doubling up to one day. The request carries `User-Agent: muninn/<version>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, and an ETag so an unchanged release is answered with a 304. It does not send a token, an account, a vault path, note text, settings, or any usage data, and it has no request body. Only the release's tag, draft/prerelease flags, and page URL are read; the release notes are not stored or logged. Muninn never downloads or installs anything from this check itself.
+When the check runs, the app asks GitHub's public releases API for the latest release of `raythurman2386/muninn`. After a successful check Muninn waits about a day, plus a small random delay, before checking again; after a failed check it backs off from one hour, doubling up to one day. The request carries `User-Agent: muninn/<version>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, and an ETag so an unchanged release is answered with a 304. It does not send a token, an account, a vault path, note text, settings, or any usage data, and it has no request body. Only the release's tag, draft/prerelease flags, and page URL are read; the release notes are not stored or logged. Muninn never downloads or installs anything from this check itself.
 
 If you choose Update in the release banner, Muninn downloads the release asset for this install (a tarball or AppImage) from GitHub, verifies its SHA-256 against `checksums.txt`, and verifies the signature with `cosign` or `gh` when either is installed. It then replaces the installed binary and keeps one previous copy for rollback. The download carries no token, vault path, note text, settings, or usage data, and the update never touches `~/.config/muninn`, sync state or a vault.
 
@@ -52,7 +62,7 @@ GitHub sees the request's IP address and user agent and handles the request unde
 
 The Muninn website at https://muninn.ravenwoodsoftware.dev is served through Cloudflare, which proxies the site and caches it on a CDN. Cloudflare sees visitor IP addresses and request metadata such as the requested URL and user agent. Cloudflare's email address obfuscation is on, so email addresses in the pages Cloudflare serves are rewritten to make them harder for scrapers to harvest.
 
-The site uses Umami, an analytics tool we host ourselves at https://umami-app.ravenwoodsoftware.dev, to count visits. The script we load from that host does not set cookies. It sends a page-view event to that same host with the page URL, referrer, title, screen size, language, and hostname. This is only on the website. It is not part of the desktop app, and the app still does not send your notes or usage data to us.
+The site uses Umami, an analytics tool we host ourselves at https://umami-app.ravenwoodsoftware.dev, to count visits. The script we load from that host does not set cookies. It sends a page-view event to that same host with the page URL, referrer, title, screen size, language, and hostname. This is only on the website. It is not part of the desktop or Android app, and the app still does not send your notes or usage data to us.
 
 ## Early access list
 
