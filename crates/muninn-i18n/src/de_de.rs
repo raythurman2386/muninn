@@ -289,6 +289,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SyncStatusAskingGithubCode => "Anmeldecode wird bei GitHub angefordert…",
         Key::SyncStatusOpeningGoogle => "Google-Anmeldung wird im Browser geöffnet…",
+        Key::AndroidSyncStatusOpeningGoogle => {
+            "Google Play services wird nach Drive-Zugriff gefragt…"
+        }
         Key::SyncStatusWaitingGoogle => {
             "Schließen Sie die Google-Anmeldung im Browser ab. Muninn wartet auf 127.0.0.1 auf die Antwort."
         }
@@ -394,6 +397,30 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SyncWebDriveStoreShape => {
             "Ein Drive-Speichername hat 1–64 Buchstaben, Ziffern, Leerzeichen, '.', '-' oder '_'."
+        }
+        Key::AndroidSyncErrorClientMismatch => {
+            "Google hat den Signaturschlüssel dieser App abgelehnt. Wenn der OAuth-Client neu ist, warte einige Minuten und versuche es erneut. Prüfe, ob das Paket com.muninn.android und der SHA-1 dieser Build-Version für den Android-Client registriert sind; ein von Play signierter Build braucht einen eigenen Client für den App-Signatur-SHA-1 von Play."
+        }
+        Key::AndroidSyncErrorConsentUnverified => {
+            "Die Google-Anmeldung ist noch im Testmodus. Füge dieses Konto als Testnutzer im OAuth-Zustimmungsbildschirm hinzu (bis zu 100) oder veröffentliche die App, und tippe dann erneut auf Verbinden."
+        }
+        Key::AndroidSyncErrorSignInInterrupted => {
+            "Die Google-Anmeldung wurde unterbrochen oder ihr Code ist abgelaufen. Tippe erneut auf Verbinden, um eine neue Anmeldung zu starten."
+        }
+        Key::AndroidSyncErrorAccessTokenExpired => {
+            "Das gespeicherte Google-Token ist abgelaufen; die nächste Synchronisierung fragt Play services nach einem neuen, bei Bedarf mit Zustimmung."
+        }
+        Key::AndroidSyncErrorPlayServicesUnavailable => {
+            "Google Play services fehlt, ist deaktiviert oder veraltet. Aktualisiere oder aktiviere es, und tippe dann erneut auf Verbinden."
+        }
+        Key::AndroidSyncErrorNoNetwork => {
+            "Die Google-Anmeldung braucht eine Netzwerkverbindung. Prüfe deine Verbindung und tippe erneut auf Verbinden."
+        }
+        Key::AndroidSyncErrorGrantExpired => {
+            "Die Google-Testnutzer-Berechtigung läuft nach 7 Tagen ab. Tippe erneut auf Verbinden, oder veröffentliche den OAuth-Zustimmungsbildschirm, um die wöchentliche Zustimmung zu beenden."
+        }
+        Key::AndroidSyncDriveNote => {
+            "Drive speichert einen von der App verwalteten Commit-Verlauf in Muninns privaten App-Daten, nicht in einem sichtbaren Ordner. Verbinden fragt Google Play services nach Zugriff; es wird kein Token angezeigt oder eingefügt. Solange der Zustimmungsbildschirm im Testmodus ist, gelten Berechtigungen sieben Tage."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Der Pfad dieses Tresorordners kann nicht kanonisiert werden, daher kann er nicht gebunden werden."

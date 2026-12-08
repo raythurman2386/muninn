@@ -11,24 +11,20 @@ use std::thread;
 use std::time::Duration;
 
 use muninn_i18n::{
-    Key as TextKey, browser_failed, connected_as, device_code, last_sync, shared_key_copied,
-    sign_in_failed, sync_authentication_needed, sync_conflict_copies, sync_conflicts,
-    sync_credentials_unavailable, sync_dirty_buffer, sync_excluded, sync_file_error,
-    sync_key_rotation_failed, sync_limit_exceeded, sync_listing_incomplete, sync_local_changed,
-    sync_not_configured, sync_nothing_saved, sync_now_after_error, sync_oauth_scope_rejected,
-    sync_offline, sync_outcome_unknown, sync_permission_denied, sync_previous_credential,
-    sync_provider_error, sync_rate_limited_after, sync_remote_changed, sync_remote_scope_not_found,
-    sync_unsupported, t, tailnet_hosting, tailnet_hosting_ready,
+    Key as TextKey, browser_failed, connected_as, device_code, shared_key_copied, sign_in_failed,
+    sync_key_rotation_failed, sync_nothing_saved, sync_now_after_error, sync_previous_credential,
+    t, tailnet_hosting, tailnet_hosting_ready,
 };
 use muninn_sync::{
     BindingId, CancelToken, CredentialStore, MemoryCredentialStore, NativeCredentialStore,
-    OperationId, ProviderKind, Resolution, RunRequest, Secret, SyncReport, TAILNET_DEFAULT_PORT,
-    TailnetHost, TailnetHostConfig, TailnetRole, TailnetScope, TokenSet, VaultIdentity,
+    ProviderKind, Secret, SyncReport, TAILNET_DEFAULT_PORT, TailnetHost, TailnetHostConfig,
+    TokenSet, VaultIdentity,
 };
 use rune::TextEdit;
 
 use crate::State;
 use crate::settings::VaultSyncBinding;
+use crate::sync_session::{run_request, sync_error_text};
 
 /// How long a copied Tailscale key stays on the clipboard.
 pub const TAILNET_KEY_CLIPBOARD: Duration = Duration::from_secs(60);
@@ -941,6 +937,9 @@ impl State {
                     drive_oauth: "https://oauth2.googleapis.com".to_owned(),
                     github_client_id,
                     google_client,
+                    // The desktop refreshes with its secret-bearing Desktop
+                    // client; a public-id refresh is for hosts without one.
+                    google_public_client_id: String::new(),
                     tailnet_api: None,
                 },
                 Err(error) => {
@@ -1001,19 +1000,8 @@ impl State {
                     );
                 }
                 self.save_settings();
-                let extra = if exclusions.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {}", sync_excluded(exclusions.len()))
-                };
-                let mut extra = extra;
-                if !conflict_copies.is_empty() {
-                    let names: Vec<&str> =
-                        conflict_copies.iter().map(|path| path.as_str()).collect();
-                    extra.push_str(&format!(" {}", sync_conflict_copies(&names.join(", "))));
-                }
-                self.sync_ui.status = last_sync(&head);
-                self.sync_ui.status.push_str(&extra);
+                self.sync_ui.status =
+                    crate::sync_session::succeeded_status(&head, &exclusions, &conflict_copies);
                 if self.dirty() {
                     self.sync_ui.status.push(' ');
                     self.sync_ui
@@ -1028,38 +1016,21 @@ impl State {
             Ok(SyncReport::Conflicts { conflicts }) => {
                 // Not reached from the app (it keeps both by default), but
                 // name the files if a run ever stops on conflicts.
-                let names: Vec<&str> = conflicts
-                    .iter()
-                    .map(|conflict| conflict.path.as_str())
-                    .collect();
-                self.sync_ui.status = sync_conflicts(conflicts.len(), &names.join(", "));
+                self.sync_ui.status = crate::sync_session::conflicts_status(&conflicts);
             }
             Err(error) => self.sync_ui.status = error,
         }
     }
 
     fn current_binding(&self) -> Option<&VaultSyncBinding> {
-        let identity = VaultIdentity::of_canonical(&self.vault.root).ok()?;
-        self.settings
-            .sync
-            .vaults
-            .iter()
-            .find(|binding| binding.identity == identity.as_str())
+        crate::sync_session::current_binding(&self.vault.root, &self.settings, None)
     }
 
     fn current_binding_mut(&mut self) -> Option<&mut VaultSyncBinding> {
-        let identity = VaultIdentity::of_canonical(&self.vault.root).ok()?;
-        let key = identity.as_str().to_owned();
-        self.settings
-            .sync
-            .vaults
-            .iter_mut()
-            .find(|binding| binding.identity == key)
+        crate::sync_session::current_binding_mut(&self.vault.root, &mut self.settings, None)
     }
 }
 
-/// `sync_home` is `<state_home>/sync`. Each binding runs in its own state dir
-/// under it; a Tailscale host's store stays at its existing path.
 /// Which client a Connect signs in with.
 enum SignInClient {
     GitHub(String),
@@ -1119,104 +1090,10 @@ fn sign_in(
     )
 }
 
-fn run_request(
-    binding: &VaultSyncBinding,
-    root: std::path::PathBuf,
-    sync_home: std::path::PathBuf,
-) -> Result<RunRequest, String> {
-    let binding_id =
-        BindingId::parse(&binding.binding_id).map_err(|error| sync_error_text(&error))?;
-    let state_dir = muninn_sync::binding_state_dir(&sync_home, &binding_id)
-        .map_err(|error| sync_error_text(&error))?;
-    let provider =
-        ProviderKind::parse(&binding.provider).map_err(|error| sync_error_text(&error))?;
-    let github = (provider == ProviderKind::GitHub).then(|| muninn_sync::GitHubScope {
-        owner: binding.github_owner.clone(),
-        repo: binding.github_repo.clone(),
-        branch: binding.github_branch.clone(),
-        prefix: binding.github_prefix.clone(),
-    });
-    let drive = (provider == ProviderKind::GoogleDrive).then(|| muninn_sync::DriveScope {
-        store: binding.drive_store.clone(),
-    });
-    let tailnet = (provider == ProviderKind::Tailscale).then(|| TailnetScope {
-        role: if binding.tailnet_role == "host" {
-            TailnetRole::Host {
-                store_dir: muninn_sync::tailnet_store_dir(&sync_home, &binding_id),
-            }
-        } else {
-            TailnetRole::Peer {
-                host: binding.tailnet_host.clone(),
-            }
-        },
-    });
-    Ok(RunRequest {
-        root,
-        state_dir,
-        binding: binding_id,
-        provider,
-        github,
-        drive,
-        tailnet,
-        operation: OperationId::fresh(),
-        protected: Default::default(),
-        // There are no per-file choices in the app yet. Keep both versions
-        // of a note edited on two devices so sync never stops on it: the
-        // local one keeps the path, the remote one lands beside it as
-        // `<name> (remote).md`, and the status names the copies.
-        resolutions: Vec::new(),
-        default_resolution: Some(Resolution::KeepBoth),
-    })
-}
-
-/// The status line for a sync failure, in the UI's words.
-///
-/// [`muninn_sync::SyncError`]'s `Display` is the diagnostic rendering used by
-/// logs and by the developer-facing variants below. The sentences a person
-/// reads are the catalog's; each keeps the provider's `detail`, path or
-/// status as written.
-fn sync_error_text(error: &muninn_sync::SyncError) -> String {
-    use muninn_sync::SyncError;
-    match error {
-        SyncError::Offline { detail } => sync_offline(detail),
-        SyncError::Timeout { mutation: true } => t(TextKey::SyncErrorTimedOutAfterSend).to_owned(),
-        SyncError::Timeout { mutation: false } => {
-            t(TextKey::SyncErrorTimedOutBeforeResponse).to_owned()
-        }
-        SyncError::Cancelled => t(TextKey::SyncErrorCancelled).to_owned(),
-        SyncError::RateLimited { retry_after_ms } => match retry_after_ms {
-            Some(ms) => sync_rate_limited_after(*ms),
-            None => t(TextKey::SyncErrorRateLimited).to_owned(),
-        },
-        SyncError::Server { status, detail } => sync_provider_error(*status, detail),
-        SyncError::Auth { detail } => sync_authentication_needed(detail),
-        SyncError::Permission { detail } => sync_permission_denied(detail),
-        SyncError::Scope { detail } => sync_oauth_scope_rejected(detail),
-        SyncError::NotFound { detail } => sync_remote_scope_not_found(detail),
-        SyncError::ConflictRemote { detail } => sync_remote_changed(detail),
-        SyncError::OutcomeUnknown { detail } => sync_outcome_unknown(detail),
-        SyncError::ListingIncomplete { detail } => sync_listing_incomplete(detail),
-        SyncError::Unsupported { path, detail } => sync_unsupported(path, detail),
-        SyncError::Limit { detail } => sync_limit_exceeded(detail),
-        SyncError::Credentials { detail } => sync_credentials_unavailable(detail),
-        SyncError::LeaseBusy => t(TextKey::SyncErrorLeaseBusy).to_owned(),
-        SyncError::DirtyBuffer { path } => sync_dirty_buffer(path),
-        SyncError::LocalChanged { path } => sync_local_changed(path),
-        SyncError::Config { detail } => sync_not_configured(detail),
-        SyncError::Io { detail } => sync_file_error(detail),
-        // Developer diagnostics: they name an internal invariant rather than
-        // a person's next step, so they keep the diagnostic rendering.
-        SyncError::Path { .. }
-        | SyncError::Inventory { .. }
-        | SyncError::Journal { .. }
-        | SyncError::Protocol { .. }
-        | SyncError::InjectedFault { .. } => error.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::State;
+    use crate::test_support::{remove_temp, temp_state};
     use muninn_i18n::{
         Key as TextKey, connected_as, last_sync, sign_in_failed, t, tailnet_hosting,
     };
@@ -1640,36 +1517,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_home);
         let _ = fs::remove_dir_all(&config_home);
-    }
-
-    fn temp_state(tag: &str) -> (State, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "muninn-sync-ui-{tag}-{}-{}",
-            std::process::id(),
-            muninn_sync::BindingId::fresh().as_str()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("Note.md"), "keep me").unwrap();
-        for ext in ["state", "config"] {
-            fs::create_dir_all(root.with_extension(ext)).unwrap();
-        }
-        let state = State::with_settings(
-            root.clone(),
-            root.with_extension("state"),
-            root.with_extension("config"),
-            crate::settings::Settings::default(),
-        );
-        (state, root)
-    }
-
-    fn remove_temp(root: &std::path::Path) {
-        for path in [
-            root.to_path_buf(),
-            root.with_extension("state"),
-            root.with_extension("config"),
-        ] {
-            let _ = fs::remove_dir_all(path);
-        }
     }
 
     fn wait_idle(state: &mut State) {
@@ -2403,7 +2250,7 @@ mod tests {
         ];
         for error in errors {
             assert_eq!(
-                super::sync_error_text(&error),
+                crate::sync_session::sync_error_text(&error),
                 error.to_string(),
                 "{error:?}"
             );

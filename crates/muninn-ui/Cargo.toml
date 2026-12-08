@@ -54,6 +54,12 @@ native = [
     # no-default-features build never enables the dependency at all.
     "muninn-sync/native",
 ]
+# The Android host's Drive surface. Deliberately not part of `native`: the
+# phone build has no desktop sync session, no tray and no loopback listener,
+# yet it needs the same engine and public-client refresh path. The host
+# installs runtime hooks; a desktop or web build that unifies this feature
+# compiles the module but never draws or drives it.
+android-sync = ["dep:muninn-sync", "muninn-sync/native"]
 
 [dev-dependencies]
 muninn-core = { workspace = true, features = ["test-support"] }

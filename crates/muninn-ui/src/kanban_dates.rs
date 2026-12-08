@@ -646,12 +646,12 @@ pub(crate) fn picker_layer(s: &State, k: &Kit) -> El {
         .card_rect(picker.card.0, picker.card.1)
         .unwrap_or([8.0, 72.0, width, 0.0]);
     let below = card[1] + card[3] + 4.0;
-    let y = if below + height <= s.window_height {
+    let y = if below + height <= s.window_height.get() {
         below
     } else {
         (card[1] - height - 4.0).max(8.0)
     };
-    let x = card[0].min(s.window_width - width - 8.0).max(8.0);
+    let x = card[0].min(s.window_width.get() - width - 8.0).max(8.0);
     panel
         .absolute(x, y)
         .modal(true, |s: &mut State| s.dismiss_picker())

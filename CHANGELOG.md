@@ -6,7 +6,19 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Android Google authorization** — Drive sign-in now uses Google Identity Services' `AuthorizationClient` from Play services. Play services matches the app by package and signing SHA-1, so no client id, redirect URI or secret is passed in code. Rust triggers the Kotlin bridge through JNI (`requestFromNative`), then stores the access token and its conservative expiry in the Keystore-backed credential store with `refresh: None`. Before a run, a missing or nearly expired token is reauthorized (silently when Play services can, with consent when it must); if the engine reaches its refresh path with no refresh token it fails closed with readable copy. The Sync tab says whether Drive is connected, not connected, expired or failed instead of showing a transient toast, and a token Google rejects during a run is dropped so the next sync signs in again rather than reusing it. The build vendors the minimal Play services AARs plus `androidx.collection` and verifies them with SHA-256.
+
+- **Android Drive sync round-trip** — verified on-device: Connect returned a Play services token and Sync now brought the local vault's files into the phone's app-private vault through Drive's hidden app-data folder.
+
+### Removed
+
+- **Android browser redirect** — the custom-scheme OAuth module, its `AndroidBrowser` queue, the `android_sign_in` hook, the launch-action trigger and the bundled Android client-id constants are gone. Android no longer has a redirect URI, and the crate no longer depends on `url`.
+
 ### Fixed
+
+- **Android startup flash** — the system splash screen uses the app's dark surface, the window follows the saved light/dark theme, and the GPU surface is covered until Rune draws. The compact shell now also reads the real viewport on the first frame, so launch no longer flashes the desktop layout with squeezed text before settling into the phone layout (#378).
 
 - **Phone graph chrome** — the scope switch, search, fit/reset/isolate and selected-node card no longer overlap on a phone; stats and the desktop hint strip are hidden, the search gets its own row and the node card becomes a bottom sheet above the navigation (#376).
 

@@ -1017,7 +1017,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
         .gap(2.0)
         // About 60% of the page, so a long vault scrolls rather than running
         // off the window.
-        .max_h((s.window_height * 0.6).max(120.0))
+        .max_h((s.window_height.get() * 0.6).max(120.0))
         .scroll(ScrollSpec {
             stick_bottom: false,
         });

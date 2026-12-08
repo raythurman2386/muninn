@@ -258,6 +258,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SyncStatusAskingGithubCode => "Asking GitHub for a sign-in code…",
         Key::SyncStatusOpeningGoogle => "Opening Google sign-in in your browser…",
+        Key::AndroidSyncStatusOpeningGoogle => "Asking Google Play services for Drive access…",
         Key::SyncStatusWaitingGoogle => {
             "Finish signing in to Google in your browser. Muninn is waiting on 127.0.0.1 for the answer."
         }
@@ -349,6 +350,30 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SyncWebDriveStoreMissing => "Enter the Drive store name before Sync now.",
         Key::SyncWebDriveStoreShape => {
             "A Drive store name is 1–64 letters, digits, spaces, '.', '-' or '_'."
+        }
+        Key::AndroidSyncErrorClientMismatch => {
+            "Google rejected this app's signing key. If the OAuth client is new, wait a few minutes and try again. Check that package com.muninn.android and this build's SHA-1 are registered for the Android client; a Play-signed build needs its own client for Play's app-signing SHA-1."
+        }
+        Key::AndroidSyncErrorConsentUnverified => {
+            "The Google sign-in is still in Testing. Add this account as a test user on the OAuth consent screen (up to 100), or publish the app, then tap Connect again."
+        }
+        Key::AndroidSyncErrorSignInInterrupted => {
+            "The Google sign-in was interrupted or its code expired. Tap Connect again to start a fresh sign-in."
+        }
+        Key::AndroidSyncErrorAccessTokenExpired => {
+            "The stored Google token expired; the next sync asks Play services for a fresh one, with consent if needed."
+        }
+        Key::AndroidSyncErrorPlayServicesUnavailable => {
+            "Google Play services is missing, disabled or out of date. Update or enable it, then tap Connect again."
+        }
+        Key::AndroidSyncErrorNoNetwork => {
+            "Google sign-in needs a network connection. Check your connection and tap Connect again."
+        }
+        Key::AndroidSyncErrorGrantExpired => {
+            "Google's test-user grant expires after 7 days. Tap Connect to sign in again, or publish the OAuth consent screen to stop the weekly re-consent."
+        }
+        Key::AndroidSyncDriveNote => {
+            "Drive keeps an app-managed commit history in Muninn's private app data, not a visible folder. Connect asks Google Play services for access; no token is shown or pasted. While the consent screen is in Testing, grants last seven days."
         }
         Key::SyncErrorVaultNotCanonical => {
             "This vault folder cannot be canonicalized, so it cannot be bound."

@@ -91,6 +91,12 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.poll_sync() {
         changed = true;
     }
+    // android-sync: the same drain for the phone's Drive-only worker. Hooks
+    // absent (desktop or web) means there is never a message.
+    #[cfg(feature = "android-sync")]
+    if s.poll_android_sync() {
+        changed = true;
+    }
     // native: a release check runs on a worker; apply its one outcome here so
     // the banner and settings change on the UI thread. It stays silent on
     // failure, so only a banner/state change wakes the window.
@@ -120,6 +126,10 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "native")]
     if s.sync_busy() {
         tx.wake_after(SYNC_WAKE);
+    }
+    #[cfg(feature = "android-sync")]
+    if s.android_sync_busy() {
+        tx.wake_after(crate::android_sync::SYNC_WAKE);
     }
     // native: the tray's status row follows the sync status line. It is not
     // drawn in the window, so it never sets `changed`.

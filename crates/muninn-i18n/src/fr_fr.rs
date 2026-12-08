@@ -301,6 +301,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SyncStatusAskingGithubCode => "Demande d’un code de connexion à GitHub…",
         Key::SyncStatusOpeningGoogle => "Ouverture de la connexion Google dans votre navigateur…",
+        Key::AndroidSyncStatusOpeningGoogle => {
+            "Demande d’accès à Drive auprès des services Google Play…"
+        }
         Key::SyncStatusWaitingGoogle => {
             "Terminez la connexion à Google dans votre navigateur. Muninn attend la réponse sur 127.0.0.1."
         }
@@ -404,6 +407,30 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SyncWebDriveStoreShape => {
             "Un nom de stockage Drive contient 1 à 64 lettres, chiffres ou espaces, ainsi que le point, le tiret et le souligné."
+        }
+        Key::AndroidSyncErrorClientMismatch => {
+            "Google a refusé la clé de signature de cette application. Si le client OAuth est nouveau, attendez quelques minutes puis réessayez. Vérifiez que le paquet com.muninn.android et l\u{2019}empreinte SHA-1 de cette compilation sont enregistrés pour le client Android\u{a0}; une compilation signée par Play a besoin de son propre client pour l\u{2019}empreinte SHA-1 de signature d\u{2019}application de Play."
+        }
+        Key::AndroidSyncErrorConsentUnverified => {
+            "La connexion Google est encore en mode Test. Ajoutez ce compte comme utilisateur test sur l\u{2019}écran de consentement OAuth (jusqu\u{2019}à 100), ou publiez l\u{2019}application, puis appuyez de nouveau sur Connecter."
+        }
+        Key::AndroidSyncErrorSignInInterrupted => {
+            "La connexion Google a été interrompue ou son code a expiré. Appuyez de nouveau sur Connecter pour recommencer."
+        }
+        Key::AndroidSyncErrorAccessTokenExpired => {
+            "Le jeton Google enregistré a expiré\u{a0}; la prochaine synchronisation en demandera un nouveau aux services Google Play, avec consentement si nécessaire."
+        }
+        Key::AndroidSyncErrorPlayServicesUnavailable => {
+            "Les services Google Play sont absents, désactivés ou obsolètes. Mettez-les à jour ou activez-les, puis appuyez de nouveau sur Connecter."
+        }
+        Key::AndroidSyncErrorNoNetwork => {
+            "La connexion Google nécessite un accès réseau. Vérifiez votre connexion, puis appuyez de nouveau sur Connecter."
+        }
+        Key::AndroidSyncErrorGrantExpired => {
+            "L’autorisation de test utilisateur Google expire après 7 jours. Appuyez sur Connecter pour vous reconnecter, ou publiez l’écran de consentement OAuth pour arrêter le consentement hebdomadaire."
+        }
+        Key::AndroidSyncDriveNote => {
+            "Drive conserve un historique de validations géré par l’application dans les données privées de Muninn, pas dans un dossier visible. Connecter demande l’accès à Google Play services ; aucun jeton n’est affiché ni collé. Tant que l’écran de consentement est en mode Test, les autorisations durent sept jours."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Le dossier de ce coffre ne peut pas être résolu en chemin canonique\u{a0}; il ne peut donc pas être lié à la synchronisation."

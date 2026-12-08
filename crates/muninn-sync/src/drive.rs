@@ -623,13 +623,38 @@ impl<'a, T: HttpTransport> DriveClient<'a, T> {
     ) -> Result<TokenSet, SyncError> {
         require_client_id(&client.id)?;
         require_client_secret(client)?;
-        let body = form(&[
-            ("client_id", &client.id),
-            ("client_secret", client.secret.expose()),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh.expose()),
-        ]);
-        self.token_request(&body)
+        self.token_request(
+            &[
+                ("client_id", &client.id),
+                ("client_secret", client.secret.expose()),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.expose()),
+            ],
+            "refresh token",
+        )
+    }
+
+    /// Trade an authorization code for a token pair with a **public** client
+    /// id and no client secret.
+    ///
+    /// This is the installed-app flow for a client Google identifies by
+    /// package name and signing certificate instead of a secret: an Android
+    /// OAuth client, and any other public client that uses a custom-scheme
+    /// redirect. PKCE is still required; `redirect_uri` must be the exact URI
+    /// the authorization request used.
+    pub fn exchange_code_public(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        code: &str,
+        verifier: &str,
+    ) -> Result<TokenSet, SyncError> {
+        let mut fields = vec![("client_id", client_id), ("code", code)];
+        fields.push(("code_verifier", verifier));
+        fields.push(("grant_type", "authorization_code"));
+        fields.push(("redirect_uri", redirect_uri));
+        require_client_id(client_id)?;
+        self.token_request(&fields, "sign-in code")
     }
 
     /// Trade the refresh token for a new access token with a **public**
@@ -643,20 +668,23 @@ impl<'a, T: HttpTransport> DriveClient<'a, T> {
     /// which is the honest behaviour for Google's token-only flow.
     pub fn refresh_public(&self, client_id: &str, refresh: &Secret) -> Result<TokenSet, SyncError> {
         require_client_id(client_id)?;
-        let body = form(&[
-            ("client_id", client_id),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh.expose()),
-        ]);
-        self.token_request(&body)
+        self.token_request(
+            &[
+                ("client_id", client_id),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.expose()),
+            ],
+            "refresh token",
+        )
     }
 
-    /// POST a prepared form body to the token endpoint and map the answer.
+    /// POST `pairs` as a form to the token endpoint and map the answer.
     ///
-    /// Shared by the desktop secret-bearing refresh and the browser's
-    /// public-client refresh: only the form body differs, so the error copy
-    /// and the token parsing cannot drift between the two doors.
-    fn token_request(&self, body: &str) -> Result<TokenSet, SyncError> {
+    /// Shared by the desktop secret-bearing refresh, the browser's
+    /// public-client refresh, and a public client's code exchange: only the
+    /// form fields (and the noun in the refusal message) differ, so the error
+    /// mapping and the token parsing cannot drift between the doors.
+    fn token_request(&self, pairs: &[(&str, &str)], refused: &str) -> Result<TokenSet, SyncError> {
         let response = self.transport.execute(&HttpRequest {
             method: "POST".to_owned(),
             url: format!("{}/token", self.oauth_base.trim_end_matches('/')),
@@ -667,14 +695,14 @@ impl<'a, T: HttpTransport> DriveClient<'a, T> {
                 ),
                 ("Accept".to_owned(), "application/json".to_owned()),
             ],
-            body: body.as_bytes().to_vec(),
+            body: form(pairs).into_bytes(),
             mutation: false,
             timeout: self.request_timeout,
         })?;
         if response.status == 400 || response.status == 401 {
             let detail = crate::error::provider_message(response.text().unwrap_or(""));
             return Err(SyncError::Auth {
-                detail: format!("Google refused the refresh token ({detail}); connect again"),
+                detail: format!("Google refused the {refused} ({detail}); connect again"),
             });
         }
         classify_status(&response, false)?;

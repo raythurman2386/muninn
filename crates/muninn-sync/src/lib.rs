@@ -115,8 +115,9 @@ pub use apply::{ApplyDelete, ApplyOutcome, ApplyRequest, ApplyWrite};
 pub use apply::{apply_plan, resume_apply};
 #[cfg(feature = "native")]
 pub use auth::{
-    BrowserOpener, LoopbackRedirect, PendingAnswer, SignInEvents, SystemBrowser, browser_command,
-    github_device_sign_in, google_sign_in,
+    BrowserOpener, LoopbackRedirect, PendingAnswer, PendingRedirect, RedirectFlow, SignInEvents,
+    SystemBrowser, browser_command, github_device_sign_in, google_sign_in,
+    google_sign_in_public_with, google_sign_in_with,
 };
 #[cfg(feature = "native")]
 pub use clients::{
@@ -180,7 +181,7 @@ pub use model::{
 #[cfg(any(feature = "native", feature = "web"))]
 pub use pathutil::RelativePath;
 #[cfg(any(feature = "native", feature = "web"))]
-pub use secret::{Secret, TokenSet};
+pub use secret::{Secret, TokenSet, now_unix_ms};
 #[cfg(feature = "native")]
 pub use tailnet::{
     DirStore, HttpStore, TAILNET_API_PREFIX, TAILNET_DEFAULT_PORT, TailnetHost, TailnetHostConfig,

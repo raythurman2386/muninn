@@ -36,6 +36,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
+    let (window_width, window_height) = cx.window_size();
+    // Pass-1 viewport from Rune, not the old post-draw report: the compact
+    // breakpoint and width-gated rails must be right on the first frame.
+    s.window_width.set(window_width);
+    s.window_height.set(window_height);
     s.set_insets(
         cx.safe_area(),
         cx.keyboard_inset(),
@@ -69,13 +74,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // On a phone the main column owns the bottom inset; padding both here
         // and there would shrink the editor twice.
         .pb(if s.compact() { 0.0 } else { bottom_inset })
-        .on_drawn_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
-            if (s.window_width - r[2]).abs() > 0.5 || (s.window_height - r[3]).abs() > 0.5 {
-                s.window_width = r[2];
-                s.window_height = r[3];
-                tx.instant();
-            }
-        })
         // DES-02: dropping files anywhere in the window imports them into the
         // current folder. Markdown becomes a note; images/PDFs are copied but
         // stay out of the index (the reader's attachment strip can open them).
@@ -394,7 +392,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
 
     let count = s.vault.notes.len();
     let links = s.link_total();
-    let width = if s.window_width < 900.0 {
+    let width = if s.window_width.get() < 900.0 {
         SIDEBAR - 30.0
     } else {
         SIDEBAR
@@ -1607,7 +1605,7 @@ fn settings_appearance_pair(s: &State, k: &Kit, omarchy: bool, theme: El) -> El 
     .key("settings-accent-card");
     // Same wide-layout boundary `main` uses before it drops the links rail:
     // below it the column is a sidebar plus padding narrower than the window.
-    if s.window_width >= 980.0 {
+    if s.window_width.get() >= 980.0 {
         row()
             .key("settings-appearance-pair")
             .w_full()
@@ -2023,11 +2021,93 @@ fn settings_sync_tab(s: &State, k: &Kit) -> El {
     // so it keeps its key and the body is this host's own.
     #[cfg(not(feature = "native"))]
     {
+        // The Android host installs hooks at boot; a browser session never
+        // does. The choice is runtime-only, so a unified workspace build that
+        // compiles `android-sync` into the browser still draws `web_sync`.
+        #[cfg(feature = "android-sync")]
+        {
+            if crate::android_sync::installed() {
+                return col()
+                    .key("settings-tab-sync")
+                    .w_full()
+                    .child(android_sync_section(s, k));
+            }
+        }
         col()
             .key("settings-tab-sync")
             .w_full()
             .child(web_sync_section(s, k))
     }
+}
+
+/// The Android host's Drive-only Sync tab (stages 6-7). One Google Drive
+/// binding, Connect / Sync now / Cancel / Disconnect, and the same status
+/// element key the desktop and browser use. Drawn only when the host installed
+/// `android_sync` hooks.
+#[cfg(all(feature = "android-sync", any(test, not(feature = "native"))))]
+fn android_sync_section(s: &State, k: &Kit) -> El {
+    settings_card(k)
+        .key("settings-sync-android")
+        .child(settings_heading(
+            k,
+            t(TextKey::SyncProviderDriveName),
+            Some(t(TextKey::SyncProviderDriveCaption)),
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(sync_field(
+                    k,
+                    TextKey::SyncFieldStoreName,
+                    &s.android_sync.drive_store,
+                    |state| &mut state.android_sync.drive_store,
+                ))
+                .child(
+                    text(t(TextKey::SyncProviderDriveCaption))
+                        .key("settings-sync-android-caption")
+                        .font(k.ty.caption())
+                        .color(k.c.text_faint)
+                        .wrap(),
+                )
+                .child(
+                    text(t(TextKey::AndroidSyncDriveNote))
+                        .key("settings-sync-android-note")
+                        .font(k.ty.caption())
+                        .color(k.c.text_faint)
+                        .wrap(),
+                ),
+        )
+        .child(divider_h(k))
+        .child({
+            let mut details = col().w_full().gap(10.0).child(
+                text(s.android_authorization_state().status_text())
+                    .key("settings-sync-android-authorization")
+                    .font(k.ty.caption())
+                    .color(k.c.text_base)
+                    .wrap(),
+            );
+            if !s.android_sync_status().is_empty() {
+                details = details.child(
+                    text(format!(
+                        "{}. {}",
+                        t(TextKey::SyncProviderDriveName),
+                        s.android_sync_status()
+                    ))
+                    .key("settings-sync-status")
+                    .font(k.ty.caption())
+                    .color(k.c.text_faint)
+                    .wrap(),
+                );
+            }
+            details.child(sync_actions_row(
+                k,
+                State::connect_android_sync,
+                State::android_sync_now,
+                State::cancel_android_sync,
+                State::disconnect_android_sync,
+            ))
+        })
 }
 
 /// The browser's sync tab (#240 slices 8b, 9): a two-option provider control
@@ -2716,8 +2796,8 @@ pub(crate) fn kanban_menu_layer(s: &State, k: &Kit) -> El {
     let width = 260.0;
     // A menu taller than the window's remaining height starts higher, so its
     // last row stays reachable.
-    let x = left.min(s.window_width - width - 8.0).max(8.0);
-    let y = top.min((s.window_height - 360.0).max(8.0));
+    let x = left.min(s.window_width.get() - width - 8.0).max(8.0);
+    let y = top.min((s.window_height.get() - 360.0).max(8.0));
     context_menu(s, k).absolute(x, y).w(width).min_w(0.0)
 }
 
@@ -3397,7 +3477,7 @@ fn main_body(s: &State, k: &Kit) -> El {
     );
     // A tiled or narrow window keeps the page; the rail returns when there is
     // room. #112: Focus mode hides it at any width.
-    if s.window_width >= 980.0 && s.selected.is_some() && !s.focus_active() {
+    if s.window_width.get() >= 980.0 && s.selected.is_some() && !s.focus_active() {
         content = content.child(divider(k)).child(rail(s, k));
     }
     content
@@ -4180,7 +4260,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
 /// full shortcut map lives here, reachable from the sidebar `?` button,
 /// `Cmd/Ctrl+?`, or plain `?` when no text field owns the keyboard.
 fn help_panel(s: &State, k: &Kit) -> El {
-    let mut layout = help_layout(s.window_width);
+    let mut layout = help_layout(s.window_width.get());
     if s.compact() {
         // A phone has no permanent sidebar to discount, and one column is far
         // too narrow for a side-by-side key column: keep the ~220pt strip from
@@ -6865,5 +6945,149 @@ mod web_sync_tab_tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(root.with_extension("state"));
+    }
+}
+
+/// Stage 6-7: the Android host's Drive-only Sync tab. Hooks are installed at
+/// boot on a phone; these tests install them headlessly and prove the runtime
+/// choice, not a compile-time one.
+#[cfg(all(test, feature = "android-sync"))]
+mod android_sync_tab_tests {
+    use super::*;
+    use crate::android_sync::{AndroidSyncHooks, install, uninstall_for_tests};
+    use crate::test_support::{remove_temp, temp_state};
+    use muninn_sync::{CredentialStore, MemoryCredentialStore, SyncError};
+    use rune::{Env, Runtime};
+    use std::sync::Arc;
+
+    fn sync_view(s: &State, cx: &mut Cx<State>) -> El {
+        let k = crate::omarchy::resolve_kit(s, cx.system_dark());
+        col()
+            .key("android-sync-test")
+            .w_full()
+            .child(android_sync_section(s, &k))
+    }
+
+    fn host_tab_view(s: &State, cx: &mut Cx<State>) -> El {
+        let k = crate::omarchy::resolve_kit(s, cx.system_dark());
+        col()
+            .key("host-sync-tab-test")
+            .w_full()
+            .child(settings_sync_tab(s, &k))
+    }
+
+    fn hooks() -> AndroidSyncHooks {
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        AndroidSyncHooks {
+            credentials: Some(credentials),
+            drive_api: "https://www.googleapis.com".to_owned(),
+            drive_upload: "https://www.googleapis.com/upload".to_owned(),
+            drive_oauth: "https://oauth2.googleapis.com".to_owned(),
+            transport: None,
+            authorize: Arc::new(|_| Err(SyncError::Cancelled)),
+            clear_authorization: Arc::new(|| {}),
+        }
+    }
+
+    #[test]
+    fn the_android_section_lays_out_every_action_and_the_status() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let (mut state, root) = temp_state("android-tab");
+        state.android_sync.status = t(TextKey::SyncStatusSyncStarted).to_owned();
+        let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "settings-sync-android",
+            "sync-field-store-name",
+            "settings-sync-android-caption",
+            "settings-sync-android-note",
+            "settings-sync-android-authorization",
+            "settings-sync-status",
+            "settings-sync-connect",
+            "settings-sync-now",
+            "settings-sync-cancel",
+            "settings-sync-disconnect",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} is on the Android tab");
+        }
+        assert!(
+            rt.find("settings-sync-provider").is_none(),
+            "the Android tab is Drive-only and has no provider switch"
+        );
+        uninstall_for_tests();
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn every_authorization_state_renders_in_the_drive_card() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let now = crate::android_sync::now_unix_ms();
+        for authorization in [
+            crate::android_sync::AndroidAuthorizationState::Missing,
+            crate::android_sync::AndroidAuthorizationState::Ready {
+                expires_at_millis: now + 3_600_000,
+            },
+            crate::android_sync::AndroidAuthorizationState::Expired {
+                expires_at_millis: now,
+            },
+            crate::android_sync::AndroidAuthorizationState::Failed {
+                detail: "Google Play services is unavailable for sign-in.".to_owned(),
+            },
+        ] {
+            let (mut state, root) = temp_state("android-tab-state");
+            state.android_sync.authorization = authorization.clone();
+            let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            assert!(
+                rt.find("settings-sync-android-authorization").is_some(),
+                "the Drive card renders {authorization:?}"
+            );
+            remove_temp(&root);
+        }
+        uninstall_for_tests();
+    }
+
+    /// A unified workspace build compiles this module into the desktop binary
+    /// too. The desktop still draws `sync_ui`; installing the Android hooks
+    /// must not move it.
+    #[cfg(feature = "native")]
+    #[test]
+    fn installed_hooks_do_not_change_the_desktop_sync_tab() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let (state, root) = temp_state("android-tab");
+        let mut rt = Runtime::new(state, host_tab_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-sync").is_some(),
+            "the desktop Sync card still draws"
+        );
+        assert!(
+            rt.find("settings-sync-android").is_none(),
+            "the Android card never replaces the desktop's"
+        );
+        uninstall_for_tests();
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn without_hooks_the_sync_tab_keeps_the_hosts_own_surface() {
+        let _guard = crate::android_sync::test_guard();
+        uninstall_for_tests();
+        assert!(!crate::android_sync::installed());
+        let (state, root) = temp_state("android-tab");
+        let mut rt = Runtime::new(state, host_tab_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-sync").is_some(),
+            "the desktop or browser Sync card still draws"
+        );
+        assert!(
+            rt.find("settings-sync-android").is_none(),
+            "the Android card never appears without its hooks"
+        );
+        remove_temp(&root);
     }
 }

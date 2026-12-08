@@ -228,7 +228,7 @@ async fn execute(request: &RunRequest, cancel: &CancelToken) -> WorkerEvent {
         // The public Web-application client id the page's GIS popup signed in
         // with. This is the one place the worker learns it; empty means the
         // build is unconfigured and a Drive refresh fails closed.
-        google_web_client_id: muninn_web::google_auth::web_client_id()
+        google_public_client_id: muninn_web::google_auth::web_client_id()
             .unwrap_or_default()
             .to_owned(),
     };

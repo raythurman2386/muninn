@@ -6,11 +6,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 
@@ -65,12 +68,43 @@ open class RuneActivity : Activity() {
         super.onCreate(savedInstanceState)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         configureEdgeToEdge()
+        // Muninn patch: paint the saved theme's surface before Rune's first
+        // frame so launch does not flash a fixed black/white window. Never set
+        // this on the SurfaceView itself: its background draws over the GPU
+        // surface and hides the whole UI.
+        window.setBackgroundDrawable(ColorDrawable(MuninnLaunchTheme.surfaceColor(this)))
         lastDark = isDark(resources.configuration)
+        // Muninn patch: the GPU surface is black until Rune's first frame.
+        // Cover it with the saved theme's surface in the window layer, then
+        // remove the cover once that frame has been submitted.
+        val container = FrameLayout(this)
+        container.foreground = ColorDrawable(MuninnLaunchTheme.surfaceColor(this))
+        // Muninn patch: the OAuth client is public, but the credential store
+        // needs the Keystore-held data key installed in the Rust process.
+        // install() loads the native library itself, so do this BEFORE the
+        // RuneView constructor triggers nativeInit: init() captures the
+        // credential store once, and a later key would leave every Connect
+        // with "credentials unavailable". A Keystore failure means "signed
+        // out, sign in again" — never a crash or a stopped note UI.
+        runCatching { MuninnKeystore.install(this) }
+        // Stage 9b: Rust asks this bridge for a Drive token through JNI. The
+        // activity is registered before native init so the first Connect can
+        // reach Play services; the bridge itself keeps only a weak reference.
+        runCatching { MuninnAuthorization.install(this) }
         runeView = RuneView(this, nativeLibraryName())
+        // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
+        // compositor a beat before uncovering the surface. `onFirstFrame`
+        // fires on the second drawn frame, not on a no-draw tick.
+        runeView.onFirstFrame = {
+            container.postDelayed({ container.foreground = null }, 32)
+        }
+        // Safety net: never leave the cover in place if frames stop.
+        runeView.postDelayed({ container.foreground = null }, 400)
         runeView.onDocumentPick = { requestId, intent ->
             launchDocumentPicker(requestId, intent)
         }
-        setContentView(runeView)
+        container.addView(runeView)
+        setContentView(container)
         actionBar?.hide()
 
         if (Build.VERSION.SDK_INT >= 33) {
@@ -85,6 +119,7 @@ open class RuneActivity : Activity() {
                 cb,
             )
         }
+
     }
 
     override fun onResume() {
@@ -127,9 +162,27 @@ open class RuneActivity : Activity() {
         }
     }
 
+    /**
+     * Token-free diagnostic for a bridge failure. Only the exception class is
+     * logged: a message could in principle carry request material.
+     */
+    private fun logAuthorizationUnavailable(error: Throwable) {
+        Log.w("Muninn", "Google authorization unavailable: ${error.javaClass.name}")
+    }
+
     @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Android 11; used to keep dev.rune free of AndroidX dependencies.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        // Same linkage guard as the launch path: resolving the authorization
+        // result types must not take the activity down on a bare device.
+        val authorizationHandled = runCatching {
+            MuninnAuthorization.onActivityResult(this, requestCode, resultCode, data)
+        }
+            .onFailure { logAuthorizationUnavailable(it) }
+            .getOrDefault(false)
+        if (authorizationHandled) {
+            return
+        }
         if (requestCode == REQUEST_CODE_DOCUMENT_PICK) {
             val requestId = pendingPickRequestId
             pendingPickRequestId = null

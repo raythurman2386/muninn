@@ -64,16 +64,17 @@ pub struct EngineParts<T, C> {
     /// fails closed without sending anything.
     #[cfg(feature = "native")]
     pub google_client: Option<GoogleOAuthClient>,
-    /// The browser's public Web-application client id, used only to refresh an
-    /// expiring Drive access token. Empty when the build has no configured id;
-    /// the refresh then fails closed with `Config` and nothing is sent.
+    /// The public Google client id used only to refresh an expiring Drive
+    /// access token when `google_client` has no usable secret. Empty when the
+    /// build has no public client; the refresh then fails closed with `Config`
+    /// and nothing is sent.
     ///
-    /// It is *not* the Desktop client id and carries no secret: the page and
-    /// this worker receive it from the one public constant in `muninn-web`,
-    /// and the #238 canary proves the Desktop secret cannot be in a wasm
-    /// artifact.
-    #[cfg(not(feature = "native"))]
-    pub google_web_client_id: String,
+    /// The desktop leaves this empty and refreshes with its secret-bearing
+    /// Desktop client. The browser fills it with the public Web-application
+    /// client id the page's GIS popup signed in with. The Android host will
+    /// fill it with its installed-app client, which Google identifies by
+    /// package name and signing certificate and never gives a secret.
+    pub google_public_client_id: String,
     /// Test-only override for a Tailscale peer's base URL. Production derives
     /// `https://<host>` from the binding.
     #[cfg(feature = "native")]
@@ -274,24 +275,7 @@ fn refresh_token<T: HttpTransport, C: CredentialStore>(
     };
     let next = match provider {
         ProviderKind::GitHub => github_client(engine).refresh(&engine.github_client_id, refresh)?,
-        #[cfg(feature = "native")]
-        ProviderKind::GoogleDrive => {
-            let client = engine.google_client.as_ref().ok_or_else(|| SyncError::Config {
-                detail: "Google Drive cannot refresh its sign-in: this build has no Google client secret, or a custom Google client id is set under Sync. Nothing was sent.".to_owned(),
-            })?;
-            drive_client(engine).refresh(client, refresh)?
-        }
-        // The browser: a public Web-application client id and no secret. An
-        // unconfigured id fails closed before anything is sent.
-        #[cfg(not(feature = "native"))]
-        ProviderKind::GoogleDrive => {
-            if engine.google_web_client_id.trim().is_empty() {
-                return Err(SyncError::Config {
-                    detail: "Google Drive cannot refresh its sign-in: this web build has no configured Web client id. Connect again.".to_owned(),
-                });
-            }
-            drive_client(engine).refresh_public(&engine.google_web_client_id, refresh)?
-        }
+        ProviderKind::GoogleDrive => refresh_drive(engine, refresh)?,
         #[cfg(feature = "native")]
         ProviderKind::Tailscale => unreachable!("can_refresh excludes Tailscale"),
         #[cfg(not(feature = "native"))]
@@ -826,6 +810,42 @@ fn drive_client<'a, T: HttpTransport, C>(engine: &'a EngineParts<T, C>) -> Drive
         cancel: engine.cancel.clone(),
         sleeper: engine.sleeper.as_ref(),
         request_timeout: Duration::from_secs(20),
+    }
+}
+
+/// Refresh Drive with the first usable client: a secret-bearing client (the
+/// Desktop client today) when its secret is non-empty, else a public client id
+/// with no secret (the browser's Web-application client, and later the Android
+/// installed-app client).
+///
+/// An unconfigured build fails closed with the host's existing `Config` copy,
+/// before anything is sent.
+fn refresh_drive<T: HttpTransport, C>(
+    engine: &EngineParts<T, C>,
+    refresh: &crate::secret::Secret,
+) -> Result<TokenSet, SyncError> {
+    #[cfg(feature = "native")]
+    if let Some(client) = engine
+        .google_client
+        .as_ref()
+        .filter(|client| !client.secret.expose().trim().is_empty())
+    {
+        return drive_client(engine).refresh(client, refresh);
+    }
+    let client_id = engine.google_public_client_id.trim();
+    if client_id.is_empty() {
+        return Err(no_public_google_client());
+    }
+    drive_client(engine).refresh_public(client_id, refresh)
+}
+
+fn no_public_google_client() -> SyncError {
+    #[cfg(feature = "native")]
+    let detail = "Google Drive cannot refresh its sign-in: this build has no Google client secret, or a custom Google client id is set under Sync. Nothing was sent.";
+    #[cfg(not(feature = "native"))]
+    let detail = "Google Drive cannot refresh its sign-in: this web build has no configured Web client id. Connect again.";
+    SyncError::Config {
+        detail: detail.to_owned(),
     }
 }
 
