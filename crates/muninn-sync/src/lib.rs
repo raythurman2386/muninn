@@ -181,7 +181,7 @@ pub use model::{
 #[cfg(any(feature = "native", feature = "web"))]
 pub use pathutil::RelativePath;
 #[cfg(any(feature = "native", feature = "web"))]
-pub use secret::{Secret, TokenSet};
+pub use secret::{Secret, TokenSet, now_unix_ms};
 #[cfg(feature = "native")]
 pub use tailnet::{
     DirStore, HttpStore, TAILNET_API_PREFIX, TAILNET_DEFAULT_PORT, TailnetHost, TailnetHostConfig,

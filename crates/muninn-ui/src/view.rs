@@ -6985,6 +6985,7 @@ mod android_sync_tab_tests {
             drive_oauth: "https://oauth2.googleapis.com".to_owned(),
             transport: None,
             authorize: Arc::new(|_| Err(SyncError::Cancelled)),
+            clear_authorization: Arc::new(|| {}),
         }
     }
 

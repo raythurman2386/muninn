@@ -15,8 +15,9 @@ needs a device or a further slice. It is a status document, not a promise.
 | #364 | `mobile/05-pwa` | Installable offline PWA; app-shell service worker; eviction notice |
 | #365 | `mobile/06-android-host` | Native `cdylib` host, app-private vault, Kotlin host, APK build script |
 | #391 | `feat/android-drive-sync-ui` | Native Drive sync foundation: Android client registration, Keystore credentials, Drive-only Sync tab and runner |
-| #394 | `feat/android-drive-access-token` | Stage 9a: Play services `AuthorizationClient` bridge and a zeroizing token holder |
-| (stacked) | `feat/android-drive-access-token` | Stage 9b: access-token-only Connect and renewal, redirect path removed, authorization states rendered, docs settled |
+| #392 | `docs/android-drive-e2e` | Drive sync device E2E, cold-start credential ordering, and the setup checklist |
+| #394 | `feat/android-authorization-client` | Stage 9a: Play services `AuthorizationClient` bridge and a zeroizing token holder |
+| #395 | `feat/android-drive-access-token` | Stage 9b (stacked on #394): access-token-only Connect and renewal, redirect path removed, authorization states rendered, docs settled |
 
 ## Comfort criteria (from `04-mobile-ux-requirements.md`)
 
@@ -51,8 +52,8 @@ runner) is closed in code. The native host now has:
   id, redirect URI or secret in the app;
 - access-token-only persistence (`refresh: None`) with renewal before a run
   when the token is missing or expires within five minutes;
-- a Drive-only Sync tab that renders **Missing / Ready / Expired / Failed**,
-  with Connect / Sync now / Cancel / Disconnect; and
+- a Drive-only Sync tab that says whether Drive is connected, not connected,
+  expired or failed, with Connect / Sync now / Cancel / Disconnect; and
 - a manual native runner over the same `muninn_sync::run_sync` engine, with no
   foreground service and no background sync.
 
@@ -71,10 +72,10 @@ registered debug key) on 2026-12-07:
   changed."; notes still open with their text intact.
 - Connect with a listed test user already signed in returned silently through
   Play services (no consent screen needed while the grant was valid); logcat
-  showed `muninn: Google authorization token installed`, the card moved to
-  Connected and no token string appeared in logcat. Disconnect then removed
-  the credential, showed Missing with the "notes were not deleted" copy, and
-  the open note kept its text.
+  showed `muninn: Google authorization token installed`, the card said it was
+  connected, and no token string appeared in logcat. Disconnect then removed
+  the credential, showed not connected with the "notes were not deleted" copy,
+  and the open note kept its text.
 
 **Cold-start credential ordering (fixed in code).** The first device smoke
 found that sync hooks were installed during `RuneView`'s `nativeInit()`, before

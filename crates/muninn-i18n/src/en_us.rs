@@ -258,6 +258,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SyncStatusAskingGithubCode => "Asking GitHub for a sign-in code…",
         Key::SyncStatusOpeningGoogle => "Opening Google sign-in in your browser…",
+        Key::AndroidSyncStatusOpeningGoogle => "Asking Google Play services for Drive access…",
         Key::SyncStatusWaitingGoogle => {
             "Finish signing in to Google in your browser. Muninn is waiting on 127.0.0.1 for the answer."
         }
@@ -358,6 +359,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::AndroidSyncErrorSignInInterrupted => {
             "The Google sign-in was interrupted or its code expired. Tap Connect again to start a fresh sign-in."
+        }
+        Key::AndroidSyncErrorAccessTokenExpired => {
+            "The stored Google token expired; the next sync asks Play services for a fresh one, with consent if needed."
+        }
+        Key::AndroidSyncErrorPlayServicesUnavailable => {
+            "Google Play services is missing, disabled or out of date. Update or enable it, then tap Connect again."
+        }
+        Key::AndroidSyncErrorNoNetwork => {
+            "Google sign-in needs a network connection. Check your connection and tap Connect again."
         }
         Key::AndroidSyncErrorGrantExpired => {
             "Google's test-user grant expires after 7 days. Tap Connect to sign in again, or publish the OAuth consent screen to stop the weekly re-consent."

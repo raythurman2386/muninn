@@ -36,7 +36,6 @@ pub mod credentials;
 pub use credentials::{AndroidCredentialStore, LazyAndroidCredentialStore};
 
 pub mod authorization;
-pub use authorization::AuthorizationState;
 
 // The JNI entry points Kotlin calls: the Keystore-unwrapped data key, the Play
 // services access token, and the token-free failure report. Their safety
@@ -193,7 +192,12 @@ fn init() -> State {
 }
 
 /// How long one authorization attempt may wait for Play services' answer.
-const AUTHORIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+///
+/// The Kotlin bridge reports a refusal, a debounced duplicate and a callback
+/// failure through `authorization::fail`, so this is only a backstop for a
+/// callback that never arrives. The sync worker holds a run while it waits, so
+/// keep it near the consent-screen scale rather than five minutes.
+const AUTHORIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 /// How often the authorization worker checks the hand-off holder.
 const AUTHORIZE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -216,6 +220,7 @@ fn install_android_sync(state_home: &Path) {
         drive_oauth: "https://oauth2.googleapis.com".to_owned(),
         transport: None,
         authorize: Arc::new(android_authorize_hook),
+        clear_authorization: Arc::new(authorization::clear),
     });
 }
 

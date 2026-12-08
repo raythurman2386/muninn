@@ -88,11 +88,11 @@ background service. It is the shared UI's Android surface
 engine as the desktop, with the app-private vault as the store. GitHub PAT and
 the Tailscale host stay desktop/browser doors in this slice.
 
-The tab renders the store name, the authorization state, a status line, and
-**Connect / Sync now / Cancel / Disconnect**. The state row is one of
-**Missing**, **Ready**, **Expired** or **Failed**; a failure carries readable
-copy instead of a transient toast. Disconnect removes the binding and its
-credential only; local notes and the Drive copy are untouched.
+The tab renders the store name, an authorization state line, a status line,
+and **Connect / Sync now / Cancel / Disconnect**. The state line tells the
+person whether Drive is connected, not connected, expired or failed; a failure
+carries readable copy instead of a transient toast. Disconnect removes the
+binding and its credential only; local notes and the Drive copy are untouched.
 
 ### Authorization with Play services
 
@@ -141,18 +141,25 @@ and its activities) at build time from the vendored AARs.
 
 ### Renewal: access token only
 
-Android authorization returns an access token, not a refresh token. Before
-every run, `android_sync_now` reads the stored token and reauthorizes when it
-is missing or expires within **five minutes**. `AuthorizationClient` is called
-again: silently when the grant is still valid, with Google's consent screen
-when it is not. The new token and expiry replace the stored one.
+Android authorization returns an access token, not a refresh token. The
+access token is treated as living about **55 minutes**; before every run,
+`android_sync_now` reads the stored token and reauthorizes when it is missing
+or expires within **five minutes**. `AuthorizationClient` is called again:
+silently when the grant is still valid, with Google's consent screen when it is
+not. The new token and expiry replace the stored one, and the UI says it is
+asking Play services rather than claiming the run already started.
 
-If the token expires *during* a run and the engine reaches its refresh path,
-there is no refresh token to send; the run fails closed with the weekly
-re-consent copy rather than panicking. The web token endpoint is never called
-from Android. Consent-screen Testing audiences issue grants for **seven days**
-to test users, so expect to tap Connect about once a week while the screen is
-in Testing. Publishing the consent screen removes that weekly limit.
+If Google rejects the token during a run (401 or a revoked grant), the stored
+credential is deleted so the next Sync Now reauthorizes instead of reusing a
+dead token, and the card shows the failure. If the token expires *during* a run
+and the engine reaches its refresh path, there is no refresh token to send; the
+run fails closed with the grant-expiry copy rather than panicking. The web
+token endpoint is never called from Android.
+
+There are two independent clocks. The **access token** lasts about an hour
+(55 minutes here) and renews silently. The **test-user grant** on a consent
+screen in Testing expires after **seven days**, which is what forces the weekly
+consent screen; publishing the consent screen removes that weekly limit.
 
 ### Build signing requirement
 
@@ -267,9 +274,11 @@ adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime"
 #    Expect "Nothing is connected. Local notes were not changed.", then open a
 #    note and confirm its text is intact.
 
-# 5. Connect: the Play services consent screen appears. Approve with a listed
-#    test user, then confirm the card moves from Missing to Ready and logcat
-#    shows "muninn: Google authorization token installed" without the token.
+# 5. Connect: Play services completes authorization. A still-valid grant
+#    returns without a screen; a fresh or expired one opens consent, which a
+#    listed test user approves. Then confirm the card moves to connected and
+#    logcat shows "muninn: Google authorization token installed" without the
+#    token.
 adb logcat -c
 # Tap Connect in the UI, then:
 adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime|NoClassDefFoundError|muninn: Google authorization"
@@ -305,14 +314,16 @@ debug key, package `com.muninn.android`):
 - Cold launch after installing stage 9b: no crash and no
   `NoClassDefFoundError`; the note UI and Sync tab render.
 - The Sync card renders the authorization state row and the four actions.
-- Connect on the unlocked device, with a listed test user already signed in, returned silently through Play services: the
-  card moved from Missing to Connected and logcat showed
+- Connect on the unlocked device, with a listed test user already signed in,
+  returned silently through Play services: the card moved from not connected
+  to connected and logcat showed
   `muninn: Google authorization token installed`. No consent screen was
   needed because the grant was still valid; a fresh or expired grant shows
   Play services' consent screen instead. The process stayed alive.
 - Disconnect after that Connect removed the binding and its credential, moved
-  the card to Missing with "Credentials for this binding were removed. Local
-  and remote notes were not deleted.", and the open note kept its text.
+  the card back to not connected with "Credentials for this binding were
+  removed. Local and remote notes were not deleted.", and the open note kept
+  its text.
 - A real **Sync now** round-trip was then verified by the app owner on the
   phone: the local vault's files arrived in the Android app-private vault
   through Drive's hidden app-data folder.
@@ -326,16 +337,20 @@ debug key, package `com.muninn.android`):
   above.
 
 **Cold-start ordering (fixed in code).** `init()` installs the sync hooks
-before the activity can hand Rust the Keystore data key. The host installs that
-key before the `RuneView` constructor and resolves the store lazily on each
-credential operation, so Connect can use the key on the first launch. If no key
-can be unwrapped, Connect still fails closed with "sign in again" instead of
-crashing. Unit tests pin the Kotlin call order and the fail-closed path.
+before the activity can hand Rust the Keystore data key or the authorization
+bridge. The host installs both the key and `MuninnAuthorization` before the
+`RuneView` constructor and resolves the store lazily on each credential
+operation, so Connect can use the key and reach Play services on the first
+launch. If no key can be unwrapped, Connect still fails closed with "sign in
+again" instead of crashing. Unit tests pin the Kotlin call order and the
+fail-closed path.
 
 ## Not in this slice
 
-- Real Google consent and Play-signed client registration are manual
-  prerequisites; see **Sync** above.
+- The Play services round-trip is implemented and device-verified (see
+  **Device status**); Google Cloud console work remains manual: publishing the
+  OAuth consent screen and keeping the debug and Play-app-signing Android
+  clients registered. See **Sync** above.
 - SAF document-tree vaults, biometrics, and background sync are deferred per
   `docs/research/android/05-mobile-plan.md`.
 - The app-private vault and the view-only phone Board are unchanged.

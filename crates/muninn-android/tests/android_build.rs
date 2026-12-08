@@ -533,24 +533,66 @@ fn kotlin_jni_bridge_symbols_and_request_codes_stay_in_step() {
     );
 }
 
-/// `init()` captures the credential store once. If the Keystore key is
-/// installed after the RuneView constructor, every Connect fails with
-/// "credentials unavailable" on a cold start (#393 follow-up).
+/// `init()` captures the credential store and installs the sync hooks once.
+/// Both Kotlin hand-offs must be registered before the RuneView constructor
+/// triggers native init: a late Keystore key leaves every Connect reporting
+/// "credentials unavailable", and a late authorization bridge leaves the
+/// first Connect unable to reach Play services on a cold start (#393/#395).
 #[test]
-fn keystore_key_is_installed_before_native_init() {
+fn keystore_key_and_authorization_bridge_are_installed_before_native_init() {
     let activity = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("android/java/dev/rune/RuneActivity.kt"),
     )
     .expect("RuneActivity.kt");
-    let install = activity
-        .find("MuninnKeystore.install(this)")
-        .expect("Keystore install call");
     let native_init = activity
         .find("RuneView(this, nativeLibraryName())")
         .expect("RuneView constructor");
+    let keystore = activity
+        .find("MuninnKeystore.install(this)")
+        .expect("Keystore install call");
     assert!(
-        install < native_init,
+        keystore < native_init,
         "the Keystore key must be installed before nativeInit captures the credential store"
+    );
+    let authorization = activity
+        .find("MuninnAuthorization.install(this)")
+        .expect("authorization bridge install call");
+    assert!(
+        authorization < native_init,
+        "the authorization bridge must be registered before nativeInit installs the sync hooks"
+    );
+}
+
+/// The Kotlin in-flight debounce must wake the Rust worker through `fail`;
+/// a silent return leaves `android_authorize_hook` blocked until its 90 s
+/// backstop. A deliberate `requestFromNative` also clears the marker.
+#[test]
+fn kotlin_debounce_reports_a_failure_and_the_rust_timeout_is_a_backstop() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let kotlin =
+        std::fs::read_to_string(manifest.join("android/java/dev/rune/MuninnAuthorization.kt"))
+            .expect("MuninnAuthorization.kt");
+    let debounce = kotlin
+        .find("IN_FLIGHT_TIMEOUT_MILLIS) {")
+        .expect("in-flight debounce branch");
+    let branch = &kotlin[debounce..(debounce + 500).min(kotlin.len())];
+    assert!(
+        branch.contains("fail("),
+        "the debounced request must fail() so last_error() aborts the wait"
+    );
+    let native_entry = kotlin
+        .find("fun requestFromNative()")
+        .expect("requestFromNative");
+    let entry_body = &kotlin[native_entry..(native_entry + 400).min(kotlin.len())];
+    assert!(
+        entry_body.contains("inFlightSince = 0L"),
+        "a deliberate native request must reset the debounce marker"
+    );
+
+    let lib = std::fs::read_to_string(manifest.join("src/lib.rs")).expect("lib.rs");
+    assert!(
+        lib.contains("from_secs(90)"),
+        "AUTHORIZE_TIMEOUT stays a short backstop, not five minutes"
     );
 }
 

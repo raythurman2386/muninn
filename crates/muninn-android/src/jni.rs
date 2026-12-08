@@ -1,4 +1,4 @@
-//! The two JNI handshakes this crate needs.
+//! The three JNI handshakes this crate needs.
 //!
 //! 1. Kotlin unwraps the Android Keystore-held data key and hands this process
 //!    the 32 plaintext bytes once. Everything else — the Keystore key, the
@@ -8,10 +8,14 @@
 //!    briefly, would undo the at-rest protection the Keystore wrapper exists
 //!    for. The JNI array copy is the smallest way to keep the key out of the
 //!    filesystem.
-//! 2. Kotlin's Play services `AuthorizationClient` hands the access token and
+//! 2. Kotlin registers its `MuninnAuthorization` object so Rust can ask for a
+//!    token from a sync worker; only a global reference crosses, and the
+//!    object keeps its activity weakly.
+//! 3. Kotlin's Play services `AuthorizationClient` hands the access token and
 //!    its conservative expiry to [`crate::authorization`]. The token is
 //!    copied into a zeroizing holder; this module only logs whether the
-//!    handshake succeeded, never the token.
+//!    handshake succeeded, never the token. A token-free failure string comes
+//!    back through the same bridge.
 //!
 //! Naming follows the JVM's JNI convention, e.g.
 //! `dev.rune.MuninnKeystore.nativeInstallDataKey(byte[]): Boolean` is

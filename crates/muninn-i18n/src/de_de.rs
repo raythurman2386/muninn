@@ -289,6 +289,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SyncStatusAskingGithubCode => "Anmeldecode wird bei GitHub angefordert…",
         Key::SyncStatusOpeningGoogle => "Google-Anmeldung wird im Browser geöffnet…",
+        Key::AndroidSyncStatusOpeningGoogle => {
+            "Google Play services wird nach Drive-Zugriff gefragt…"
+        }
         Key::SyncStatusWaitingGoogle => {
             "Schließen Sie die Google-Anmeldung im Browser ab. Muninn wartet auf 127.0.0.1 auf die Antwort."
         }
@@ -403,6 +406,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::AndroidSyncErrorSignInInterrupted => {
             "Die Google-Anmeldung wurde unterbrochen oder ihr Code ist abgelaufen. Tippe erneut auf Verbinden, um eine neue Anmeldung zu starten."
+        }
+        Key::AndroidSyncErrorAccessTokenExpired => {
+            "Das gespeicherte Google-Token ist abgelaufen; die nächste Synchronisierung fragt Play services nach einem neuen, bei Bedarf mit Zustimmung."
+        }
+        Key::AndroidSyncErrorPlayServicesUnavailable => {
+            "Google Play services fehlt, ist deaktiviert oder veraltet. Aktualisiere oder aktiviere es, und tippe dann erneut auf Verbinden."
+        }
+        Key::AndroidSyncErrorNoNetwork => {
+            "Die Google-Anmeldung braucht eine Netzwerkverbindung. Prüfe deine Verbindung und tippe erneut auf Verbinden."
         }
         Key::AndroidSyncErrorGrantExpired => {
             "Die Google-Testnutzer-Berechtigung läuft nach 7 Tagen ab. Tippe erneut auf Verbinden, oder veröffentliche den OAuth-Zustimmungsbildschirm, um die wöchentliche Zustimmung zu beenden."

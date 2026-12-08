@@ -61,32 +61,23 @@ impl std::fmt::Debug for AuthorizedToken {
     }
 }
 
-/// What the sync UI may show, without exposing token material.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AuthorizationState {
-    /// No attempt has succeeded in this process.
-    Missing,
-    /// A token is held and still inside its lifetime.
-    Ready {
-        /// Unix milliseconds; the next stage refreshes before this instant.
-        expires_at_millis: u64,
-    },
-    /// A token was held but its conservative lifetime has elapsed.
-    Expired {
-        /// Unix milliseconds at which it expired.
-        expires_at_millis: u64,
-    },
-    /// The last attempt failed and no valid token is held.
-    Failed { detail: String },
+struct StoredError {
+    /// The holder generation when the failure was recorded.
+    generation: u64,
+    detail: String,
 }
 
 #[derive(Default)]
 struct Holder {
     token: Option<AuthorizedToken>,
-    error: Option<String>,
-    /// One per successful install, so a caller can tell a token that arrived
-    /// after its own request from an older one it already held.
+    error: Option<StoredError>,
+    /// Bumped by both [`begin_attempt`] and a successful install, so a caller
+    /// can tell a token or failure that belongs to its own request from one
+    /// recorded before it started.
     generation: u64,
+    /// The generation of the newest attempt. Errors older than this are stale.
+    attempt: u64,
 }
 
 fn holder() -> &'static Mutex<Holder> {
@@ -94,6 +85,7 @@ fn holder() -> &'static Mutex<Holder> {
     HOLDER.get_or_init(|| Mutex::new(Holder::default()))
 }
 
+#[cfg(test)]
 fn millis(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
@@ -159,15 +151,24 @@ pub fn install(access_token: &str, expires_at_millis: i64) -> bool {
 
 /// Start an authorization attempt the host will wait on.
 ///
-/// Clears the previous attempt's failure but keeps any still-valid token, so a
-/// cancelled re-consent does not sign a working session out. The returned
+/// Keeps any still-valid token, so a cancelled re-consent does not sign a
+/// working session out, and marks a new attempt generation. The returned
 /// generation is the value [`generation`] must move past before a caller may
-/// treat a token as this attempt's answer.
+/// treat a token as this attempt's answer; a failure recorded before this call
+/// is hidden from [`last_error`].
+///
+/// # Invariant with the Kotlin bridge
+///
+/// Kotlin must call [`fail`] (through `nativeAuthorizationFailed`) for every
+/// request it refuses or cannot start, including the in-flight debounce. A
+/// silent return leaves the waiting worker with no signal until its own
+/// timeout; the timeout is only a backstop for a lost callback.
 pub fn begin_attempt() -> u64 {
     let mut holder = holder()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    holder.error = None;
+    holder.generation = holder.generation.wrapping_add(1);
+    holder.attempt = holder.generation;
     holder.generation
 }
 
@@ -180,15 +181,21 @@ pub fn generation() -> u64 {
         .generation
 }
 
-/// The last attempt's token-free failure, independent of whether an earlier
-/// valid token still hides it from [`state`].
+/// The current attempt's token-free failure. It is returned even while an
+/// earlier valid token is still held; a failure recorded before
+/// [`begin_attempt`] is stale and is not returned.
 #[must_use]
 pub fn last_error() -> Option<String> {
-    holder()
+    let holder = holder()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A failure recorded before `begin_attempt` is stale and must not abort
+    // the new attempt; a debounced request reports through `fail` after it.
+    holder
         .error
-        .clone()
+        .as_ref()
+        .filter(|error| error.generation >= holder.attempt)
+        .map(|error| error.detail.clone())
 }
 
 /// Record a token-free failure for the UI. A still-valid earlier token is kept
@@ -196,10 +203,13 @@ pub fn last_error() -> Option<String> {
 /// (sanitized) text so callers can log exactly what entered the holder.
 pub fn fail(detail: &str) -> String {
     let detail = sanitize_detail(detail);
-    holder()
+    let mut holder = holder()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .error = Some(detail.clone());
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    holder.error = Some(StoredError {
+        generation: holder.generation,
+        detail: detail.clone(),
+    });
     detail
 }
 
@@ -223,32 +233,7 @@ pub fn expires_at(now: SystemTime) -> Option<SystemTime> {
     (!token.is_expired(now)).then_some(token.expires_at())
 }
 
-/// The UI-facing state. A valid token wins over a stale failure message; an
-/// expired token does not hide a recorded failure, because that detail is what
-/// tells the user why the refresh did not produce a new one.
-#[must_use]
-pub fn state(now: SystemTime) -> AuthorizationState {
-    let holder = holder()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(token) = holder.token.as_ref() {
-        let expires_at_millis = millis(token.expires_at());
-        if !token.is_expired(now) {
-            return AuthorizationState::Ready { expires_at_millis };
-        }
-        if holder.error.is_none() {
-            return AuthorizationState::Expired { expires_at_millis };
-        }
-    }
-    match holder.error.as_deref() {
-        Some(detail) => AuthorizationState::Failed {
-            detail: detail.to_owned(),
-        },
-        None => AuthorizationState::Missing,
-    }
-}
-
-/// Forget the token and the last error (tests and, later, Disconnect).
+/// Forget the token and the last error (tests and Disconnect).
 pub fn clear() {
     let mut holder = holder()
         .lock()
@@ -281,20 +266,9 @@ mod tests {
             expires_at(now),
             Some(UNIX_EPOCH + Duration::from_millis(millis(now) + 60_000))
         );
-        assert_eq!(
-            state(now),
-            AuthorizationState::Ready {
-                expires_at_millis: millis(now) + 60_000
-            }
-        );
         let after = UNIX_EPOCH + Duration::from_millis(millis(now) + 60_001);
-        assert_eq!(access_token(after), None);
-        assert_eq!(
-            state(after),
-            AuthorizationState::Expired {
-                expires_at_millis: millis(now) + 60_000
-            }
-        );
+        assert_eq!(access_token(after), None, "the token stops at its expiry");
+        assert_eq!(expires_at(after), None, "an expired token has no expiry");
         clear();
     }
 
@@ -315,7 +289,8 @@ mod tests {
         }
         assert!(!install("ya29.test", 0));
         assert!(!install("ya29.test", -1));
-        assert_eq!(state(SystemTime::now()), AuthorizationState::Missing);
+        assert_eq!(access_token(SystemTime::now()), None);
+        assert_eq!(last_error(), None);
         clear();
     }
 
@@ -329,27 +304,23 @@ mod tests {
         assert!(install("ya29.keep", millis(now) as i64 + 60_000));
         fail("  Google   sign-in\nfailed  ");
         assert_eq!(
-            state(now),
-            AuthorizationState::Ready {
-                expires_at_millis: millis(now) + 60_000
-            },
-            "a valid token hides a failed re-consent"
-        );
-        assert_eq!(
             access_token(now).as_deref().map(String::as_str),
             Some("ya29.keep"),
             "a failed re-consent keeps a working token"
         );
+        assert_eq!(
+            last_error(),
+            Some("Google sign-in failed".to_owned()),
+            "the failure is still readable for the next attempt"
+        );
         clear();
         fail("");
         assert_eq!(
-            state(SystemTime::now()),
-            AuthorizationState::Failed {
-                detail: "Google sign-in failed; try again.".to_owned()
-            }
+            last_error(),
+            Some("Google sign-in failed; try again.".to_owned())
         );
         clear();
-        assert_eq!(state(SystemTime::now()), AuthorizationState::Missing);
+        assert_eq!(last_error(), None);
     }
 
     #[test]
@@ -362,19 +333,14 @@ mod tests {
         assert!(install("ya29.expired", millis(now) as i64 + 60_000));
         fail("Google sign-in failed while refreshing.");
         let after = UNIX_EPOCH + Duration::from_millis(millis(now) + 60_001);
+        assert_eq!(access_token(after), None, "the token has expired");
         assert_eq!(
-            state(after),
-            AuthorizationState::Failed {
-                detail: "Google sign-in failed while refreshing.".to_owned()
-            },
+            last_error(),
+            Some("Google sign-in failed while refreshing.".to_owned()),
             "an expired token must not hide why the refresh failed"
         );
         clear();
-        assert_eq!(
-            state(after),
-            AuthorizationState::Missing,
-            "clearing drops the stored failure too"
-        );
+        assert_eq!(last_error(), None, "clearing drops the stored failure too");
     }
 
     #[test]
@@ -415,6 +381,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_from_before_the_attempt_does_not_abort_the_new_one() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        clear();
+        fail("an older attempt failed");
+        let before = begin_attempt();
+        assert_eq!(
+            last_error(),
+            None,
+            "a failure stamped before begin_attempt must stay hidden"
+        );
+        assert_eq!(generation(), before, "begin_attempt starts the attempt");
+
+        fail("this attempt failed");
+        assert_eq!(
+            last_error(),
+            Some("this attempt failed".to_owned()),
+            "a failure recorded during the attempt aborts it"
+        );
+        clear();
+    }
+
+    #[test]
     fn long_failure_text_is_truncated_and_control_characters_removed() {
         let _guard = TEST_LOCK
             .lock()
@@ -422,9 +412,7 @@ mod tests {
         clear();
         let detail = format!("\u{0}{}", "x".repeat(MAX_DETAIL_LEN + 50));
         fail(&detail);
-        let AuthorizationState::Failed { detail: stored } = state(SystemTime::now()) else {
-            panic!("failure not stored");
-        };
+        let stored = last_error().expect("failure stored");
         assert_eq!(stored.chars().count(), MAX_DETAIL_LEN);
         assert!(stored.chars().all(|character| !character.is_control()));
         clear();

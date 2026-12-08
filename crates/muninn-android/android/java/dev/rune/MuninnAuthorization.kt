@@ -58,7 +58,14 @@ object MuninnAuthorization {
      */
     private const val TOKEN_LIFETIME_MILLIS: Long = 55L * 60L * 1000L
 
-    /** A consent screen the user left alone should not block a retry forever. */
+    /**
+     * A consent screen the user left alone should not block a retry forever.
+     *
+     * Invariant: every path that refuses a request must call [fail] so the
+     * waiting Rust worker aborts at once instead of waiting out its own
+     * timeout. A silent return is only acceptable from a callback that has no
+     * waiter (the user dismissed an old consent screen).
+     */
     private const val IN_FLIGHT_TIMEOUT_MILLIS: Long = 5L * 60L * 1000L
 
     @Volatile
@@ -85,6 +92,9 @@ object MuninnAuthorization {
      * screen when it is not.
      */
     fun requestFromNative() {
+        // A deliberate new native request outranks a stale in-flight marker:
+        // Rust only calls this after `begin_attempt`, which is a fresh wait.
+        inFlightSince = 0L
         val activity = activityRef?.get()
         if (activity == null || activity.isFinishing || activity.isDestroyed) {
             fail("Google sign-in needs the app window; reopen Muninn and try again.")
@@ -96,7 +106,12 @@ object MuninnAuthorization {
     /** Ask Play services for a Drive app-data token, resolving consent if needed. */
     fun authorize(activity: Activity) {
         val now = SystemClock.elapsedRealtime()
-        if (inFlightSince != 0L && now - inFlightSince < IN_FLIGHT_TIMEOUT_MILLIS) return
+        if (inFlightSince != 0L && now - inFlightSince < IN_FLIGHT_TIMEOUT_MILLIS) {
+            // Never return silently: Rust owns a worker blocked on this
+            // attempt, and only fail() wakes it before the 90 s backstop.
+            fail("Google sign-in is already in progress; finish it, or wait a moment and try again.")
+            return
+        }
         inFlightSince = now
 
         val request = try {
