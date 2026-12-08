@@ -70,10 +70,10 @@ registered debug key) on 2026-12-07:
   Connect / Sync now / Cancel / Disconnect.
 - Disconnect with no token: "Nothing is connected. Local notes were not
   changed."; notes still open with their text intact.
-- Connect with a listed test user already signed in returned silently through
-  Play services (no consent screen needed while the grant was valid); logcat
-  showed `muninn: Google authorization token installed`, the card said it was
-  connected, and no token string appeared in logcat. Disconnect then removed
+- Connect with the signed-in account already authorized returned silently
+  through Play services (no consent screen needed while the grant was valid);
+  logcat showed `muninn: Google authorization token installed`, the card said it
+  was connected, and no token string appeared in logcat. Disconnect then removed
   the credential, showed not connected with the "notes were not deleted" copy,
   and the open note kept its text.
 
@@ -87,10 +87,10 @@ path when no key is installed.
 
 Remaining manual prerequisites:
 
-- keep the debug and Play-app-signing Android clients registered against the
-  certificate each build actually uses;
-- keep the consent screen published (In production); the old Testing rule
-  that test-user grants expire after seven days no longer applies.
+- keep the debug and Play-app-signing Android clients registered; each client
+  holds the single SHA-1 of the certificate that build uses;
+- keep the consent screen published (In production); access is not limited to a
+  temporary test cohort.
 
 The real-account walkthrough is now verified end to end: Connect returned a
 token through Play services and Sync now brought the local vault's files into

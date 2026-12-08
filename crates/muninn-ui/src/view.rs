@@ -2085,11 +2085,15 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
                     .color(k.c.text_base)
                     .wrap(),
             );
-            if let (crate::android_sync::AndroidAuthorizationState::Failed { .. }, Some(detail)) =
-                (&authorization, s.android_sync.sign_in_detail.as_deref())
+            if let (
+                crate::android_sync::AndroidAuthorizationState::Failed { detail: failed },
+                Some(raw),
+            ) = (&authorization, s.android_sync.sign_in_detail.as_deref())
+                && s.android_sync.sign_in_error.as_deref() == Some(failed.as_str())
+                && !failed.contains(raw)
             {
                 details = details.child(
-                    text(crate::android_sync::sign_in_detail_line(detail))
+                    text(crate::android_sync::sign_in_detail_line(raw))
                         .key("settings-sync-android-detail")
                         .font(k.ty.caption())
                         .color(k.c.text_faint)
@@ -7064,6 +7068,7 @@ mod android_sync_tab_tests {
         state.android_sync.authorization = crate::android_sync::AndroidAuthorizationState::Failed {
             detail: friendly.clone(),
         };
+        state.android_sync.sign_in_error = Some(friendly.clone());
         state.android_sync.sign_in_detail =
             Some("code 8: UNREGISTERED_ON_API_CONSOLE: not registered".to_owned());
         // The operation status repeats the same failure in this state; the tab
@@ -7078,6 +7083,52 @@ mod android_sync_tab_tests {
         assert!(
             rt.find("settings-sync-status").is_none(),
             "the same failure is not repeated as a status line"
+        );
+        uninstall_for_tests();
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn a_stale_detail_from_another_failure_is_not_drawn() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let (mut state, root) = temp_state("android-tab-stale-detail");
+        let other_failure = t(TextKey::SyncErrorVaultNotCanonical).to_owned();
+        state.android_sync.authorization = crate::android_sync::AndroidAuthorizationState::Failed {
+            detail: other_failure.clone(),
+        };
+        state.android_sync.sign_in_error = Some(t(TextKey::AndroidSyncErrorCancelled).to_owned());
+        state.android_sync.sign_in_detail =
+            Some("code 8: UNREGISTERED_ON_API_CONSOLE: not registered".to_owned());
+        state.android_sync.status = other_failure;
+        let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-sync-android-detail").is_none(),
+            "a detail from an earlier sign-in failure must not sit under another failure"
+        );
+        uninstall_for_tests();
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn a_friendly_copy_that_already_contains_the_detail_is_not_repeated() {
+        let _guard = crate::android_sync::test_guard();
+        install(hooks());
+        let (mut state, root) = temp_state("android-tab-contained-detail");
+        let raw = "code 8: UNREGISTERED_ON_API_CONSOLE: not registered";
+        let friendly = format!("Google sign-in failed: {raw}");
+        state.android_sync.authorization = crate::android_sync::AndroidAuthorizationState::Failed {
+            detail: friendly.clone(),
+        };
+        state.android_sync.sign_in_error = Some(friendly.clone());
+        state.android_sync.sign_in_detail = Some(raw.to_owned());
+        state.android_sync.status = friendly;
+        let mut rt = Runtime::new(state, sync_view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("settings-sync-android-detail").is_none(),
+            "the friendly copy already carries the raw detail"
         );
         uninstall_for_tests();
         remove_temp(&root);

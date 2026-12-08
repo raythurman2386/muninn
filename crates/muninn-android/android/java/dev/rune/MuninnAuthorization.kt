@@ -180,7 +180,14 @@ object MuninnAuthorization {
             Identity.getAuthorizationClient(activity.applicationContext)
                 .getAuthorizationResultFromIntent(data)
         } catch (error: Throwable) {
-            fail(describe(error))
+            // A refusal that still carried an Intent can surface as a
+            // non-ApiException. Keep it a cancel instead of the generic
+            // describe() copy; ApiExceptions still name their real cause.
+            if (resultCode != Activity.RESULT_OK && error !is ApiException) {
+                fail("Google sign-in was cancelled.")
+            } else {
+                fail(describe(error))
+            }
             return true
         }
         deliver(activity, result)
