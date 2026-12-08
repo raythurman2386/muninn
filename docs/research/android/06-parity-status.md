@@ -97,6 +97,30 @@ token through Play services and Sync now brought the local vault's files into
 the phone's app-private vault through Drive appdata. The app-private vault and
 view-only phone Board are unchanged; this closes the sync gap.
 
+## Android App Bundle (2026-12-08)
+
+Play now requires an AAB for the listing, so `scripts/android-build.sh` has a
+`--bundle` mode alongside the existing APK path:
+
+- builds `arm64-v8a` and `x86_64` from one source and assembles a base module
+  (`manifest/AndroidManifest.xml`, `resources.pb`, `dex/classes.dex`, `res/`,
+  `lib/<abi>/`), validating the layout before packaging;
+- calls the vendored `bundletool-all-1.18.3.jar` (SHA-256 pinned in
+  `crates/muninn-android/vendor/bundletool/SHA256SUMS`), then signs the AAB with
+  `jarsigner` and a persistent upload key at `~/.android/muninn-upload.keystore`
+  (password beside it, mode 0600), separate from the debug key;
+- prints the upload key SHA-256 and SHA-1 and warns that the first AAB upload
+  locks the upload key and that it must be backed up;
+- leaves the APK output paths and `apksigner` debug signing unchanged for
+  sideloading and Play internal app sharing.
+
+Built locally on 2026-12-08 with `--release --bundle`: the AAB passed
+`jarsigner -verify` and `bundletool validate`, and `bundletool build-apks`
+generated split APKs with the arm64 native library stored uncompressed and
+16 KB aligned (`android:extractNativeLibs="false"`). The Play Console upload
+itself is not exercised here; the upload key's first-use lock-in is a manual
+step.
+
 ## Verification commands
 
 ```sh
@@ -106,5 +130,6 @@ bash scripts/web-build.sh muninn-web --out target/web
 python3 web/nginx/csp-hash.py --html target/web/index.html --out /tmp/h --check
 cargo test -p muninn-android -p muninn-ui
 ANDROID_HOME=... ANDROID_NDK_LATEST_HOME=... scripts/android-build.sh --release --abi arm64-v8a
+ANDROID_HOME=... ANDROID_NDK_LATEST_HOME=... scripts/android-build.sh --release --bundle
 adb install -r target/android/muninn-android/arm64-v8a/muninn-android-arm64-v8a.apk
 ```

@@ -31,10 +31,12 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   a zeroizing Rust holder; Connect then stores it in the Keystore-backed
   credential store with no refresh token. No client id, redirect URI or client
   secret is passed by the app.
-- A signed debug APK build script, `scripts/android-build.sh`, using the NDK,
-  Kotlin, `aapt2`, `d8`, `zipalign` and `apksigner` directly (no Gradle). The
-  four Play services AARs the identity API needs are vendored under
-  `crates/muninn-android/vendor/aar/` and checked against `SHA256SUMS`.
+- A signed APK and Play upload AAB build script, `scripts/android-build.sh`,
+  using the NDK, Kotlin, `aapt2`, `d8`, `zipalign`/`apksigner` and the vendored
+  `bundletool` directly (no Gradle). The four Play services AARs the identity
+  API needs are vendored under `crates/muninn-android/vendor/aar/` and checked
+  against `SHA256SUMS`. `--bundle` builds both ABIs into one signed `.aab` for
+  the Play listing; APKs remain the sideload/internal-app-sharing path.
 
 The Kotlin host under `crates/muninn-android/android/java/dev/rune/` is copied
 from Rune `f3e914e863b5` (`crates/rune/android/src/main/java`), with local
@@ -50,10 +52,11 @@ change must be marked as a Muninn patch.
 ## Building
 
 Prerequisites: Android SDK platform and build-tools, NDK r28+, `kotlinc`, JDK
-`keytool`, `python3`, `unzip`, and the Rust targets
-`aarch64-linux-android` / `x86_64-linux-android`. The Play services AARs and the
-`androidx.collection` jar needed on the authorize path are in the repository
-(`crates/muninn-android/vendor/`); the build never downloads them.
+`keytool` and `jarsigner` (a full JDK, not just a JRE), `python3`, `unzip`, and
+the Rust targets `aarch64-linux-android` / `x86_64-linux-android`. The Play
+services AARs, the `androidx.collection` jar and the pinned bundletool jar are
+in the repository (`crates/muninn-android/vendor/`); the build never downloads
+them.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -61,24 +64,84 @@ ANDROID_HOME=/path/to/sdk ANDROID_NDK_LATEST_HOME=/path/to/ndk \
   scripts/android-build.sh --abi arm64-v8a
 ```
 
-**Use `--release` on devices with PowerVR GPUs** (Pixel 10/11). A debug build
-emits SPIR-V debug info that PowerVR's Vulkan compiler aborts on with
+`--release` is required for a Play upload and recommended on devices with
+PowerVR GPUs (Pixel 10/11). A debug build emits SPIR-V debug info that
+PowerVR's Vulkan compiler aborts on with
 `spvcompiler: unexpected source language`; release builds omit it and launch
 normally.
 
-The APK lands in `target/android/muninn-android/arm64-v8a/`. The manifest targets
+The APK lands in `target/android/muninn-android/<abi>/`. The manifest targets
 API 36 (Play's current requirement) and uses Rune's `dev.rune.RuneActivity`
 with `adjustNothing`, letting the host map the software keyboard to
 `Cx::keyboard_inset()` instead of resizing the surface. The committed
 `AndroidManifest.xml` is a template: `scripts/android-build.sh` generates a copy
 in the build output with `versionName` read from the workspace `Cargo.toml` and a
 semver-derived monotonic `versionCode` (`0.15.0` -> `1500`), and links that copy
-into the APK.
+into the APK or AAB.
 
 The debug key is stable at `~/.android/muninn-debug.keystore` (recreated only
 if missing); the build prints its SHA-1 after signing. Register that SHA-1 with
-package `com.muninn.android` when creating the **Android** OAuth client for
-Drive sync.
+package `com.muninn.android` for the **debug** Android OAuth client used by
+sideloaded APKs. A Play upload uses the separate upload key described below.
+
+## Play distribution
+
+Google Play requires an **Android App Bundle** (`.aab`) for a new app or
+release; an APK is not accepted for the Play listing. APKs remain useful for
+`adb install`, direct sideloading, and Play **internal app sharing**.
+
+Build the release upload bundle (both supported ABIs in one bundle):
+
+```sh
+ANDROID_HOME=/path/to/sdk ANDROID_NDK_LATEST_HOME=/path/to/ndk \
+  scripts/android-build.sh --release --bundle
+```
+
+The output is `target/android/muninn-android/muninn-android-<version>.aab`.
+`--bundle` builds `arm64-v8a` and `x86_64` from the same source, assembles one
+base module (`manifest/AndroidManifest.xml`, `resources.pb`, `dex/classes.dex`,
+`res/`, `lib/<abi>/libmuninn_android.so`), checks that layout, then runs the
+vendored `crates/muninn-android/vendor/bundletool/bundletool-all-1.18.3.jar`
+with `build-bundle`. The jar is verified against `SHA256SUMS`
+(SHA-256 `a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29`),
+so there is no build-time network. The `.aab` is signed with `jarsigner`;
+`apksigner` cannot sign an app bundle.
+
+### Upload key versus Play app-signing key
+
+The bundle is signed with a **separate, persistent upload key**, not the debug
+key:
+
+- keystore: `~/.android/muninn-upload.keystore`
+  (`MUNINN_UPLOAD_KEYSTORE` overrides it);
+- password: `~/.android/muninn-upload.keystore.pass` mode 0600
+  (`MUNINN_UPLOAD_STOREPASS` overrides it);
+- alias: `muninn-upload` (`MUNINN_UPLOAD_ALIAS`).
+
+`--bundle` prints the upload key's **SHA-256 and SHA-1** after signing; record
+them with the release. The first AAB uploaded to Play locks this upload key, so
+**back up the keystore and the password file** somewhere durable. Losing them
+blocks updates until the Play Console's upload-certificate reset flow completes.
+
+The upload key is **not** the Play app-signing key. Play re-signs the APKs it
+serves with its app-signing certificate, so the upload SHA-1 never identifies
+the installed app. The registered Play **Android OAuth client** matches the
+app-signing SHA-1
+`72:67:65:37:F5:B4:1D:98:C0:69:F6:B8:6C:2B:11:F9:FB:DE:86:A8`, not the upload
+key; do not register the upload-key SHA-1 for Drive sync. A sideloaded APK from
+this script still uses the debug key and the debug client
+`A3:2B:68:6C:3D:C8:7C:9C:84:E6:9F:3E:96:71:6C:26:BF:3F:D4:F3`.
+
+The build already enforces NDK r28+ for 16 KB page alignment, and bundletool
+1.17+ defaults generated APKs to 16 KB. A local `bundletool build-apks` check
+of this AAB confirmed the arm64 split stores
+`lib/arm64-v8a/libmuninn_android.so` uncompressed, 16 KB aligned, with
+`android:extractNativeLibs="false"`.
+
+Under the **Testing** consent screen, test-user grants expire after **seven
+days**, so expect weekly re-consent; publishing the consent screen removes that
+limit. Play internal app sharing is for quick device checks; only the `.aab`
+goes to the Play listing.
 
 ## Sync
 

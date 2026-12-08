@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Android App Bundle for Play** — `scripts/android-build.sh --bundle` builds `arm64-v8a` and `x86_64` into one base module and signs it with a persistent upload key via `jarsigner`, using a vendored, SHA-256-pinned bundletool 1.18.3. The output is `target/android/muninn-android/muninn-android-<version>.aab`; the existing APK path and debug signing are unchanged for sideloading and Play internal app sharing. Docs now cover the upload key versus the Play app-signing key, the first-upload key lock-in, and which SHA-1 the registered Android OAuth client uses.
+
 ## [0.16.0] - 2026-12-08
 
 ### Added
