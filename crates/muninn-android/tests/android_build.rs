@@ -361,6 +361,169 @@ fn the_merged_manifest_gets_the_play_services_version_and_no_redirect() {
     let _ = std::fs::remove_dir_all(&temp);
 }
 
+/// The merger must refuse anything it cannot reproduce, instead of shipping a
+/// manifest that silently lost a library entry: an unsupported attribute, an
+/// element outside the documented subset, or another namespace all fail with
+/// the file and item named.
+#[test]
+fn manifest_merger_rejects_unsupported_library_markup() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = crate_root.join("../..");
+    let temp = std::env::temp_dir().join(format!("muninn-manifest-reject-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    let aar = temp.join("aar");
+    std::fs::create_dir_all(&aar).expect("aar dir");
+
+    let cases = [
+        (
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="x"><application><activity android:name="X" android:hardwareAccelerated="true" /></application></manifest>"#,
+            "android:hardwareAccelerated",
+        ),
+        (
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="x"><queries /></manifest>"#,
+            "<queries>",
+        ),
+        (
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" package="x"><application><activity android:name="X" tools:ignore="ExportedActivity" /></application></manifest>"#,
+            "tools:ignore",
+        ),
+        (
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="x"><application><activity android:name="X" android:theme="@style/Theme" /></application></manifest>"#,
+            "@style/Theme",
+        ),
+    ];
+
+    let manifest = aar.join("AndroidManifest.xml");
+    for (index, (body, needle)) in cases.iter().enumerate() {
+        std::fs::write(&manifest, body).expect("write library manifest");
+        let output = Command::new("python3")
+            .arg(root.join("scripts/merge_android_manifests.py"))
+            .arg("--app")
+            .arg(crate_root.join("AndroidManifest.xml"))
+            .arg("--aar")
+            .arg(&aar)
+            .arg("--out")
+            .arg(temp.join("merged.xml"))
+            .output()
+            .expect("run the manifest merger");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "case {index} was accepted instead of rejected"
+        );
+        assert!(
+            stderr.contains("AndroidManifest.xml") && stderr.contains(needle),
+            "case {index} did not name the file and {needle}: {stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+/// Each Kotlin `object NAME` + `external fun METHOD` pair must have a matching
+/// `Java_dev_rune_NAME_METHOD` in `src/jni.rs`, with no extra JNI symbol left
+/// behind, and authorization must not reuse the document-picker request code.
+#[test]
+fn kotlin_jni_bridge_symbols_and_request_codes_stay_in_step() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let kotlin_dir = crate_root.join("android/java/dev/rune");
+    let mut pairs = Vec::new();
+    let mut sources = 0;
+    for entry in std::fs::read_dir(&kotlin_dir).expect("Kotlin host dir") {
+        let path = entry.expect("Kotlin host entry").path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("kt") {
+            continue;
+        }
+        sources += 1;
+        let text = std::fs::read_to_string(&path).expect("Kotlin source");
+        let mut current: Option<String> = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("object ") {
+                current = Some(
+                    rest.chars()
+                        .take_while(|character| {
+                            character.is_ascii_alphanumeric() || *character == '_'
+                        })
+                        .collect(),
+                );
+            }
+            let Some(index) = line.find("external fun ") else {
+                continue;
+            };
+            let method: String = line[index + "external fun ".len()..]
+                .chars()
+                .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+                .collect();
+            if let Some(object) = current.as_deref().filter(|_| !method.is_empty()) {
+                pairs.push((object.to_owned(), method));
+            }
+        }
+    }
+    assert!(sources > 0, "no Kotlin sources found");
+    assert!(
+        pairs.contains(&(
+            "MuninnKeystore".to_owned(),
+            "nativeInstallDataKey".to_owned()
+        )),
+        "the Keystore handshake declaration disappeared: {pairs:?}"
+    );
+    assert!(
+        pairs.contains(&(
+            "MuninnAuthorization".to_owned(),
+            "nativeInstallAccessToken".to_owned()
+        )),
+        "the token handshake declaration disappeared: {pairs:?}"
+    );
+
+    let jni = std::fs::read_to_string(crate_root.join("src/jni.rs")).expect("src/jni.rs");
+    for (object, method) in &pairs {
+        let symbol = format!("Java_dev_rune_{object}_{method}");
+        assert!(
+            jni.contains(&format!("fn {symbol}(")),
+            "src/jni.rs is missing the JNI symbol for {object}.{method} ({symbol})"
+        );
+    }
+    let defined: Vec<&str> = jni
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("pub extern \"system\" fn "))
+        .filter_map(|rest| rest.split('(').next())
+        .filter(|name| name.starts_with("Java_"))
+        .collect();
+    assert_eq!(
+        defined.len(),
+        pairs.len(),
+        "JNI symbols and Kotlin externals disagree: defined={defined:?} kotlin={pairs:?}"
+    );
+
+    let activity =
+        std::fs::read_to_string(kotlin_dir.join("RuneActivity.kt")).expect("RuneActivity.kt");
+    let bridge =
+        std::fs::read_to_string(kotlin_dir.join("MuninnAuthorization.kt")).expect("auth bridge");
+    let request_code = |text: &str, name: &str| -> u64 {
+        let marker = format!("{name}: Int =");
+        let rest = text
+            .split(&marker)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{name} missing"));
+        let literal = rest
+            .trim_start()
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != 'x')
+            .next()
+            .expect("literal");
+        if let Some(hex) = literal.strip_prefix("0x") {
+            u64::from_str_radix(hex, 16).expect("hex request code")
+        } else {
+            literal.parse().expect("decimal request code")
+        }
+    };
+    let authorization = request_code(&bridge, "REQUEST_CODE");
+    let document_pick = request_code(&activity, "REQUEST_CODE_DOCUMENT_PICK");
+    assert_ne!(
+        authorization, document_pick,
+        "authorization and document-picker request codes must not collide"
+    );
+}
+
 /// `init()` captures the credential store once. If the Keystore key is
 /// installed after the RuneView constructor, every Connect fails with
 /// "credentials unavailable" on a cold start (#393 follow-up).

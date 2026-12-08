@@ -45,8 +45,11 @@ runner) is closed in code. The native host now has:
 
 - an Android Keystore-backed `CredentialStore` (wrapped 32-byte data key, one
   AES-GCM ciphertext file per account);
-- a custom-scheme OAuth redirect through `RuneActivity`/`MuninnOAuth` and a
-  public-client, secretless code exchange and refresh;
+- ~~a custom-scheme OAuth redirect through `RuneActivity`/`MuninnOAuth` and a
+  public-client, secretless code exchange and refresh;~~ **superseded**: stage
+  9a (#394) replaced the Connect path with Play services'
+  `AuthorizationClient`, which returns the access token on-device with no
+  redirect. The older redirect code remains only for the pre-stage-9a flow;
 - a Drive-only Sync tab with Connect / Sync now / Cancel / Disconnect; and
 - a manual native runner over the same `muninn_sync::run_sync` engine, with no
   foreground service and no background sync.
@@ -60,9 +63,9 @@ registered debug key) on 2026-12-07:
   Disconnect and a readable status line.
 - Disconnect with no token: "Nothing is connected. Local notes were not
   changed."; notes still open with their text intact.
-- Fake custom-scheme redirect (`state=bogus`): delivered to the running
-  activity without a crash; the UI stayed disconnected and logcat carried no
-  token or redirect URI.
+- Fake custom-scheme redirect, pre-stage-9a (`state=bogus`): delivered to the
+  running activity without a crash; the UI stayed disconnected and logcat
+  carried no token or redirect URI.
 - Real Google consent: not attempted; it needs an account on the consent
   screen's test-user list.
 

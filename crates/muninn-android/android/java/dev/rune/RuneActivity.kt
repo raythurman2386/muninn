@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -132,9 +133,20 @@ open class RuneActivity : Activity() {
 
     /** Stage 9a test/entry hook for the Play services authorization bridge. */
     private fun handleMuninnIntent(intent: Intent?) {
-        if (intent?.action == MuninnAuthorization.ACTION_AUTHORIZE_DRIVE) {
-            MuninnAuthorization.authorize(this)
-        }
+        if (intent?.action != MuninnAuthorization.ACTION_AUTHORIZE_DRIVE) return
+        // Resolving the GMS types can throw NoClassDefFoundError on a device
+        // without Play services. The bridge's contract is a readable state and
+        // a retry, never a crash in the note UI.
+        runCatching { MuninnAuthorization.authorize(this) }
+            .onFailure { logAuthorizationUnavailable(it) }
+    }
+
+    /**
+     * Token-free diagnostic for a bridge failure. Only the exception class is
+     * logged: a message could in principle carry request material.
+     */
+    private fun logAuthorizationUnavailable(error: Throwable) {
+        Log.w("Muninn", "Google authorization unavailable: ${error.javaClass.name}")
     }
 
     override fun onResume() {
@@ -180,7 +192,14 @@ open class RuneActivity : Activity() {
     @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Android 11; used to keep dev.rune free of AndroidX dependencies.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (MuninnAuthorization.onActivityResult(this, requestCode, resultCode, data)) {
+        // Same linkage guard as the launch path: resolving the authorization
+        // result types must not take the activity down on a bare device.
+        val authorizationHandled = runCatching {
+            MuninnAuthorization.onActivityResult(this, requestCode, resultCode, data)
+        }
+            .onFailure { logAuthorizationUnavailable(it) }
+            .getOrDefault(false)
+        if (authorizationHandled) {
             return
         }
         if (requestCode == REQUEST_CODE_DOCUMENT_PICK) {

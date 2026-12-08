@@ -83,11 +83,13 @@ pub extern "system" fn Java_dev_rune_MuninnKeystore_nativeInstallDataKey(
 ///
 /// This is an `extern "system"` function called by the JVM with a `jstring`
 /// local reference valid for the call. The `jni` crate validates the reference
-/// and copies the characters into an owned, zeroizing `String`; this function
-/// never dereferences a raw pointer and never retains a JNI local reference.
-/// It returns `false` (never unwinds) for a JNI failure, an empty/oversized
-/// token, whitespace or control characters, or an expiry that is not in the
-/// future. The token is never logged.
+/// and copies the characters into an owned, zeroizing `String`; the transient
+/// JVM/JNI copy that `GetStringUTFChars` returns (released, not wiped, by
+/// `JavaStr::drop`) is outside this process's control and is not zeroized.
+/// This function never dereferences a raw pointer and never retains a JNI
+/// local reference. It returns `false` (never unwinds) for a JNI failure, an
+/// empty/oversized token, whitespace or control characters, or an expiry that
+/// is not in the future. The token is never logged.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeInstallAccessToken(
     mut env: JNIEnv<'_>,
@@ -98,8 +100,9 @@ pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeInstallAccessToke
     let Ok(token) = env.get_string(&access_token) else {
         return JNI_FALSE;
     };
-    // Own the characters only inside a zeroizing buffer: `get_string` returns
-    // a borrowed view tied to the JNI local frame.
+    // The owned copy is zeroized when it drops. The transient UTF copy the JVM
+    // hands `GetStringUTFChars` is released by `JavaStr::drop` without being
+    // wiped; it lives only for this call and is not ours to erase.
     let token = Zeroizing::new(String::from(token));
     let installed = crate::authorization::install(&token, expires_at_millis);
     // The status is safe to log; the token and its length are not.
@@ -116,7 +119,7 @@ pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeInstallAccessToke
 ///
 /// Same JNI contract as the install symbol: the `jstring` is copied by the
 /// `jni` crate and never dereferenced here. The detail is token-free text from
-/// Kotlin and is sanitized before it enters the process-wide state.
+/// Kotlin; it is sanitized before it is stored or logged.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeAuthorizationFailed(
     mut env: JNIEnv<'_>,
@@ -127,6 +130,8 @@ pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeAuthorizationFail
         return;
     };
     let detail = String::from(detail);
-    crate::authorization::fail(&detail);
+    // `fail` sanitizes before storing; log that same text so the log line
+    // cannot carry raw Kotlin detail (control characters, runaway length).
+    let detail = crate::authorization::fail(&detail);
     eprintln!("muninn: Google authorization failed: {detail}");
 }

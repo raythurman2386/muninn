@@ -295,8 +295,8 @@ debug key, package `com.muninn.android`):
 - Cold launch after installing stage 9a: no crash and no
   `NoClassDefFoundError`; the note UI and Sync tab render.
 - `dev.rune.action.AUTHORIZE_DRIVE` opened Google Play services'
-  `AuthorizationActivity`. The device has `raymondthurman5@gmail.com` (a test
-  user) signed in; selecting it returned to Muninn and logcat showed
+  `AuthorizationActivity`. The device has a listed test user signed in;
+  selecting it returned to Muninn and logcat showed
   `muninn: Google authorization token installed`. The process stayed alive.
 - No access-token or refresh-token string (`ya29.`, `1//0`, `access_token`,
   `refresh_token`, `client_secret`) appeared in logcat.

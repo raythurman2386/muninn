@@ -24,7 +24,7 @@ const MAX_TOKEN_LEN: usize = 4096;
 const MAX_DETAIL_LEN: usize = 400;
 
 /// Tokens are secrets: never let a derived `Debug` print one.
-pub struct AuthorizedToken {
+pub(crate) struct AuthorizedToken {
     access: Zeroizing<String>,
     expires_at: SystemTime,
 }
@@ -153,12 +153,15 @@ pub fn install(access_token: &str, expires_at_millis: i64) -> bool {
 }
 
 /// Record a token-free failure for the UI. A still-valid earlier token is kept
-/// so a failed re-consent does not break a working session.
-pub fn fail(detail: &str) {
+/// so a failed re-consent does not break a working session. Returns the stored
+/// (sanitized) text so callers can log exactly what entered the holder.
+pub fn fail(detail: &str) -> String {
+    let detail = sanitize_detail(detail);
     holder()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .error = Some(sanitize_detail(detail));
+        .error = Some(detail.clone());
+    detail
 }
 
 /// A copy of the current token, if it is still inside its lifetime.
@@ -178,21 +181,25 @@ pub fn expires_at(now: SystemTime) -> Option<SystemTime> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let token = holder.token.as_ref()?;
-    (!token.is_expired(now)).then_some(token.expires_at)
+    (!token.is_expired(now)).then_some(token.expires_at())
 }
 
-/// The UI-facing state. A valid token wins over a stale failure message.
+/// The UI-facing state. A valid token wins over a stale failure message; an
+/// expired token does not hide a recorded failure, because that detail is what
+/// tells the user why the refresh did not produce a new one.
 #[must_use]
 pub fn state(now: SystemTime) -> AuthorizationState {
     let holder = holder()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(token) = holder.token.as_ref() {
-        let expires_at_millis = millis(token.expires_at);
+        let expires_at_millis = millis(token.expires_at());
         if !token.is_expired(now) {
             return AuthorizationState::Ready { expires_at_millis };
         }
-        return AuthorizationState::Expired { expires_at_millis };
+        if holder.error.is_none() {
+            return AuthorizationState::Expired { expires_at_millis };
+        }
     }
     match holder.error.as_deref() {
         Some(detail) => AuthorizationState::Failed {
@@ -304,6 +311,31 @@ mod tests {
         );
         clear();
         assert_eq!(state(SystemTime::now()), AuthorizationState::Missing);
+    }
+
+    #[test]
+    fn an_expired_token_with_a_recorded_error_reports_the_failure() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        clear();
+        let now = SystemTime::now();
+        assert!(install("ya29.expired", millis(now) as i64 + 60_000));
+        fail("Google sign-in failed while refreshing.");
+        let after = UNIX_EPOCH + Duration::from_millis(millis(now) + 60_001);
+        assert_eq!(
+            state(after),
+            AuthorizationState::Failed {
+                detail: "Google sign-in failed while refreshing.".to_owned()
+            },
+            "an expired token must not hide why the refresh failed"
+        );
+        clear();
+        assert_eq!(
+            state(after),
+            AuthorizationState::Missing,
+            "clearing drops the stored failure too"
+        );
     }
 
     #[test]

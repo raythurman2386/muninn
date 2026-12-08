@@ -22,7 +22,7 @@ rune.workspace = true
 # The Keystore-backed credential store encrypts `TokenSet` JSON with the same
 # AES-256-GCM stack `muninn-core::note_lock` uses, so no second crypto version
 # enters the graph. `getrandom` supplies a fresh nonce from the OS source;
-# `sha2` names one file per account; `jni` is only the key handshake.
+# `sha2` names one file per account; `jni` is only the Kotlin handshakes.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 # Parse the staged redirect URI to compare its OAuth state before the shared
 # parser makes the real decision.
@@ -44,7 +44,7 @@ muninn-ui = { workspace = true, default-features = false, features = ["android-s
 # `cargo test -p muninn-android` exercises its unit tests without a device.
 muninn-ui = { workspace = true, features = ["native", "android-sync"] }
 
-# The workspace forbids `unsafe_code`; this crate's single JNI handshake is the
+# The workspace forbids `unsafe_code`; this crate's JNI handshakes are the
 # narrow exception, so the crate root can `deny` and the `jni` module can
 # `allow`. Everything else still fails on the first `unsafe` block. Cargo does
 # not allow overriding an inherited lint, so the rest of the workspace table is

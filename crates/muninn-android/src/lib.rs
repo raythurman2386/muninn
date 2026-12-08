@@ -47,10 +47,11 @@ pub mod oauth;
 pub use oauth::{AndroidBrowser, AndroidRedirect, android_sign_in, take_pending_url};
 
 pub mod authorization;
-pub use authorization::{AuthorizationState, AuthorizedToken};
+pub use authorization::AuthorizationState;
 
-// The only `unsafe` in this crate: the JNI symbol Kotlin calls once to hand
-// over the Keystore-unwrapped data key. Its safety argument lives with it.
+// The JNI entry points Kotlin calls: the Keystore-unwrapped data key, the Play
+// services access token, and the token-free failure report. Their safety
+// arguments live with them.
 #[allow(unsafe_code)]
 mod jni;
 
