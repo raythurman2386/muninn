@@ -6,9 +6,15 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-08
+
 ### Added
 
 - **Android App Bundle for Play** — `scripts/android-build.sh --bundle` builds `arm64-v8a` and `x86_64` into one base module and signs it with a persistent upload key via `jarsigner`, using a vendored, SHA-256-pinned bundletool 1.18.3. The output is `target/android/muninn-android/muninn-android-<version>.aab`; the existing APK path and debug signing are unchanged for sideloading and Play internal app sharing. Docs now cover the upload key versus the Play app-signing key, the first-upload key lock-in, and which SHA-1 the registered Android OAuth client uses.
+
+### Fixed
+
+- **Android Drive sign-in errors** — Google sign-in failures now show the real cause and a short raw detail line (for example `UNREGISTERED_ON_API_CONSOLE`) instead of hiding it as an interrupted sign-in. Cancelling a sync still says "Sync cancelled", and stale Testing/test-user setup text was removed (#399).
 
 ## [0.16.0] - 2026-12-08
 
