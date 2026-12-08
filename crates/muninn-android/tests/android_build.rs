@@ -623,6 +623,138 @@ fn apk_version_fields_track_the_workspace_version() {
     );
 }
 
+/// The bundle mode must stay a real build path, not a docs-only promise.
+#[test]
+fn aab_bundle_mode_uses_the_upload_key_and_pinned_bundletool() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = crate_root.join("../..");
+    let script = std::fs::read_to_string(root.join("scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+
+    // The bundle path is a real mode, not a docs-only promise: both ABIs, a
+    // proto-format base module, the vendored bundletool and jarsigner.
+    for needle in [
+        "--bundle",
+        "--proto-format",
+        "build-bundle",
+        "jarsigner",
+        "bundletool-all-1.18.3.jar",
+        "vendor/bundletool",
+        "muninn-upload.keystore",
+        "muninn-debug.keystore",
+        "manifest/AndroidManifest.xml",
+        "resources.pb",
+        "dex/classes.dex",
+        "lib/$abi/lib${LIB_STEM}.so",
+        "SHA256SUMS",
+    ] {
+        assert!(
+            script.contains(needle),
+            "android-build.sh is missing the bundle wiring for {needle}"
+        );
+    }
+    assert!(
+        script.contains("ABIS=(arm64-v8a x86_64)")
+            || (script.contains("arm64-v8a") && script.contains("x86_64")),
+        "the bundle mode must build both supported ABIs"
+    );
+    assert!(
+        script.contains("apksigner"),
+        "the APK sideload path must keep its existing apksigner signing"
+    );
+    assert!(
+        script.find("muninn-upload.keystore") != script.find("muninn-debug.keystore"),
+        "the upload key path must stay distinct from the debug key"
+    );
+
+    // The jar is vendored, pinned, and verified before use; no build-time
+    // network. The README records the provenance URL and hash.
+    let vendor = crate_root.join("vendor/bundletool");
+    let sums_text =
+        std::fs::read_to_string(vendor.join("SHA256SUMS")).expect("bundletool SHA256SUMS");
+    let jar = "bundletool-all-1.18.3.jar";
+    let expected = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29";
+    assert!(
+        sums_text.contains(expected),
+        "SHA256SUMS must pin the bundletool hash"
+    );
+    assert!(sums_text.contains(jar), "SHA256SUMS must pin {jar}");
+    let path = vendor.join(jar);
+    assert!(
+        path.is_file(),
+        "vendored bundletool missing: {}",
+        path.display()
+    );
+    let magic = std::fs::read(&path).expect("read bundletool jar");
+    assert_eq!(
+        &magic[..2],
+        b"PK",
+        "bundletool must be a jar/zip, not an HTML error page"
+    );
+
+    let output = Command::new("python3")
+        .current_dir(&vendor)
+        .args([
+            "-c",
+            r#"
+import hashlib, pathlib, sys
+bad = []
+for line in pathlib.Path("SHA256SUMS").read_text().splitlines():
+    if not line.strip():
+        continue
+    digest, name = line.split(None, 1)
+    actual = hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+    if actual != digest:
+        bad.append(name)
+if bad:
+    sys.exit("checksum mismatch: " + ", ".join(bad))
+"#,
+        ])
+        .output()
+        .expect("run the bundletool SHA-256 check");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let readme = std::fs::read_to_string(vendor.join("README.md")).expect("bundletool README");
+    for needle in [
+        "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar",
+        "1.18.3",
+        expected,
+        "jarsigner",
+        "16 KB",
+    ] {
+        assert!(
+            readme.contains(needle),
+            "vendor/bundletool/README.md is missing {needle}"
+        );
+    }
+}
+
+#[test]
+fn android_docs_describe_play_aab_distribution() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let docs = std::fs::read_to_string(root.join("docs/android.md")).expect("docs/android.md");
+    for needle in [
+        "Android App Bundle",
+        "scripts/android-build.sh --release --bundle",
+        "target/android/muninn-android/muninn-android-",
+        ".aab",
+        "muninn-upload.keystore",
+        "upload key",
+        "Play App Signing",
+        "back up",
+        "internal app sharing",
+        "first AAB",
+        "seven days",
+        "16 KB",
+    ] {
+        assert!(docs.contains(needle), "docs/android.md is missing {needle}");
+    }
+}
+
 /// The device checklist in `docs/android.md` must stay on the authorization
 /// bridge, both registered Android clients and the token-free logging rule so a
 /// copy-paste command cannot drift from the build.
