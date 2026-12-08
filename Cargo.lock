@@ -2461,7 +2461,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "muninn-android"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.3",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "muninn-app"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "muninn-core",
  "muninn-ui",
@@ -2492,7 +2492,7 @@ dependencies = [
 
 [[package]]
 name = "muninn-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2505,25 +2505,25 @@ dependencies = [
 
 [[package]]
 name = "muninn-graph"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "muninn-core",
 ]
 
 [[package]]
 name = "muninn-i18n"
-version = "0.15.0"
+version = "0.16.0"
 
 [[package]]
 name = "muninn-import"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anydoc",
 ]
 
 [[package]]
 name = "muninn-sync"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "form_urlencoded",
@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "muninn-sync-worker"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "js-sys",
  "muninn-core",
@@ -2560,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "muninn-ui"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "hex",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "muninn-web"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "js-sys",
  "muninn-core",
@@ -6306,7 +6306,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "serde_json",
 ]
