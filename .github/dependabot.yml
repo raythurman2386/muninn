@@ -17,6 +17,13 @@ updates:
       - dependency-name: "rune"
       - dependency-name: "rune-kit"
       - dependency-name: "rune-theme-opencode"
+      # jni 0.22 is a breaking rewrite of the FFI surface (Env/EnvUnowned,
+      # generic global refs) shipped as a minor bump. Keep patch updates on the
+      # 0.21 line; migrate the Android handshakes in a dedicated PR first.
+      - dependency-name: "jni"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   # The marketing site has its own lockfile and is built by site.yml.
   - package-ecosystem: npm
