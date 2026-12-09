@@ -20,9 +20,9 @@
 //! # What is here
 //!
 //! - [`t`] / [`t_in`] resolve a key to text in the current [`Lang`]. English,
-//!   Spanish and French are shipped; [`Lang::Pseudo`] is a test-only catalog that
-//!   brackets the English so a render check can see which drawn strings came
-//!   from here.
+//!   Spanish, French, German and Brazilian Portuguese ship; [`Lang::Pseudo`]
+//!   is a test-only catalog that brackets the English so a render check can
+//!   see which drawn strings came from here.
 //! - [`LocaleTag`], [`LocaleTag::parse`], [`system_locale`] and [`locale_from`]
 //!   identify the OS locale; [`PluralCategory`] and [`LocaleTag::plural_category`]
 //!   carry the wave-1 plural rules. [`Lang::tag`], [`Lang::endonym`],

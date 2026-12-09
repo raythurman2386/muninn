@@ -236,6 +236,26 @@ impl State {
         &self.sync_ui.status
     }
 
+    /// Rebuild the status line in the language just selected. The string is
+    /// cached, so an old-language sentence would otherwise stay on screen.
+    #[cfg(feature = "native")]
+    pub(crate) fn relocalize_sync_status(&mut self) {
+        if !self.sync_ui.phase.is_idle() {
+            return;
+        }
+        let Some(binding) = self.current_binding().cloned() else {
+            self.sync_ui.status = t(TextKey::SyncStatusNotConnected).to_owned();
+            return;
+        };
+        self.sync_ui.status = if binding.provider == "tailscale" {
+            t(TextKey::SyncStatusConnectedSharedKey).to_owned()
+        } else if binding.account.is_empty() {
+            t(TextKey::SyncStatusConnectedToken).to_owned()
+        } else {
+            connected_as(&binding.account)
+        };
+    }
+
     /// Whether Sync Now can start a run for this vault right now: a provider
     /// is connected for it, sync is not disabled, and no run or sign-in is in
     /// progress. The tray greys its Sync now item otherwise. A dirty note is

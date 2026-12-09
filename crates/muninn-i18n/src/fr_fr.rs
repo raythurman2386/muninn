@@ -552,6 +552,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardPageHint => {
             "Clic/glisser sélectionner · Del supprimer · ⌘Z annuler · R D O A L P dessiner · H déplacer · ⌘L lier une note · ⌘S enregistrer · 0 ajuster"
         }
+        Key::BoardPageHintCompact => "Glisser pour déplacer · double-taper pour ajuster",
+        Key::BoardZoomIn => "Zoom avant",
+        Key::BoardZoomOut => "Zoom arrière",
         Key::BoardPagePickerLabel => "Choisir un tableau",
         Key::BoardPagePickerHelp => "Ouvrir la liste des tableaux",
         Key::BoardPagePickerMenu => "Tableaux",

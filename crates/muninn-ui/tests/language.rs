@@ -691,6 +691,113 @@ fn the_tray_menu_relabels_on_a_language_switch() {
     );
 }
 
+#[test]
+fn system_language_uses_runes_locale_before_the_environment() {
+    let _guard = LanguageGuard::enter();
+    let (vault, _config, _state_home, state) = fixture("cx-locale");
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    // The web/Android host reports this, with no environment to read.
+    rt.set_languages(["fr-FR"]);
+    frame(&mut rt);
+    let texts = drawn(&rt);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == t_in(Lang::Fr, Key::CommonNewNote)),
+        "System follows Cx::locale: {texts:?}"
+    );
+    assert_eq!(Lang::current(), Lang::Fr);
+    drop(vault);
+}
+
+#[test]
+fn kanban_lanes_redraw_in_the_new_language() {
+    let _guard = LanguageGuard::enter();
+    let vault = TempVault::new(&[
+        ("Agenda.md", "# Agenda\n"),
+        (
+            "Board.md",
+            "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] Ship\n",
+        ),
+    ]);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("kanban-lang-state"),
+        unique_dir("kanban-lang-config"),
+        Settings::default(),
+    );
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.update(|s, _| s.set_ui_language(LanguageChoice::Language(Lang::EnUs)));
+    let id = rt.state.vault.resolve("Board").expect("Board");
+    rt.update(|s, _| s.open_kanban(id));
+    frame(&mut rt);
+    assert!(
+        drawn(&rt)
+            .iter()
+            .any(|text| text == t_in(Lang::EnUs, Key::AddCard)),
+        "the English lane footer is drawn"
+    );
+    rt.update(|s, _| s.set_ui_language(LanguageChoice::Language(Lang::De)));
+    frame(&mut rt);
+    let texts = drawn(&rt);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == t_in(Lang::De, Key::AddCard)),
+        "the memo rebuilt in German: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == t_in(Lang::EnUs, Key::AddCard)),
+        "no cached English lane copy survives: {texts:?}"
+    );
+}
+
+#[test]
+fn a_cached_sync_status_follows_the_language_switch() {
+    let _guard = LanguageGuard::enter();
+    let (_vault, _config, _state_home, state) = fixture("sync-status-language");
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.update(|s, _| s.set_ui_language(LanguageChoice::Language(Lang::EnUs)));
+    rt.update(|s, _| s.set_sync_provider(0));
+    let english = rt.state.sync_status().to_owned();
+    rt.update(|s, _| s.set_ui_language(LanguageChoice::Language(Lang::De)));
+    assert_ne!(rt.state.sync_status(), english);
+    assert_eq!(
+        rt.state.sync_status(),
+        t_in(Lang::De, Key::SyncStatusNotConnected)
+    );
+}
+
+#[test]
+fn a_long_bottom_bar_label_stays_inside_a_320pt_phone() {
+    let _guard = LanguageGuard::enter();
+    let (_vault, _config, _state_home, state) = fixture("phone-nav-language");
+    let mut rt = Runtime::new(state, view, (320.0, 700.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    frame(&mut rt);
+    rt.update(|s, _| s.set_ui_language(LanguageChoice::Language(Lang::De)));
+    frame(&mut rt);
+    for e in rt.elements() {
+        if e.key.as_deref().is_some_and(|key| key.starts_with("mode-")) {
+            assert!(
+                e.rect[0] + e.rect[2] <= 321.0,
+                "German label overflowed at 320: {:?} {:?}",
+                e.key,
+                e.rect
+            );
+        }
+    }
+}
+
 struct RecordingTray(Rc<RefCell<Vec<Vec<TrayItem>>>>);
 
 impl TrayPort for RecordingTray {

@@ -542,6 +542,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardPageHint => {
             "Klicken/Ziehen auswählen · Entf löschen · ⌘Z rückgängig · R D O A L P zeichnen · H verschieben · ⌘L Notiz verknüpfen · ⌘S speichern · 0 einpassen"
         }
+        Key::BoardPageHintCompact => "Ziehen zum Verschieben · Doppeltippen zum Einpassen",
+        Key::BoardZoomIn => "Vergrößern",
+        Key::BoardZoomOut => "Verkleinern",
         Key::BoardPagePickerLabel => "Tafel auswählen",
         Key::BoardPagePickerHelp => "Tafelliste öffnen",
         Key::BoardPagePickerMenu => "Tafeln",

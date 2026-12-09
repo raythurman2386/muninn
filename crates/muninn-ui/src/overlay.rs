@@ -56,6 +56,11 @@ pub enum Layer {
     RenameFolder,
     DeleteConfirm,
     MovePicker,
+    /// Phone-only: the note's links bottom sheet.
+    LinksSheet,
+    /// Phone-only: the notes drawer. Below every real modal, so Escape closes
+    /// a page or prompt first and the drawer only when nothing else is open.
+    PhoneDrawer,
 }
 
 /// The Settings page's tabs, in tab-bar order.
@@ -657,6 +662,14 @@ impl State {
         if self.move_picker.is_some() {
             return Some(Layer::MovePicker);
         }
+        // Phone-only sheets are the lowest dismissible layers: every page,
+        // prompt and menu above takes Escape first.
+        if self.compact() && self.links_sheet {
+            return Some(Layer::LinksSheet);
+        }
+        if self.compact() && self.phone_drawer {
+            return Some(Layer::PhoneDrawer);
+        }
         None
     }
 
@@ -691,6 +704,8 @@ impl State {
             Layer::RenameFolder => self.cancel_rename_folder(),
             Layer::DeleteConfirm => self.cancel_delete(),
             Layer::MovePicker => self.cancel_move(),
+            Layer::LinksSheet => self.close_links_sheet(),
+            Layer::PhoneDrawer => self.toggle_phone_drawer(),
         }
     }
 }

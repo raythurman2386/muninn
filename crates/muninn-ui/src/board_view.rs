@@ -41,6 +41,15 @@ use crate::board_tools::{self, Draft, fingerprint};
 use crate::doc_sync::{DiskRule, conflict_bar, disk_conflict};
 use crate::{BoardScene, Mode, State};
 
+/// A process-wide serial for [`BoardScene`] replacements. The canvas memo uses
+/// it instead of cloning the shape every frame; a unique value also stops a
+/// reopened board from reusing the previous board's cached canvas.
+static SCENE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_scene_rev() -> u64 {
+    SCENE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The unsaved indicator on Board and the Kanban page, with the platform's
 /// save chord.
 pub(crate) fn unsaved_label() -> String {
@@ -91,6 +100,9 @@ pub struct OpenBoard {
     pub draft: Option<Draft>,
     /// The drawing, or why the file could not be read.
     pub scene: Result<BoardScene, String>,
+    /// Bumped whenever `scene` is replaced, so the canvas's memo rebuilds for
+    /// the new drawing (and not for a camera move).
+    pub(crate) scene_rev: u64,
     pub cam: BoardCam,
     /// The canvas size in points, from the last layout.
     pub canvas: [f32; 2],
@@ -140,6 +152,7 @@ impl OpenBoard {
             generation: 0,
             recovered_at: None,
             draft: None,
+            scene_rev: next_scene_rev(),
             scene,
             cam: BoardCam::new(view.unwrap_or_default(), origin, size),
             canvas: [0.0; 2],
@@ -180,6 +193,7 @@ impl OpenBoard {
             return false;
         }
         (self.model, self.disk, self.scene) = read_board(&self.path);
+        self.scene_rev = next_scene_rev();
         self.status = BoardStatus::Clean;
         self.conflict = None;
         // Undo steps name elements by id; once another app has changed the
@@ -286,6 +300,7 @@ impl OpenBoard {
             recovered_at: Some(0),
             edit: crate::BoardEdit::default(),
             draft: None,
+            scene_rev: next_scene_rev(),
             scene,
             cam: BoardCam::new(BoardView::default(), origin, size),
             canvas: [0.0; 2],
@@ -307,6 +322,7 @@ impl OpenBoard {
         self.generation += 1;
         if let Some(model) = &self.model {
             self.scene = Ok(BoardScene::build(model));
+            self.scene_rev = next_scene_rev();
             let (origin, size) = world_of(&self.scene);
             self.cam.rebase(origin, size);
         }
@@ -1439,11 +1455,17 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
         // Until the first fit lands the camera is not placed yet: draw nothing
         // rather than flash the board at the wrong spot.
         .opacity(if open.needs_fit { 0.0 } else { 1.0 })
-        .child(
-            canvas(scene.shape.clone())
-                .size(scene.size[0], scene.size[1])
-                .pin(Some(0.0), Some(0.0), None, None),
-        );
+        .child(rune::memo(
+            format!("board-canvas-shape-{}", open.scene_rev),
+            open.scene_rev,
+            move || {
+                // Cloned only when the drawing changes, never on a pan, zoom
+                // or selection frame.
+                canvas(scene.shape.clone())
+                    .size(scene.size[0], scene.size[1])
+                    .pin(Some(0.0), Some(0.0), None, None)
+            },
+        ));
     // Text is rasterized at its on-screen size; keep that bounded however far
     // the camera zooms in (see `MAX_SCREEN_FONT`).
     let zoom = open.cam.view().zoom.max(f32::MIN_POSITIVE);
@@ -1676,6 +1698,7 @@ fn board_controls(s: &State, k: &Kit) -> El {
         k,
         &ic::MINUS,
         "board-zoom-out",
+        TextKey::BoardZoomOut,
         if compact { 48.0 } else { 24.0 },
         |s: &mut State| {
             s.zoom_board(1.0 / KEY_ZOOM);
@@ -1694,6 +1717,7 @@ fn board_controls(s: &State, k: &Kit) -> El {
         k,
         &ic::PLUS,
         "board-zoom-in",
+        TextKey::BoardZoomIn,
         if compact { 48.0 } else { 24.0 },
         |s: &mut State| {
             s.zoom_board(KEY_ZOOM);
@@ -1706,6 +1730,7 @@ fn board_controls(s: &State, k: &Kit) -> El {
             k,
             &ic::EXPAND,
             "board-fit",
+            TextKey::HelpBoardFitTheDrawing,
             24.0,
             |s: &mut State| s.fit_board(),
         ));
@@ -1717,13 +1742,15 @@ fn control(
     k: &Kit,
     glyph: &'static rune::Icon,
     key: &str,
+    label: TextKey,
     target: f32,
     press: impl Fn(&mut State) + 'static,
 ) -> El {
     row()
         .key(key)
         .role("button")
-        .label(t(TextKey::HelpBoardZoomAtPointer))
+        .label(t(label))
+        .help(t(label))
         .size(target, target)
         .radius(if target >= 44.0 { 8.0 } else { 5.0 })
         .center()
@@ -1775,17 +1802,22 @@ fn board_hint(s: &State, k: &Kit) -> El {
     // added before it in the canvas would otherwise give it a new place in
     // the tree, and it slid in again from the corner (Raymond's report).
     if s.compact() {
-        // The full shortcut strip is far wider than a phone. Pin both sides
-        // so its box is bounded by the viewport, then wrap the copy inside it.
+        // The full shortcut strip is far wider than a phone, so compact gets
+        // one sentence. It sits above the zoom bar, not under it (both were
+        // pinned to the same bottom corner and the chip painted over the
+        // controls).
+        let compact_hint = text(t(TextKey::BoardPageHintCompact))
+            .font(k.ty.caption())
+            .color(k.c.text_faint);
         return col()
             .key("board-hint")
-            .pin(Some(12.0), None, Some(12.0), Some(12.0))
+            .pin(Some(12.0), None, Some(12.0), Some(72.0))
             .min_w(0.0)
             .px(9.0)
             .py(4.0)
             .radius(6.0)
             .fill(k.alpha(k.c.bg_deep, 0.78))
-            .child(hint.wrap_anywhere().w_full().min_w(0.0));
+            .child(compact_hint.wrap_anywhere().w_full().min_w(0.0));
     }
     row()
         .key("board-hint")

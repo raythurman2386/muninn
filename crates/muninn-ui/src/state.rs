@@ -737,6 +737,23 @@ pub struct State {
     /// correct on the first frame; a `Cell` keeps builders reading `&State`.
     pub window_width: std::cell::Cell<f32>,
     pub window_height: std::cell::Cell<f32>,
+    /// The system text-size preference Rune reports, clamped for layout. Read
+    /// once per frame at the root and applied to the type scale.
+    pub system_text_scale: std::cell::Cell<f32>,
+    /// The OS locale Rune reported (`Cx::locale`/`system_languages`), probed
+    /// once and cached so a `System` language choice follows it.
+    pub(crate) detected_locale: std::cell::Cell<Option<muninn_i18n::LocaleTag>>,
+    pub(crate) locale_probed: std::cell::Cell<bool>,
+    /// The resolved Omarchy/OpenCode [`Kit`], cached for the frame inputs it
+    /// depends on so repeated frames do not re-read and re-parse the palette.
+    pub(crate) kit_cache: std::cell::RefCell<Option<(u64, rune_kit::Kit)>>,
+    /// Phone-only: the links bottom sheet is open.
+    pub links_sheet: bool,
+    /// The sidebar grouping for one vault revision and filter, so a frame that
+    /// changes neither reuses it instead of walking every folder again.
+    #[allow(clippy::type_complexity)]
+    pub(crate) sidebar_group_cache:
+        std::cell::RefCell<Option<(u64, usize, u64, Option<String>, Vec<(String, Vec<usize>)>)>>,
     pub needs_fit: bool,
     /// Keep the settling layout centred and in view until the camera is touched.
     pub auto_fit: bool,
@@ -758,6 +775,11 @@ pub struct State {
     pub omarchy_len: u64,
     /// Skip the palette file entirely (tests, and `MUNINN_OMARCHY_COLORS=""`).
     pub omarchy_disabled: bool,
+    /// Whether the last resolved kit came from a usable Omarchy palette. Kept
+    /// so `is_following` does not re-read the file on every frame.
+    pub(crate) omarchy_live: std::cell::Cell<bool>,
+    /// Whether [`State::omarchy_live`] has been written by a kit resolve yet.
+    pub(crate) omarchy_live_known: std::cell::Cell<bool>,
     /// Scroll the sidebar to this note on the next frame.
     pub reveal: Option<usize>,
     pub error: Option<String>,
@@ -1261,6 +1283,12 @@ impl State {
             canvas: [900.0, 620.0],
             window_width: std::cell::Cell::new(1180.0),
             window_height: std::cell::Cell::new(780.0),
+            system_text_scale: std::cell::Cell::new(1.0),
+            detected_locale: std::cell::Cell::new(None),
+            locale_probed: std::cell::Cell::new(false),
+            kit_cache: std::cell::RefCell::new(None),
+            links_sheet: false,
+            sidebar_group_cache: std::cell::RefCell::new(None),
             needs_fit: true,
             auto_fit: true,
             pan_at_press: [0.0; 2],
@@ -1272,6 +1300,8 @@ impl State {
             omarchy_mtime: None,
             omarchy_len: 0,
             omarchy_disabled: false,
+            omarchy_live: std::cell::Cell::new(false),
+            omarchy_live_known: std::cell::Cell::new(false),
             reveal: None,
             error: None,
             notice: None,
@@ -3636,12 +3666,92 @@ impl State {
     /// English until the Rune pin moves. See `docs/i18n.md`.
     pub fn set_ui_language(&mut self, choice: LanguageChoice) {
         self.settings.ui_language = choice;
-        self.apply_language(muninn_i18n::system_locale());
+        let detected = self
+            .detected_locale
+            .get()
+            .or_else(muninn_i18n::system_locale);
+        self.apply_language(detected);
+        // Cached status lines are built sentences: the old language must not
+        // survive a switch. Recompute the ones whose inputs we still have.
+        self.relocalize_cached_status();
         self.save_settings();
         // native: rebuild the tray menu now: its labels are catalog copy, and
         // the menu only changes when `sync_tray` sees different text.
         #[cfg(feature = "native")]
         self.sync_tray();
+    }
+
+    /// Probe Rune's OS locale once and, for a `System` language choice, apply
+    /// it. Rune exposes the browser/OS preferred languages on hosts where the
+    /// environment is empty (web and Android); the environment stays the
+    /// fallback. Cached in a `Cell` so only the first frame pays for it.
+    pub fn probe_system_locale(&self, cx: &mut rune::Cx<State>) {
+        if self.locale_probed.replace(true) {
+            return;
+        }
+        let detected = cx
+            .locale()
+            .and_then(muninn_i18n::LocaleTag::parse)
+            .or_else(|| {
+                cx.system_languages()
+                    .iter()
+                    .find_map(|tag| muninn_i18n::LocaleTag::parse(tag))
+            })
+            .or_else(muninn_i18n::system_locale);
+        self.detected_locale.set(detected);
+        if self.settings.ui_language == LanguageChoice::System {
+            self.apply_language(detected);
+        }
+    }
+
+    fn relocalize_cached_status(&mut self) {
+        #[cfg(feature = "native")]
+        self.relocalize_sync_status();
+        #[cfg(feature = "android-sync")]
+        self.relocalize_android_sync_status();
+    }
+
+    /// The sidebar's folder grouping for the current vault revision and
+    /// filter. Reused across frames that change neither.
+    pub fn sidebar_groups(&self, results: &[usize], filtering: bool) -> Vec<(String, Vec<usize>)> {
+        let mut folders_hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&self.vault.folders(), &mut folders_hasher);
+        let key = (
+            self.vault.revision(),
+            self.vault.notes.len(),
+            std::hash::Hasher::finish(&folders_hasher),
+        );
+        let filter = filtering.then(|| {
+            format!(
+                "{}|{}",
+                self.search.text,
+                self.note_tag_filter.as_deref().unwrap_or("")
+            )
+        });
+        if let Some((revision, len, folders, cached_filter, groups)) =
+            &*self.sidebar_group_cache.borrow()
+            && *revision == key.0
+            && *len == key.1
+            && *folders == key.2
+            && *cached_filter == filter
+        {
+            return groups.clone();
+        }
+        let groups: Vec<(String, Vec<usize>)> = if filtering {
+            self.vault.group_by_folder(results)
+        } else {
+            self.vault
+                .folders()
+                .into_iter()
+                .map(|folder| {
+                    let ids = self.vault.notes_in_folder(&folder);
+                    (folder, ids)
+                })
+                .collect()
+        };
+        *self.sidebar_group_cache.borrow_mut() =
+            Some((key.0, key.1, key.2, filter, groups.clone()));
+        groups
     }
 
     /// Apply the saved language without writing settings back.

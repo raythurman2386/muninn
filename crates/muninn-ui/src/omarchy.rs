@@ -276,7 +276,16 @@ pub fn available(s: &State) -> bool {
 /// only appears for diverged or non-Omarchy sessions.
 #[must_use]
 pub fn is_following(s: &State) -> bool {
-    s.theme == ThemeMode::Omarchy && available(s)
+    // After a kit resolve this is the cached answer; before one (a direct API
+    // caller, a test) fall back to one lookup.
+    if s.theme != ThemeMode::Omarchy {
+        return false;
+    }
+    if s.omarchy_live_known.get() {
+        s.omarchy_live.get()
+    } else {
+        available(s)
+    }
 }
 
 /// The owned [`Kit`] for the current theme choice. OpenCode's light/dark kits
@@ -288,23 +297,49 @@ pub fn is_following(s: &State) -> bool {
 /// cohesive — Omarchy already carries a complete palette.
 #[must_use]
 pub fn resolve_kit(s: &State, system_dark: bool) -> Kit {
-    // One lookup: a followed Omarchy palette owns its accent; every other
-    // source (including Omarchy mode with no palette) uses the user's pick.
-    let accent = (!is_following(s)).then_some(s.accent);
+    let key = kit_cache_key(s, system_dark);
+    if let Some((cached, kit)) = &*s.kit_cache.borrow()
+        && *cached == key
+    {
+        return kit.clone();
+    }
+    // Parse the palette at most once per resolved kit, not once per caller
+    // (the old path loaded it in `is_following`, again for the accent and a
+    // third time for the kit). The cache above makes unchanged frames free.
+    let palette = if s.theme == ThemeMode::Omarchy && !s.omarchy_disabled {
+        load(&s.omarchy_path).and_then(|colors| colors.kit())
+    } else {
+        None
+    };
+    s.omarchy_live.set(palette.is_some());
+    s.omarchy_live_known.set(true);
+    // A followed Omarchy palette owns its accent; every other source
+    // (including Omarchy mode with no palette) uses the user's pick.
+    let accent = palette.is_none().then_some(s.accent);
     let kit = match s.theme {
         ThemeMode::Dark => rune_theme_opencode::kit(true).clone(),
         ThemeMode::Light => rune_theme_opencode::kit(false).clone(),
         ThemeMode::Follow => rune_theme_opencode::kit(system_dark).clone(),
         ThemeMode::Omarchy => {
-            if !s.omarchy_disabled
-                && let Some(kit) = load(&s.omarchy_path).and_then(|colors| colors.kit())
-            {
-                return legible(kit, accent);
-            }
-            rune_theme_opencode::kit(system_dark).clone()
+            palette.unwrap_or_else(|| rune_theme_opencode::kit(system_dark).clone())
         }
     };
-    legible(kit, accent)
+    let kit = legible(kit, accent);
+    *s.kit_cache.borrow_mut() = Some((key, kit.clone()));
+    kit
+}
+
+/// Hash the inputs a resolved kit depends on: theme, accent, Omarchy revision
+/// (the palette content hash) and the effective system appearance.
+fn kit_cache_key(s: &State, system_dark: bool) -> u64 {
+    use std::hash::Hasher as _;
+    let (source, revision, dark, scale) = kit_id(s, system_dark);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write_u8(source);
+    hasher.write_u64(revision);
+    hasher.write_u8(u8::from(dark));
+    hasher.write_u32(scale);
+    hasher.finish()
 }
 
 /// [`resolve_kit`]'s last step: put the user's accent on the kit when it is
@@ -328,12 +363,17 @@ fn legible(mut kit: Kit, accent: Option<AccentChoice>) -> Kit {
 /// The first field packs the palette source and the accent choice
 /// (`theme.id() * 8 + accent.id()`, both small enums), so switching accent
 /// rebuilds every memo that paints from the kit just as switching theme does.
+/// The last field is the resolved system text scale, which the view applies to
+/// the kit's type roles.
 #[must_use]
-pub fn kit_id(s: &State, effective_dark: bool) -> (u8, u64, bool) {
+pub fn kit_id(s: &State, effective_dark: bool) -> (u8, u64, bool, u32) {
     (
         s.theme.id() * 8 + s.accent.id(),
         s.omarchy_rev,
         effective_dark,
+        // The root applies this to `k.ty`, so every memo that paints from the
+        // kit must rebuild when the OS text size changes.
+        s.system_text_scale.get().to_bits(),
     )
 }
 
@@ -456,6 +496,37 @@ green = "#064e3b"
         assert_ne!(blue.c.bg_accent, emerald.c.bg_accent);
         assert_eq!(emerald.c.bg_accent, AccentChoice::Emerald.surface());
         assert_ne!(blue_id, kit_id(&s, true), "memo paints must rebuild");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_frames_reuse_the_resolved_kit_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "muninn-kit-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let palette = dir.join("colors.toml");
+        std::fs::write(&palette, DARK).expect("palette");
+        let mut s = State::with_state_home(dir.clone(), dir.join("state"));
+        s.theme = ThemeMode::Omarchy;
+        s.set_omarchy_path(palette.clone());
+        let first = resolve_kit(&s, true);
+        assert_eq!(first.c.bg_base, hex("#141414").unwrap());
+        assert!(s.omarchy_live.get());
+        // Removing the file must not change an unchanged frame: the kit is
+        // cached on (theme, accent, omarchy_rev, system_dark).
+        std::fs::remove_file(&palette).expect("remove palette");
+        let second = resolve_kit(&s, true);
+        assert_eq!(second.c.bg_base, first.c.bg_base);
+        // A different palette revision is a different key, so it reparses.
+        s.omarchy_rev = s.omarchy_rev.wrapping_add(1);
+        let fallback = resolve_kit(&s, true);
+        assert_ne!(fallback.c.bg_base, first.c.bg_base);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

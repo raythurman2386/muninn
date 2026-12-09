@@ -186,10 +186,12 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
         Layer::MovePicker => {
             state.move_picker = if on { Some(0) } else { None };
         }
+        Layer::LinksSheet => state.links_sheet = on,
+        Layer::PhoneDrawer => state.phone_drawer = on,
     }
 }
 
-const ESCAPE_ORDER: [Layer; 24] = [
+const ESCAPE_ORDER: [Layer; 26] = [
     Layer::Palette,
     Layer::SettingsLanguageSelect,
     Layer::Settings,
@@ -214,11 +216,15 @@ const ESCAPE_ORDER: [Layer; 24] = [
     Layer::RenameFolder,
     Layer::DeleteConfirm,
     Layer::MovePicker,
+    Layer::LinksSheet,
+    Layer::PhoneDrawer,
 ];
 
 #[test]
 fn escape_peels_layers_in_documented_order() {
     let (_vault, mut state) = state();
+    // The two phone-only sheets only exist below the compact breakpoint.
+    state.window_width.set(390.0);
     for layer in ESCAPE_ORDER {
         set_layer(&mut state, layer, true);
     }

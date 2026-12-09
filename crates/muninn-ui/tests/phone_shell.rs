@@ -109,6 +109,13 @@ fn assert_drawer_closed(rt: &Runtime<State>) {
     assert!(!rt.state.phone_drawer, "the drawer state is dismissed");
 }
 
+fn key_and_settle(rt: &mut Runtime<State>, key: KeyEvent) {
+    rt.key(key);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 #[test]
 fn phone_shell_hides_the_desktop_sidebar_and_shows_a_bottom_bar() {
     let (_vault, rt) = runtime((390.0, 780.0));
@@ -260,17 +267,6 @@ fn opening_a_search_result_from_the_drawer_closes_it() {
 }
 
 #[test]
-fn desktop_shell_is_unchanged() {
-    let (_vault, rt) = runtime((1180.0, 780.0));
-    assert!(!rt.state.compact());
-    assert!(
-        rt.find("sidebar").is_some(),
-        "desktop keeps its sidebar column"
-    );
-    assert!(rt.find("phone-nav").is_none(), "no bottom bar on desktop");
-}
-
-#[test]
 fn desktop_navigation_keeps_the_permanent_sidebar() {
     let (_vault, mut rt) = runtime((1180.0, 780.0));
     let id = rt.state.vault.notes[0].id;
@@ -377,28 +373,294 @@ fn compact_topbar_puts_title_before_actions() {
 }
 
 #[test]
-fn landscape_phone_also_gets_the_compact_shell() {
-    let (_vault, rt) = runtime((800.0, 360.0));
-    assert!(
-        rt.state.compact(),
-        "a 360 pt-high landscape phone is compact"
+fn desktop_shell_is_unchanged_at_every_width() {
+    // #393: `compact` used to fire on height alone, so a 1440x470 desktop
+    // window (or an 800x360 landscape tablet) got the phone bar and lost its
+    // sidebar. The phone shell is a narrow-window breakpoint; the ordinary
+    // desktop stays the reference.
+    for size in [(1180.0, 780.0), (1440.0, 470.0), (800.0, 360.0)] {
+        let (_vault, rt) = runtime(size);
+        assert!(!rt.state.compact(), "{size:?} is not a phone width");
+        assert!(
+            rt.find("phone-nav").is_none(),
+            "{size:?} keeps desktop chrome"
+        );
+        assert!(rt.find("sidebar").is_some(), "{size:?} keeps its sidebar");
+    }
+}
+
+#[test]
+fn phone_landscape_on_touch_keeps_the_compact_shell() {
+    // A phone rotated into landscape is ~800x360 dp: wide but short. A short
+    // touch window is still a phone; a short desktop window is not.
+    let vault = TempVault::new(&[("Alpha.md", "# Alpha\n\nA note.\n")]);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("landscape-state"),
+        unique_dir("landscape-config"),
+        Settings::default(),
     );
-    assert!(rt.find("phone-nav").is_some());
-    assert!(rt.find("sidebar").is_none());
+    let mut rt = Runtime::new(state, view, (800.0, 360.0), Env::new(true, 1.0));
+    rt.set_touch_controls(true);
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    assert!(rt.state.compact(), "a short touch window is a phone");
+    assert!(
+        rt.find("phone-nav").is_some(),
+        "bottom bar survives rotation"
+    );
+    assert!(
+        rt.find("sidebar").is_none(),
+        "no desktop sidebar on a phone"
+    );
+
+    let (_vault, rt) = runtime((800.0, 360.0));
+    assert!(!rt.state.compact(), "a short non-touch window is desktop");
+}
+
+#[test]
+fn phone_drawer_overlays_without_changing_the_main_column() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    let before = rt.presented("main").expect("main column").0;
+    open_drawer(&mut rt);
+    let after = rt.presented("main").expect("main column").0;
+    assert!(
+        (after[2] - before[2]).abs() < 1.0,
+        "drawer is an overlay, not a flex sibling: before {before:?} after {after:?}"
+    );
+}
+
+#[test]
+fn escape_closes_the_phone_drawer() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    key_and_settle(
+        &mut rt,
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        },
+    );
+    assert_drawer_closed(&rt);
+}
+
+#[test]
+fn phone_bottom_bar_has_five_readable_destinations_at_320() {
+    let (_vault, rt) = runtime((320.0, 700.0));
+    let modes = [
+        "mode-editor",
+        "mode-preview",
+        "mode-graph",
+        "mode-board",
+        "mode-kanban",
+    ];
+    for key in modes {
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert!(e.rect[2] >= 48.0, "{key} too narrow: {:?}", e.rect);
+        assert!(
+            e.rect[0] + e.rect[2] <= 321.0,
+            "{key} leaves the window: {:?}",
+            e.rect
+        );
+    }
+    assert!(
+        rt.find("phone-notes").is_some(),
+        "Notes moved to the top bar"
+    );
+}
+
+#[test]
+fn mode_bar_fits_between_600_and_840() {
+    for width in [600.0, 700.0, 840.0] {
+        let (_vault, rt) = runtime((width, 780.0));
+        assert!(!rt.state.compact());
+        for e in rt.elements() {
+            if e.key.as_deref().is_some_and(|k| k.starts_with("mode-")) {
+                assert!(
+                    e.rect[0] + e.rect[2] <= width + 1.0,
+                    "{} at {width}: {:?}",
+                    e.key.as_deref().unwrap_or(""),
+                    e.rect
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn phone_kanban_controls_are_touch_sized() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    click(&mut rt, "mode-kanban");
+    for key in ["kanban-view-board", "kanban-card-0-0-mark"] {
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert!(
+            e.rect[2] >= 48.0 && e.rect[3] >= 48.0,
+            "{key}: {:?}",
+            e.rect
+        );
+    }
+}
+
+#[test]
+fn phone_drawer_controls_are_touch_sized() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    for key in [
+        "note-menu-0",
+        "folder-new-root",
+        "folder-create-root",
+        "help-open",
+        "settings-open",
+        "search-box",
+        "new-note",
+    ] {
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert!(
+            e.rect[2] >= 48.0 && e.rect[3] >= 48.0,
+            "{key}: {:?}",
+            e.rect
+        );
+    }
+}
+
+#[test]
+fn system_text_scale_reaches_the_type_scale() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    let base = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("topbar-title"))
+        .and_then(|e| e.text_style)
+        .expect("title text style")
+        .size;
+    rt.set_system_text_scale(2.0);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!((rt.state.system_text_scale.get() - 2.0).abs() < 1e-6);
+    let scaled = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("topbar-title"))
+        .and_then(|e| e.text_style)
+        .expect("title text style")
+        .size;
+    assert!(
+        scaled >= base * 1.8,
+        "200% text scale grew the type: {base} -> {scaled}"
+    );
+}
+
+#[test]
+fn phone_links_sheet_replaces_the_missing_rail() {
+    let vault = TempVault::new(&[
+        ("Alpha.md", "# Alpha\n\nSee [[Beta]].\n"),
+        ("Beta.md", "# Beta\n"),
+    ]);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("links-state"),
+        unique_dir("links-config"),
+        Settings::default(),
+    );
+    let mut rt = Runtime::new(state, view, (390.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let alpha = rt.state.vault.resolve("Alpha").expect("Alpha");
+    rt.update(|s, _| s.load_note(alpha, false));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("rail").is_none(), "the rail has no room on a phone");
+    click(&mut rt, "phone-links");
+    assert!(rt.find("links-sheet").is_some(), "the links sheet is open");
+    assert!(
+        rt.elements().iter().any(|e| e
+            .key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("rail-link-"))),
+        "the sheet lists the outgoing link"
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("links-sheet").is_none(), "Escape closes the sheet");
+}
+
+#[test]
+fn lock_surfaces_fit_a_360dp_phone() {
+    const BODY: &str = "# Secret\n\nTOP SECRET\n";
+    let secret = muninn_core::lock(BODY, "correct horse", "Secret").expect("lock");
+    let vault = TempVault::new(&[("Plain.md", "# Plain\n"), ("Secret.md", secret.as_str())]);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("lock-state"),
+        unique_dir("lock-config"),
+        Settings::default(),
+    );
+    let mut rt = Runtime::new(state, view, (360.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    let plain = rt.state.vault.resolve("Plain").expect("Plain");
+    rt.update(|s, _| s.begin_lock_note(plain));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let card = rt.presented("lock-prompt").expect("lock prompt").0;
+    assert!(
+        card[0] >= -1.0 && card[0] + card[2] <= 361.0,
+        "lock prompt is inside 360dp: {card:?}"
+    );
+    rt.update(|s, _| s.cancel_lock_prompt());
+    let secret = rt.state.vault.resolve("Secret").expect("Secret");
+    rt.update(|s, _| s.load_note(secret, false));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let card = rt
+        .presented("locked-note-card")
+        .expect("locked note card")
+        .0;
+    assert!(
+        card[0] >= -1.0 && card[0] + card[2] <= 361.0,
+        "locked note card is inside 360dp: {card:?}"
+    );
 }
 
 #[test]
 fn keyboard_modes_still_work_on_a_phone_sized_window() {
     let (_vault, mut rt) = runtime((390.0, 780.0));
-    rt.key(KeyEvent {
-        key: Key::Command('3'),
-        mods: Mods {
-            cmd: true,
-            ..Mods::default()
+    key_and_settle(
+        &mut rt,
+        KeyEvent {
+            key: Key::Command('3'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
         },
-    });
-    for _ in 0..3 {
-        rt.frame(1.0 / 60.0);
-    }
+    );
     assert_eq!(rt.state.mode, Mode::Graph);
 }
