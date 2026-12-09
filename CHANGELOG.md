@@ -6,6 +6,8 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-09
+
 ### Added
 
 - **Release and CI gates** — tags now require a preflight that matches the workspace version, binary version and a green CI run; Android AAB, web bundle/image and site checks are built in CI, third-party actions are pinned, and the full local check matches CI. External admin steps are documented in `docs/release-admin.md`.
