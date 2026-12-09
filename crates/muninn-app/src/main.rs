@@ -931,6 +931,7 @@ mod tests {
             [
                 "notes",
                 "preview",
+                "docs-rich-markdown",
                 "graph",
                 "local",
                 "light",
