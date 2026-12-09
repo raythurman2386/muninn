@@ -6,9 +6,14 @@ Binary package recipe for the Linux **x86_64** v0.16.1 release of
 - `arch=('x86_64')` only. Arch Linux ARM / aarch64 is **unofficial** and is not
   packaged here.
 - The prebuilt binary is installed as-is (`options=('!strip')`).
+- Muninn draws its window with Vulkan, so `vulkan-icd-loader` is a hard
+  dependency. The loader also needs a working driver (for example
+  `vulkan-radeon`, `vulkan-intel` or the NVIDIA driver) and a GPU or software
+  implementation such as `vulkan-swiftshader`; without one the app cannot open
+  a window.
 - Installing the package does not write to `$HOME` and does not run any
   systemd or desktop integration. An existing vault (`~/.config/muninn`) is
-  never touched — removing the package only deletes files under `/usr`.
+  never touched; removing the package only deletes files under `/usr`.
 
 ## Files
 

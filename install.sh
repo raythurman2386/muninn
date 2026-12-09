@@ -136,6 +136,36 @@ shquote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+# Print an absolute path with "." removed and no ".." left, or fail.
+# The updater refuses ".." in a receipt for the same reason: a crafted entry
+# must not escape the prefix it is checked against.
+normalize_path() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$1" | awk -F/ '
+    {
+      n = 0
+      for (i = 1; i <= NF; i++) {
+        part = $i
+        if (part == "" || part == ".") continue
+        if (part == "..") exit 1
+        stack[++n] = part
+      }
+      out = "/"
+      for (i = 1; i <= n; i++) out = out (i > 1 ? "/" : "") stack[i]
+      print out
+    }'
+}
+
+# Resolve a directory through symlinks when it exists; print nothing otherwise.
+physical_dir() {
+  (CDPATH= cd -P "$1" 2>/dev/null && pwd -P)
+}
+
+PREFIX=$(normalize_path "$PREFIX") || die "--prefix must be absolute and must not contain '..'"
+
 check_prefix_writable() {
   probe=$PREFIX
   while [ ! -e "$probe" ] && [ "$probe" != "/" ]; do
@@ -184,16 +214,31 @@ do_uninstall() {
   [ -f "$receipt" ] || die "no install receipt at $receipt; nothing to uninstall"
 
   : > "$TMP/uninstall-dirs"
+  PREFIX_REAL=$(physical_dir "$PREFIX") || PREFIX_REAL=$PREFIX
   file=""
   while IFS= read -r file || [ -n "$file" ]; do
     [ -n "$file" ] || continue
+    if ! file=$(normalize_path "$file"); then
+      warn "skipping receipt entry that is not a normalized absolute path: $file"
+      continue
+    fi
+    inside=false
     case "$file" in
-      "$PREFIX"/*) ;;
-      *)
-        warn "skipping receipt entry outside the prefix: $file"
-        continue
-        ;;
+      "$PREFIX"/*) inside=true ;;
     esac
+    if [ "$inside" != true ]; then
+      # The prefix or HOME may be a symlink: compare the real directories too.
+      parent_real=$(physical_dir "$(dirname "$file")") || parent_real=""
+      if [ -n "$parent_real" ]; then
+        case "$parent_real/$(basename "$file")" in
+          "$PREFIX_REAL"/*) inside=true ;;
+        esac
+      fi
+    fi
+    if [ "$inside" != true ]; then
+      warn "skipping receipt entry outside the prefix: $file"
+      continue
+    fi
     if [ -f "$file" ] || [ -L "$file" ]; then
       rm -f "$file" && printf 'removed %s\n' "$file"
     fi
@@ -407,7 +452,14 @@ if [ "$OS_NAME" = "Linux" ]; then
   desktop_src=$(find "$EXTRACT" -type f -name muninn.desktop | head -n 1)
   if [ -n "$desktop_src" ]; then
     mkdir -p "$PREFIX/share/applications"
-    cp "$desktop_src" "$PREFIX/share/applications/muninn.desktop"
+    # The archive's Exec=muninn assumes the prefix is on the graphical
+    # session's PATH, which it usually is not. Point the entry at the real
+    # absolute binary; keep the path quoted and escaped for desktop entries.
+    exec_path=$(printf '%s' "$PREFIX/bin/muninn" | sed 's/[\\"`$]/\\&/g; s/%/%%/g')
+    {
+      awk '!/^Exec=/' "$desktop_src"
+      printf 'Exec="%s"\n' "$exec_path"
+    } > "$PREFIX/share/applications/muninn.desktop"
     printf '%s\n' "$PREFIX/share/applications/muninn.desktop" >> "$RECEIPT_NEW"
   fi
 

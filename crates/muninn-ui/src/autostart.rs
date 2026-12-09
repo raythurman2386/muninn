@@ -13,6 +13,7 @@
 //! [`State`] reaches the OS through an [`AutostartPort`] the binary installs,
 //! so tests never touch the real login items. Headless runs install none.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,13 @@ pub trait AutostartPort {
     /// Make the OS start Muninn at login (`true`) or stop doing so (`false`).
     /// Idempotent: enabling again re-points the entry at this executable.
     fn apply(&self, on: bool) -> Result<(), String>;
+
+    /// Whether this build can manage a login item at all. A packaged MSIX
+    /// build cannot write the registry Run key, so the switch is hidden
+    /// instead of staying enabled and pretending to persist.
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 /// The login item as [`State`] holds it.
@@ -62,9 +70,10 @@ impl State {
     /// Install how this process changes its login item. With the setting on,
     /// the entry is rewritten so it points at this executable.
     pub fn install_autostart(&mut self, port: Box<dyn AutostartPort>) {
+        self.autostart_available = autostart_supported() && port.available();
         self.autostart.port = Some(port);
         self.autostart.error = None;
-        if self.settings.auto_start {
+        if self.settings.auto_start && self.autostart_available {
             self.apply_autostart(true);
         }
     }
@@ -127,6 +136,10 @@ impl Default for NativeAutostart {
 }
 
 impl AutostartPort for NativeAutostart {
+    fn available(&self) -> bool {
+        !self.packaged
+    }
+
     fn apply(&self, on: bool) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
@@ -154,14 +167,53 @@ impl AutostartPort for NativeAutostart {
     }
 }
 
-/// What the login item launches: always this executable
-/// ([`std::env::current_exe`]).
+/// What the login item launches: this executable, or the AppImage file that
+/// contains it.
 ///
-/// `$APPIMAGE` is ignored on purpose. Muninn ships no AppImage, so a set
-/// `$APPIMAGE` was inherited from some other AppImage that started Muninn,
-/// and pointing the login item there would launch that program at login.
+/// Inside an AppImage, `current_exe()` is the mounted `/tmp/.mount_*` copy
+/// that disappears on exit. `$APPIMAGE` names the real file, but only trust it
+/// when this process really is running from its mount (`$APPDIR` contains the
+/// executable). An inherited `$APPIMAGE` from some other AppImage is ignored.
+/// `MUNINN_APPIMAGE`, exported by Muninn's own `AppRun`, is accepted directly
+/// because it names the verified AppImage this process came from.
 fn launch_path() -> io::Result<PathBuf> {
-    std::env::current_exe()
+    let appimage = std::env::var_os("APPIMAGE");
+    let explicit = std::env::var_os("MUNINN_APPIMAGE");
+    let appdir = std::env::var_os("APPDIR");
+    let exe = std::env::current_exe()?;
+    Ok(appimage_launch_path(
+        appimage.as_deref(),
+        explicit.as_deref(),
+        appdir.as_deref(),
+        &exe,
+    )
+    .unwrap_or(exe))
+}
+
+/// Pick the outer AppImage path for `exe`, or `None` to use `exe` itself.
+fn appimage_launch_path(
+    appimage: Option<&OsStr>,
+    explicit: Option<&OsStr>,
+    appdir: Option<&OsStr>,
+    exe: &Path,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Some(path);
+    }
+    let appimage = PathBuf::from(appimage?);
+    if !appimage.is_absolute() {
+        return None;
+    }
+    let appdir = PathBuf::from(appdir?);
+    if !appdir.is_absolute() {
+        return None;
+    }
+    let appdir = fs::canonicalize(appdir).ok()?;
+    let exe = fs::canonicalize(exe).ok()?;
+    exe.starts_with(&appdir).then_some(appimage)
 }
 
 /// `$XDG_CONFIG_HOME/autostart`.
@@ -415,3 +467,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod launch_path_tests;

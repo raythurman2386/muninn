@@ -1820,7 +1820,7 @@ fn settings_startup_section(s: &State, k: &Kit) -> El {
     // native: Start Muninn at login (XDG autostart entry / Windows Run key).
     #[cfg(feature = "native")]
     let (login, login_status) = {
-        let autostart = crate::autostart_supported();
+        let autostart = s.autostart_available;
         let login = Switch::new(s.auto_start() && autostart)
             .label(t(TextKey::SettingsAppearanceLoginTitle))
             .disabled(!autostart)

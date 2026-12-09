@@ -159,8 +159,10 @@ to `Muninn-<VERSION>-<arch>.AppImage` (no `linux` in the file name; the catalog 
 the Appx four-part version, e.g. `0.14.0.0`. Releases through v0.12.0 keep their published `muninn_v<VERSION>_linux_<arch>.AppImage` assets; those historical names are not rewritten.
 
 Published release tags are immutable (a `v*` tag is never deleted or moved, so `--version TAG`
-always names the same version), while release assets may be refreshed in place by a rerun: the
-asset set and names above are the contract, not the publish timestamp.
+always names the same version), while release assets are mutable: a rerun may replace the files
+behind a tag. The asset set and names above are the contract, not the publish timestamp. Because
+an asset can change after publication, the updater treats the SHA-256 as mandatory and fails
+closed when an installed `cosign` or `gh` cannot verify it.
 
 `install.sh` accepts `--version TAG`, `--prefix DIR`, `--uninstall`, `--require-signature`,
 `--no-verify` and `-h|--help` (its `usage()` is the list). On install it writes a receipt at
@@ -171,9 +173,11 @@ then prunes empty directories, and never touches `~/.config/muninn`, sync state 
 never runs `sudo`. An AppImage is a single self-mounting file: it installs nothing, writes no
 receipt and has no uninstall step (`scripts/build-appimage.sh` produces the single file, and
 `install.sh` only ever downloads the tarballs). Tarball and AppImage installs can update in place
-after the explicit **Update** action, with the checksum verified and a signature check when a
-verifier is installed; `.deb` and AUR installs cannot and stay with their package manager, and
-the installed asset names are unchanged. Installation instructions and verification
+after the explicit **Update** action, with the checksum verified and a signature check that fails
+closed when `cosign` or `gh` is installed but cannot verify; `.deb` and AUR installs cannot and
+stay with their package manager, and the installed asset names are unchanged. An install whose
+target directory is not writable (for example a system-wide prefix updated with `sudo`) keeps the
+manual `install.sh` or package-manager hint instead of offering an Update action. Installation instructions and verification
 commands remain in the [README](../README.md#install).
 
 ## 7. Platform floor
@@ -192,19 +196,24 @@ The Windows MSIX is built from the same x86_64 exe in the same Windows job and i
 Microsoft Store; it is per-user and requires no Visual C++ redistributable. There is no ARM64
 MSIX yet.
 
+Linux packages require a Vulkan loader and a working driver: `libvulkan1` is listed by the `.deb`
+and `vulkan-icd-loader` by the AUR recipe. A machine with the loader but no usable ICD (no GPU
+driver and no software implementation) cannot open a Muninn window; the app reports the window
+error instead of running invisibly.
+
 There is no Intel macOS or 32-bit Windows build. For Linux the published glibc floor is **2.35 on
 both architectures** (Ubuntu 22.04 LTS ships 2.35), and it is a deliberate policy rather than a
 side effect of whichever runner image happens to be current: the release build runners are pinned
 to `ubuntu-22.04` / `ubuntu-22.04-arm`, not `ubuntu-latest`. Raising the floor is a breaking
-change under §8. Lowering it, as this change does (from 2.39 / Ubuntu 24.04), expands support
-and is not breaking.
+change under §8; lowering it expands support and is not breaking.
 
 Both Linux release builds, and the CI AppImage job, run
 `scripts/ci/check-glibc.sh --binary target/release/muninn --max GLIBC_2.35` after compiling, and
 the AppImage jobs also run `--dir` against the unpacked payload so every bundled `.so` stays
-inside the same floor. The check reads `GLIBC_*` version needs with `readelf --version-info`
-and fails when the maximum exceeds the policy, so a runner-image upgrade that raises the floor
-fails the release instead of shipping silently. The CI `appimage` job runs on `ubuntu-22.04` and
+inside the same floor. The check reads `GLIBC_*` version needs and known ABI version symbols
+(`GLIBC_ABI_DT_RELR`, introduced in glibc 2.36) with `readelf --version-info` and fails when the
+maximum exceeds the policy, so a runner-image upgrade that raises the floor fails the release
+instead of shipping silently. The CI `appimage` job runs on `ubuntu-22.04` and
 then starts the packaged AppImage (`--version`, `--check`), so a binary that needs a newer glibc
 than 22.04 provides fails there as well.
 

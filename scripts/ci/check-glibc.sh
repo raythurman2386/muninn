@@ -11,6 +11,11 @@
 # The maximum `GLIBC_*` version named in each file's version info is compared
 # with --max using `sort -V`. Both `GLIBC_2.35` and `2.35` are accepted.
 #
+# Known ABI version symbols are mapped to the glibc release that introduced
+# them: `GLIBC_ABI_DT_RELR` (glibc 2.36) can appear on a binary whose highest
+# numbered need is only `GLIBC_2.34`, so matching `GLIBC_[0-9]*` alone would
+# miss a raised floor.
+#
 # Test-only override (the workflow uses the default):
 #   MUNINN_READELF  readelf binary/path        (default: readelf)
 set -eu
@@ -123,7 +128,9 @@ for binary in $TARGETS; do
     fail "$READELF --version-info failed for $binary"
   fi
 
-  versions=$(printf '%s\n' "$info" | sed -n 's/.*\(GLIBC_[0-9][0-9.]*\).*/\1/p')
+  versions=$(printf '%s\n' "$info" | sed -n \
+    -e 's/.*\(GLIBC_[0-9][0-9.]*\).*/\1/p' \
+    -e 's/.*\(GLIBC_ABI_DT_RELR\).*/\1/p')
   if [ -z "$versions" ]; then
     # The main release binary must name a glibc need. Bundled helper objects
     # with no GLIBC_* (rare) are skipped after a note.
@@ -142,6 +149,10 @@ for binary in $TARGETS; do
     continue
   fi
 
+  # Map ABI version symbols onto the release that introduced them.
+  versions=$(printf '%s\n' "$versions" | awk '
+    $1 == "GLIBC_ABI_DT_RELR" { print "GLIBC_2.36"; next }
+    { print $1 }')
   measured=$(printf '%s\n' "$versions" | sort -V | tail -n 1)
   checked=$((checked + 1))
   printf 'check-glibc: %s needs %s\n' "$binary" "$measured"

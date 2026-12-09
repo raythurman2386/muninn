@@ -141,6 +141,14 @@ APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PATH="$APPDIR/usr/bin:$PATH"
 export PATH
 
+# The login item must point at the real AppImage file, not this temporary
+# mount. APPIMAGE is set by the AppImage runtime; re-export it under a name
+# only Muninn's own AppRun sets, so the app never trusts an inherited value.
+if [ -n "${APPIMAGE:-}" ]; then
+  MUNINN_APPIMAGE=$APPIMAGE
+  export MUNINN_APPIMAGE
+fi
+
 # Remember the incoming library path so children (xdg-open, the sign-in
 # browser) can drop any bundled libs we prepend below.
 if [ "${LD_LIBRARY_PATH+set}" = set ]; then

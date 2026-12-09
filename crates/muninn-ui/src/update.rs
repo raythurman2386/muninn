@@ -44,7 +44,7 @@
 use std::env;
 use std::fs;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use semver::Version;
@@ -125,6 +125,9 @@ pub struct InstallProbe {
     pub aur_package: bool,
     /// `share/muninn/install-receipt` exists beside the executable's prefix.
     pub installer_receipt: bool,
+    /// The install directory allows writing the binary in place. Filled by
+    /// [`probe_current`]; tests may set it directly.
+    pub target_writable: bool,
 }
 
 /// Pick the install method from a probe. Precedence: AppImage, AUR, `.deb`,
@@ -151,12 +154,21 @@ pub fn detect(probe: InstallProbe) -> InstallMethod {
 /// stay cheap and silent. An unreadable path simply reads as absent.
 #[must_use]
 pub fn probe_current() -> InstallProbe {
-    InstallProbe {
-        appimage: env::var_os("APPIMAGE").is_some_and(|value| !value.is_empty()),
+    let appimage = env::var_os("APPIMAGE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let mut probe = InstallProbe {
+        appimage: appimage.is_some(),
         deb_package: Path::new(DEB_LIST).is_file(),
         aur_package: aur_installed(Path::new(AUR_LOCAL_DIR)),
         installer_receipt: installer_receipt_present(),
-    }
+        target_writable: false,
+    };
+    let method = detect(probe);
+    probe.target_writable = env::current_exe().ok().is_some_and(|exe| {
+        crate::self_update::target_is_writable(method, &exe, appimage.as_deref())
+    });
+    probe
 }
 
 fn aur_installed(dir: &Path) -> bool {
@@ -193,6 +205,10 @@ pub struct AvailableUpdate {
     pub url: String,
     /// How this copy was installed, for the matching upgrade hint.
     pub method: InstallMethod,
+    /// The install directory can be written by this user, so the in-place
+    /// Update action may be offered. A system prefix updated with `sudo`
+    /// stays manual.
+    pub writable: bool,
     /// The API's ETag for this response, to persist for `If-None-Match`.
     pub etag: Option<String>,
 }
@@ -228,26 +244,29 @@ pub struct ReleasesClient {
     base_url: String,
     timeout: Duration,
     probe: InstallProbe,
+    /// Only the loopback fixture client bypasses a configured system proxy.
+    no_proxy: bool,
 }
 
 impl ReleasesClient {
     /// The production client for [`LATEST_RELEASE_URL`].
     #[must_use]
     pub fn github(timeout: Duration) -> Self {
-        Self {
-            base_url: LATEST_RELEASE_URL.to_owned(),
-            timeout,
-            probe: probe_current(),
-        }
+        Self::new(LATEST_RELEASE_URL.to_owned(), timeout, false)
     }
 
     /// A client for `base_url`, used by fixture tests and nothing else.
     #[must_use]
     pub fn with_base_url(base_url: impl Into<String>, timeout: Duration) -> Self {
+        Self::new(base_url.into(), timeout, true)
+    }
+
+    fn new(base_url: String, timeout: Duration, no_proxy: bool) -> Self {
         Self {
-            base_url: base_url.into(),
+            base_url,
             timeout,
             probe: probe_current(),
+            no_proxy,
         }
     }
 
@@ -298,13 +317,17 @@ impl ReleasesClient {
     }
 
     fn build_client(&self) -> Option<reqwest::blocking::Client> {
-        reqwest::blocking::Client::builder()
+        let mut builder = reqwest::blocking::Client::builder()
             .timeout(self.timeout)
             // The API endpoint does not redirect; refusing redirects also
-            // keeps the request on the one allowlisted host. A loopback
-            // fixture in tests must not be routed through a system proxy.
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
+            // keeps the request on the one allowlisted host.
+            .redirect(reqwest::redirect::Policy::none());
+        if self.no_proxy {
+            // A loopback fixture in tests must not be routed through a system
+            // proxy; production keeps the proxy the user configured.
+            builder = builder.no_proxy();
+        }
+        builder
             .user_agent(concat!("muninn/", env!("CARGO_PKG_VERSION")))
             .build()
             .ok()
@@ -347,6 +370,7 @@ impl ReleasesClient {
             version: version.to_string(),
             url,
             method: detect(self.probe),
+            writable: self.probe.target_writable,
             etag,
         })
     }
@@ -532,6 +556,7 @@ mod tests {
                 version: "0.10.0".to_owned(),
                 url: "https://github.com/raythurman2386/muninn/releases/tag/v0.10.0".to_owned(),
                 method: InstallMethod::Deb,
+                writable: false,
                 etag: Some("\"release-1\"".to_owned()),
             })
         );
@@ -691,6 +716,18 @@ mod tests {
     }
 
     #[test]
+    fn only_the_fixture_client_bypasses_the_system_proxy() {
+        assert!(
+            ReleasesClient::with_base_url("http://127.0.0.1:1/", Duration::from_secs(1)).no_proxy,
+            "the loopback fixture must not use the user's proxy"
+        );
+        assert!(
+            !ReleasesClient::github(Duration::from_secs(1)).no_proxy,
+            "production must honor the configured proxy"
+        );
+    }
+
+    #[test]
     fn scheduling_waits_a_day_and_respects_jitter() {
         assert_eq!(next_due(1_000, 0), 1_000 + CHECK_INTERVAL_SECS);
         assert_eq!(next_due(1_000, 900), 1_000 + CHECK_INTERVAL_SECS + 900);
@@ -732,6 +769,7 @@ mod tests {
             aur_package,
             deb_package,
             installer_receipt,
+            target_writable: false,
         };
         assert_eq!(detect(InstallProbe::default()), InstallMethod::Unknown);
         assert_eq!(

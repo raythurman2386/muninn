@@ -1026,6 +1026,9 @@ pub struct State {
     /// native: autostart.
     #[cfg(feature = "native")]
     pub(crate) autostart: crate::autostart::AutostartLink,
+    /// Whether this build can offer Start at login (a packaged MSIX build
+    /// cannot). Set when the host installs its autostart port.
+    pub autostart_available: bool,
     /// The global show-Muninn shortcut ([`crate::global_shortcut`]).
     pub(crate) shortcut: crate::global_shortcut::ShortcutLink,
 }
@@ -1388,6 +1391,7 @@ impl State {
             tray: crate::tray::TrayLink::default(),
             #[cfg(feature = "native")]
             autostart: crate::autostart::AutostartLink::default(),
+            autostart_available: false,
             shortcut: crate::global_shortcut::ShortcutLink::default(),
         };
         // The document-read seam (`doc_sync::read_text`) resolves a path by its
@@ -1708,11 +1712,20 @@ impl State {
     pub fn self_update_supported(&self) -> bool {
         cfg!(unix)
             && self.update_available.as_ref().is_some_and(|update| {
-                matches!(
-                    update.method,
-                    crate::InstallMethod::Tarball | crate::InstallMethod::AppImage
-                )
+                update.writable
+                    && matches!(
+                        update.method,
+                        crate::InstallMethod::Tarball | crate::InstallMethod::AppImage
+                    )
             })
+    }
+
+    /// Record that the updated build reached its first visible frame, so the
+    /// next launch will not roll it back.
+    /// native: self-update.
+    #[cfg(feature = "native")]
+    pub fn confirm_self_update_launch(&self) {
+        crate::self_update::confirm_pending_launch(&self.state_home.join("muninn"));
     }
 
     /// The phase the running self-update reported last.
@@ -4455,8 +4468,9 @@ impl State {
     ///
     /// Board slice 4: unsaved drawing is saved on the close path too. When it
     /// cannot be saved (the file changed or vanished), its recovery copy is
-    /// brought up to date instead, as a note's is. Returns `false` only when
-    /// neither worked: the caller must not quit then (see
+    /// brought up to date instead, as a note's is. A dirty locked note has no
+    /// recovery copy, so a refused save refuses the quit. Returns `false` only
+    /// when neither worked: the caller must not quit then (see
     /// `board_safety.rs`), and [`State::error`] says why.
     ///
     /// Kanban slice 7: unsaved kanban edits follow the board's rule
@@ -4464,13 +4478,47 @@ impl State {
     /// when neither works, or the open card's text is refused, is the quit
     /// refused, with the reason on the Kanban page.
     pub fn flush_before_quit(&mut self) -> bool {
-        self.save_now();
+        let note = self.flush_note_before_quit();
         let board = self.flush_board_before_quit();
         let kanban = self.flush_kanban_before_quit();
         // A board camera glide is a session thing, not a saved pose.
         self.land_board_camera();
         self.save_settings();
-        board && kanban
+        note && board && kanban
+    }
+
+    /// The open-note part of the close flush, with the same saved-or-recoverable
+    /// rule as the board.
+    ///
+    /// `save_now` refuses while a sync is running (native) and can fail on IO
+    /// or a lock. If the buffer is still dirty, it is kept in the crash
+    /// recovery copy unless the note is locked: a locked note never writes a
+    /// plaintext sidecar (#132), so its unsaved edits would be lost. In that
+    /// case the quit is refused and [`State::error`] says why.
+    fn flush_note_before_quit(&mut self) -> bool {
+        let was_dirty = self.dirty();
+        self.save_now();
+        if !was_dirty || !self.dirty() {
+            return true;
+        }
+        if self.selected_is_locked() {
+            self.error = Some(t(TextKey::LockRefusedSave).to_owned());
+            self.log_event(
+                "lock",
+                "quit refused: a dirty locked note cannot be recovered",
+            );
+            return false;
+        }
+        match self.persist_recovery() {
+            Ok(()) => {
+                self.log_event("recovery", "dirty note kept in its recovery copy on quit");
+                true
+            }
+            Err(error) => {
+                self.error = Some(could_not_persist_recovery(error));
+                false
+            }
+        }
     }
 
     // ---- SAF-05: dirty-buffer crash recovery ---------------------------------
@@ -7851,3 +7899,6 @@ mod tests {
         assert!(!flag_on(None));
     }
 }
+
+#[cfg(test)]
+mod lock_quit_tests;
