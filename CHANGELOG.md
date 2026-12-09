@@ -6,6 +6,24 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-09
+
+### Added
+
+- **Mermaid diagrams:** closed ```mermaid fences render flowcharts, sequence diagrams and state diagrams in Read mode, using the renderer already present in the pinned Rune revision.
+- **LaTeX math:** closed ```latex and ```math fences, display $$...$$ and inline $...$ are typeset locally. Rune's conservative delimiters keep prices and shell variables as plain text.
+- **Sample note:** `Rich Markdown.md` demonstrates every supported syntax in the repository, web and Android starter vaults, and on the features page.
+
+### Changed
+
+- **Marketing captures:** all stills, loops and posters were re-recorded from the release build in light and dark themes, with a new Diagrams and math feature section.
+- **Math scheduling:** the math client is wired into desktop, web and Android, and memoised Markdown rows rebuild when a background render finishes. The web CSP now admits the lazy worker.
+
+### Fixed
+
+- **Self-update health checks:** a staged binary's writable handle is closed before execution, and a brief busy-file condition is retried, so AppImage and tarball updates no longer fail intermittently on CI.
+- **Dependency noise:** jni stays pinned to 0.21 while its 0.22 FFI rewrite gets its own review, and the site keeps TypeScript 6 for the Astro checker.
+
 ## [0.16.2] - 2026-12-09
 
 ### Added
