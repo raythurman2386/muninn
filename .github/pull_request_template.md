@@ -10,10 +10,11 @@
 
 <!-- Tests added or changed, and the commands you ran. -->
 
-- [ ] `cargo run -p xtask -- check` passes (fmt, clippy, tests, layers)
+- [ ] `cargo run -p xtask -- check` passes (fmt, clippy, tests, layers, i18n, wasm, cargo-deny, secret canary, script fixtures)
 - [ ] New or changed behavior has a test that fails without the change
 - [ ] `cargo run -p xtask -- layers` passes (if crate dependencies changed)
 - [ ] Rune revision updated in `Cargo.toml` if the framework changed
+- [ ] No new required-check or job-name change left undocumented (see `docs/release-admin.md`)
 
 ## Proof
 

@@ -100,6 +100,7 @@ fn available(version: &str, method: InstallMethod) -> CheckOutcome {
         version: version.to_owned(),
         url: "https://github.com/raythurman2386/muninn/releases/tag/v0.10.0".to_owned(),
         method,
+        writable: true,
         etag: Some("\"release-1\"".to_owned()),
     })
 }

@@ -21,6 +21,26 @@ use crate::tailnet::{
 
 const KEY: &str = "k3y-for-tests-only-0123456789abcdefABCDEF";
 
+/// Dropping the host must not wait for a silent peer. Before per-connection
+/// tasks the accept loop served the connection inline, so `Drop` could block
+/// for the 20 s socket read timeout while the UI thread waited.
+#[test]
+fn dropping_the_host_does_not_wait_for_a_silent_connection() {
+    let dirs = Dirs::new("drop");
+    let server = host(&dirs.dir("store"), &[]);
+    let addr = server.addr();
+    let _silent = std::net::TcpStream::connect(addr).unwrap();
+    // Give the accept loop a moment to hand the connection to its task.
+    std::thread::sleep(Duration::from_millis(100));
+    let started = std::time::Instant::now();
+    drop(server);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "drop waited {:?}",
+        started.elapsed()
+    );
+}
+
 struct Dirs {
     base: PathBuf,
 }

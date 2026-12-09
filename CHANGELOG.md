@@ -6,6 +6,28 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Release and CI gates** — tags now require a preflight that matches the workspace version, binary version and a green CI run; Android AAB, web bundle/image and site checks are built in CI, third-party actions are pinned, and the full local check matches CI. External admin steps are documented in `docs/release-admin.md`.
+- **Rune provenance** — vendored Rune patches have per-file SHA-256 records and a `--check` script.
+- **Android App Bundle support** — not new in this stack, but the release path is now covered by CI and a persistent upload key.
+
+### Changed
+
+- **Desktop self-update** now fails closed when an installed verifier cannot validate a release, checks the staged binary before renaming, and can roll back via `muninn.previous`. System installs without write access no longer offer an Update button.
+- **Web/PWA** precaches its real shell for offline use, restores pinch-zoom, uses platform-correct icons, and shows an explicit read-only state on browsers without `createWritable`.
+- **Phone UI** follows OS locale and text scale, uses 48 pt touch targets, a compact Links sheet, a five-destination bottom bar, and a compact shell in phone landscape.
+- **Sync inventory** now reports symlinks and directory case collisions by name, and uses a shared portable-name table for notes, folders and boards.
+
+### Fixed
+
+- **Sync pulls with shared content hashes** write every path instead of failing when two files have identical bytes.
+- **Sync artifacts** (`staged/`, `checkpoints/`, `prepared.json`) are cleaned after a successful apply, and no-op syncs no longer read the whole vault.
+- **Android** folder creation no longer deletes a valid Keystore key on transient IO errors, status/nav icons follow the app theme, the native library is stored uncompressed for 16 KB alignment, and JNI entry points cannot unwind into the JVM.
+- **Vault settings on Android and web** no longer show the desktop folder-path card. Android explains that the vault is app-private, invisible to Files and deleted on uninstall; web explains that the vault is private site storage. Export remains the durable copy (#408).
+- **Desktop** no longer silently drops an edited locked note on quit, AppImage autostart uses the real app path, and Linux packages declare the Vulkan loader dependency.
+- **Android sign-in errors** show Google's real failure detail, with dedicated cancel/client-mismatch/timeout copy and no token logging.
+
 ## [0.16.1] - 2026-12-08
 
 ### Added

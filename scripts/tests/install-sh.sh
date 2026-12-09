@@ -81,6 +81,8 @@ grep -Fqx "$PREFIX/bin/muninn" "$PREFIX/share/muninn/install-receipt" ||
 case "$(uname -s)" in
   Linux)
     [ -f "$PREFIX/share/applications/muninn.desktop" ] || fail "desktop file missing"
+    grep -Fq "Exec=\"$PREFIX/bin/muninn\"" "$PREFIX/share/applications/muninn.desktop" ||
+      fail "desktop entry does not launch the absolute installed binary"
     [ -f "$PREFIX/share/icons/hicolor/512x512/apps/muninn.png" ] || fail "PNG icon missing"
     [ -f "$PREFIX/share/icons/hicolor/scalable/apps/muninn.svg" ] || fail "SVG icon missing"
     ;;
@@ -186,5 +188,24 @@ if sh "$INSTALLER" --prefix "$PREFIX" --uninstall > "$TMP/uninstall2.out" 2>&1; 
   fail "repeated uninstall should report a missing receipt"
 fi
 pass "uninstall removes only receipt-listed files"
+
+# --- uninstall normalizes ".." and stays inside the prefix --------------------
+TRAV="$TMP/traversal"
+OUTSIDE="$TMP/outside"
+mkdir -p "$TRAV/bin" "$TRAV/share/muninn" "$OUTSIDE"
+printf 'keep me\n' > "$OUTSIDE/keep"
+printf 'bin\n' > "$TRAV/bin/muninn"
+{
+  printf '%s\n' "$TRAV/bin/./muninn"
+  printf '%s\n' "$TRAV/bin/../../outside/keep"
+} > "$TRAV/share/muninn/install-receipt"
+
+sh "$INSTALLER" --prefix "$TRAV" --uninstall > "$TMP/traversal.out" 2>&1 ||
+  { cat "$TMP/traversal.out" >&2; fail "uninstall with a normalized receipt entry failed"; }
+[ ! -e "$TRAV/bin/muninn" ] || fail "normalized receipt entry was not removed"
+[ -f "$OUTSIDE/keep" ] || fail "uninstall followed '..' outside the prefix"
+grep -q 'skipping receipt entry that is not a normalized absolute path' "$TMP/traversal.out" ||
+  fail "traversal receipt entry was not reported"
+pass "uninstall normalizes '.' entries and refuses '..' outside the prefix"
 
 printf 'All install.sh fixture tests passed.\n'

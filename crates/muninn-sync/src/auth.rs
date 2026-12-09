@@ -292,7 +292,7 @@ fn sign_in_flow<T: HttpTransport, R: RedirectFlow>(
     exchange: impl FnOnce(&str, &str, &str) -> Result<TokenSet, SyncError>,
     store: &mut dyn FnMut(&TokenSet) -> Result<(), SyncError>,
 ) -> Result<TokenSet, SyncError> {
-    let pkce = drive::new_pkce(&redirect.redirect_uri());
+    let pkce = drive::new_pkce(&redirect.redirect_uri())?;
     let url = client.authorization_url(client_id, &pkce)?;
     events.waiting_for_browser(&url);
     if let Err(error) = browser.open(&url) {

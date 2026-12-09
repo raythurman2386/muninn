@@ -14,6 +14,9 @@ authors.workspace = true
 muninn-i18n.workspace = true
 # Board files are Excalidraw JSON. Already in the workspace (sync, ui, xtask).
 serde_json.workspace = true
+# Names are written in NFC so a note made on macOS and one made on Linux
+# compare equal (`portable::sanitise_component`).
+unicode-normalization = "0.1"
 
 # Per-note lock envelope (`note_lock`). RustCrypto throughout, so the crypto
 # shares the stack `sha1`/`sha2` already use and builds without C toolchains.

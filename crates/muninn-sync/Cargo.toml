@@ -70,3 +70,8 @@ rustix = { version = "1", features = ["fs"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# `TempVault` for the filesystem-only inventory tests (symlinks, case
+# collisions); the core crate exposes it behind this feature for its siblings.
+muninn-core = { workspace = true, features = ["test-support"] }

@@ -156,14 +156,16 @@ pub async fn write_file(
     let handle: FileSystemSyncAccessHandle = JsFuture::from(file.create_sync_access_handle())
         .await?
         .dyn_into()?;
-    let result = write_through(&handle, bytes);
+    let result = write_through(&handle, bytes).await;
     // Close even when a step failed: an open handle pins the file and its
-    // flush; the caller puts the path back in the dirty set.
-    handle.close();
-    result
+    // flush; the caller puts the path back in the dirty set. Safari 15.2
+    // through 16.3 return promises from flush()/close() even though the
+    // current spec is synchronous, so both are settled through the helper.
+    let closed = call_maybe_async(handle.as_ref(), "close").await;
+    result.and(closed)
 }
 
-fn write_through(handle: &FileSystemSyncAccessHandle, bytes: &[u8]) -> Result<(), JsValue> {
+async fn write_through(handle: &FileSystemSyncAccessHandle, bytes: &[u8]) -> Result<(), JsValue> {
     handle.truncate_with_f64(0.0)?;
     if !bytes.is_empty() {
         let options = FileSystemReadWriteOptions::new();
@@ -177,7 +179,27 @@ fn write_through(handle: &FileSystemSyncAccessHandle, bytes: &[u8]) -> Result<()
         }
         handle.truncate_with_f64(bytes.len() as f64)?;
     }
-    handle.flush()
+    call_maybe_async(handle.as_ref(), "flush").await
+}
+
+/// Call a sync-access-handle method and await a returned Promise.
+///
+/// The current spec returns `undefined` from `flush()` and `close()`, but the
+/// Safari versions that first shipped sync access handles returned promises.
+/// Reading the method through `Reflect` keeps the web-sys type signature (and
+/// its other callers) intact while accepting both shapes at run time.
+async fn call_maybe_async(target: &JsValue, method: &str) -> Result<(), JsValue> {
+    let value = js_sys::Reflect::get(target, &JsValue::from_str(method))?;
+    let function = value.dyn_into::<js_sys::Function>().map_err(|_| {
+        JsValue::from_str(&format!(
+            "this browser has no sync access handle {method}()"
+        ))
+    })?;
+    let result = function.call0(target)?;
+    if result.is_instance_of::<js_sys::Promise>() {
+        JsFuture::from(js_sys::Promise::from(result)).await?;
+    }
+    Ok(())
 }
 
 /// Walk to (and with `create`, make) the directory `rel` below `root`.

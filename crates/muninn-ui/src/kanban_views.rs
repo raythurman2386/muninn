@@ -212,7 +212,7 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
             over,
             lane.done_word().is_some(),
         ))
-        .child(list_head(k, i, lane, &count, over));
+        .child(list_head(k, i, lane, &count, over, s.compact()));
     if lane.collapsed() {
         return section.child(
             text(collapsed_cards(lane.cards().len()))
@@ -242,7 +242,7 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
 }
 
 /// One lane's header in the list: title, count, over-limit, Complete, menu.
-fn list_head(k: &Kit, i: usize, lane: &Lane, count: &str, over: bool) -> El {
+fn list_head(k: &Kit, i: usize, lane: &Lane, count: &str, over: bool, compact: bool) -> El {
     let mut head = row()
         .key(format!("kanban-list-lane-{i}-head"))
         .w_full()
@@ -285,6 +285,7 @@ fn list_head(k: &Kit, i: usize, lane: &Lane, count: &str, over: bool) -> El {
         format!("kanban-list-lane-{i}-menu"),
         lane_actions(lane.title()),
         move |s: &mut State, _: &mut Tx| s.open_lane_menu(i),
+        compact,
     ))
 }
 
@@ -369,7 +370,7 @@ fn list_card(
         })
         .on_press(move |s: &mut State| s.select_kanban_card(i, j))
         .on_secondary_press(move |s: &mut State, _, _| s.open_card_menu(i, j))
-        .child(card_checkbox(k, i, j, done, &first))
+        .child(card_checkbox(k, i, j, done, &first, s.compact()))
         .child(
             col()
                 .grow(1.0)
@@ -400,6 +401,7 @@ fn list_card(
             format!("kanban-card-{i}-{j}-menu"),
             menu_label,
             move |s: &mut State, _: &mut Tx| s.open_card_menu(i, j),
+            s.compact(),
         ))
 }
 
@@ -611,7 +613,7 @@ fn table_row(
         .center_y()
         .grow(1.0)
         .min_w(0.0)
-        .child(card_checkbox(k, i, j, done, &first))
+        .child(card_checkbox(k, i, j, done, &first, s.compact()))
         .child(
             text(flat)
                 .key(format!("kanban-table-{i}-{j}-text"))
@@ -650,6 +652,7 @@ fn table_row(
                 };
                 s.open_card_link(&url, tx);
             },
+            s.compact(),
         ));
     }
     row()

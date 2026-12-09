@@ -7,10 +7,11 @@
 //! store's root is the only path the engine knows.
 //!
 //! The store's contract decides what can be refused. It reports a symbolic link
-//! through [`symlink_metadata`](VaultStore::symlink_metadata) and a multiply
-//! linked file through [`StoreMeta::links`](muninn_core::StoreMeta::links); a
-//! store whose directory listing skips an entry the vault cannot represent (as
-//! the native one does for a link or a device node) simply never walks it. The
+//! through [`symlink_metadata`](VaultStore::symlink_metadata),
+//! [`StoreEntry::symlink`](muninn_core::StoreEntry::symlink) and a multiply
+//! linked file through [`StoreMeta::links`](muninn_core::StoreMeta::links). The
+//! native store lists links so this walk can refuse one by name; a store with no
+//! links to report (the browser's OPFS mirror) simply never produces one. The
 //! pre-store walk used a `NOFOLLOW` directory handle, so a swap between the
 //! metadata check and the read is now the store's responsibility.
 
@@ -125,6 +126,22 @@ fn walk(
             });
         }
         let child = RelativePath::parse(&child_text)?;
+        // Every included entry, file or folder, claims its case-folded path:
+        // two folders that differ only by case collide exactly as two files do.
+        let fold = child.fold_key();
+        if !folds.insert(fold) {
+            return Err(SyncError::Path {
+                detail: format!(
+                    "{child} collides with another path when compared case-insensitively"
+                ),
+            });
+        }
+        if entry.symlink {
+            return Err(SyncError::Unsupported {
+                path: child.to_string(),
+                detail: "symlink".to_owned(),
+            });
+        }
         let meta = match store.symlink_metadata(&entry.path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -170,14 +187,6 @@ fn walk(
                         detail: format!(
                             "vault exceeds the {} byte sync limit",
                             limits.max_total_bytes
-                        ),
-                    });
-                }
-                let fold = child.fold_key();
-                if !folds.insert(fold) {
-                    return Err(SyncError::Path {
-                        detail: format!(
-                            "{child} collides with another path when compared case-insensitively"
                         ),
                     });
                 }
@@ -393,5 +402,54 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Portable-path checks that need a real filesystem. Kept apart from the
+/// in-memory walk tests so the shared `tests` module stays small.
+#[cfg(all(test, feature = "native", unix))]
+mod portability_tests {
+    use super::*;
+    use muninn_core::testing::TempVault;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_vault_is_refused_by_name_not_silently_skipped() {
+        let tmp = TempVault::new(&[("a.md", "a")]);
+        std::os::unix::fs::symlink(tmp.path().join("a.md"), tmp.path().join("Alias.md")).unwrap();
+        let store = muninn_core::FsStore::new(tmp.path().canonicalize().unwrap());
+        let error = inventory_with(&store, DEFAULT_LIMITS).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                SyncError::Unsupported { ref path, ref detail }
+                    if path == "Alias.md" && detail == "symlink"
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    // APFS and Windows paths are case-insensitive, so both spellings cannot be
+    // created to exercise the collision. Linux filesystems can.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_folders_that_differ_only_by_case_are_a_collision() {
+        let tmp = TempVault::new(&[]);
+        std::fs::create_dir_all(tmp.path().join("Notes")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("notes")).unwrap();
+        let store = muninn_core::FsStore::new(tmp.path().canonicalize().unwrap());
+        // A case-insensitive filesystem cannot hold both spellings; Linux CI
+        // takes the real branch.
+        if tmp.path().join("Notes").exists() && tmp.path().join("notes").exists() {
+            let error = inventory_with(&store, DEFAULT_LIMITS).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    SyncError::Path { ref detail } if detail.contains("case-insensitively")
+                ),
+                "{error:?}"
+            );
+        }
     }
 }

@@ -87,16 +87,10 @@ pub(crate) fn apply_plan_with(
     } else {
         request.journal.clone()
     };
-    for file in &journal.files {
-        let path = RelativePath::parse(&file.path)?;
-        if request.protected.contains(&path) {
-            return Err(SyncError::DirtyBuffer {
-                path: path.to_string(),
-            });
-        }
-    }
-    preflight(store, &journal)?;
     journal.store_from(home)?;
+    // One guard, after the journal is on disk and before any vault byte moves:
+    // a dirty editor buffer or a file that changed since planning aborts here,
+    // and nothing below runs.
     for file in &journal.files {
         let path = RelativePath::parse(&file.path)?;
         if request.protected.contains(&path) {
@@ -106,6 +100,11 @@ pub(crate) fn apply_plan_with(
         }
     }
     preflight(store, &journal)?;
+    let writes: std::collections::BTreeMap<&RelativePath, &ApplyWrite> = request
+        .writes
+        .iter()
+        .map(|write| (&write.path, write))
+        .collect();
     let mut completed = journal
         .files
         .iter()
@@ -121,7 +120,7 @@ pub(crate) fn apply_plan_with(
                 completed_files: completed,
             });
         }
-        replace_one(store, home, request, &mut journal, index)?;
+        replace_one(store, home, &writes, &mut journal, index)?;
         completed += 1;
         if request.fault_after_files == Some(completed) {
             return Ok(ApplyOutcome::Faulted {
@@ -240,20 +239,16 @@ fn checkpoint_one(
 fn replace_one(
     store: &dyn VaultStore,
     home: &dyn StateHome,
-    request: &ApplyRequest,
+    writes: &std::collections::BTreeMap<&RelativePath, &ApplyWrite>,
     journal: &mut Journal,
     index: usize,
 ) -> Result<(), SyncError> {
     let path = RelativePath::parse(&journal.files[index].path)?;
     match journal.files[index].action {
         FileAction::Write => {
-            let write = request
-                .writes
-                .iter()
-                .find(|write| write.path == path)
-                .ok_or_else(|| SyncError::Journal {
-                    detail: format!("staged bytes for {path} are missing"),
-                })?;
+            let write = writes.get(&path).ok_or_else(|| SyncError::Journal {
+                detail: format!("staged bytes for {path} are missing"),
+            })?;
             if ContentHash::of(&write.bytes).to_hex()
                 != journal.files[index].after.clone().unwrap_or_default()
             {

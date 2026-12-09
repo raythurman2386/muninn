@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.view.Window
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
@@ -36,6 +37,9 @@ open class RuneActivity : Activity() {
     private var lastDark: Boolean = false
     private var backCallback: Any? = null
     private var pendingPickRequestId: Long? = null
+    private var coverContainer: FrameLayout? = null
+    private val removeCoverAfterFrame = Runnable { coverContainer?.foreground = null }
+    private val removeCoverFallback = Runnable { coverContainer?.foreground = null }
 
     /** Override to supply the Rust cdylib name without manifest meta-data. */
     protected open fun nativeLibraryName(): String {
@@ -46,6 +50,39 @@ open class RuneActivity : Activity() {
 
     private fun isDark(config: Configuration): Boolean {
         return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    /**
+     * The view once [onCreate] has built it. Lifecycle callbacks can arrive
+     * after a failed or aborted `onCreate` (and after `onDestroy`), when the
+     * `lateinit` field was never assigned.
+     */
+    private fun runeViewOrNull(): RuneView? = if (::runeView.isInitialized) runeView else null
+
+    /**
+     * Muninn patch: the status and navigation bar icons must contrast with the
+     * app surface, not with the device theme. Without this the bars stay at the
+     * system default (dark icons), which vanish on Muninn's dark surface when
+     * the device is in light mode (and the reverse).
+     */
+    @Suppress("DEPRECATION")
+    private fun applySystemBarAppearance(dark: Boolean) {
+        val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                if (dark) 0 else lightBars,
+                lightBars,
+            )
+        } else {
+            val flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val decor = window.decorView
+            decor.systemUiVisibility = if (dark) {
+                decor.systemUiVisibility and flags.inv()
+            } else {
+                decor.systemUiVisibility or flags
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -79,6 +116,7 @@ open class RuneActivity : Activity() {
         // remove the cover once that frame has been submitted.
         val container = FrameLayout(this)
         container.foreground = ColorDrawable(MuninnLaunchTheme.surfaceColor(this))
+        coverContainer = container
         // Muninn patch: the OAuth client is public, but the credential store
         // needs the Keystore-held data key installed in the Rust process.
         // install() loads the native library itself, so do this BEFORE the
@@ -96,20 +134,21 @@ open class RuneActivity : Activity() {
         // compositor a beat before uncovering the surface. `onFirstFrame`
         // fires on the second drawn frame, not on a no-draw tick.
         runeView.onFirstFrame = {
-            container.postDelayed({ container.foreground = null }, 32)
+            container.postDelayed(removeCoverAfterFrame, 32)
         }
         // Safety net: never leave the cover in place if frames stop.
-        runeView.postDelayed({ container.foreground = null }, 400)
+        container.postDelayed(removeCoverFallback, 400)
         runeView.onDocumentPick = { requestId, intent ->
             launchDocumentPicker(requestId, intent)
         }
         container.addView(runeView)
         setContentView(container)
         actionBar?.hide()
+        applySystemBarAppearance(lastDark)
 
         if (Build.VERSION.SDK_INT >= 33) {
             val cb = OnBackInvokedCallback {
-                if (!runeView.handleBack()) {
+                if (runeViewOrNull()?.handleBack() != true) {
                     onUnhandledBack()
                 }
             }
@@ -124,11 +163,11 @@ open class RuneActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        runeView.onResume()
+        runeViewOrNull()?.onResume()
     }
 
     override fun onPause() {
-        runeView.onPause()
+        runeViewOrNull()?.onPause()
         super.onPause()
     }
 
@@ -137,8 +176,9 @@ open class RuneActivity : Activity() {
         val dark = isDark(newConfig)
         if (dark != lastDark) {
             lastDark = dark
-            runeView.onDarkModeChanged(dark)
+            runeViewOrNull()?.onDarkModeChanged(dark)
         }
+        applySystemBarAppearance(dark)
     }
 
     /** Starts a Storage Access Framework picker intent on behalf of [runeView]. */
@@ -149,13 +189,13 @@ open class RuneActivity : Activity() {
             startActivityForResult(intent, REQUEST_CODE_DOCUMENT_PICK)
         } catch (e: ActivityNotFoundException) {
             pendingPickRequestId = null
-            runeView.deliverDocumentPickError(
+            runeViewOrNull()?.deliverDocumentPickError(
                 requestId,
                 e.message ?: "no Android document picker activity is available",
             )
         } catch (e: SecurityException) {
             pendingPickRequestId = null
-            runeView.deliverDocumentPickError(
+            runeViewOrNull()?.deliverDocumentPickError(
                 requestId,
                 e.message ?: "permission denied launching Android document picker",
             )
@@ -187,7 +227,7 @@ open class RuneActivity : Activity() {
             val requestId = pendingPickRequestId
             pendingPickRequestId = null
             if (requestId != null) {
-                runeView.onDocumentPickActivityResult(requestId, resultCode, data)
+                runeViewOrNull()?.onDocumentPickActivityResult(requestId, resultCode, data)
                 return
             }
         }
@@ -211,7 +251,7 @@ open class RuneActivity : Activity() {
     @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Android 13; kept for API < 33 fallback.")
     override fun onBackPressed() {
-        if (!runeView.handleBack()) {
+        if (runeViewOrNull()?.handleBack() != true) {
             onUnhandledBack()
         }
     }
@@ -223,7 +263,14 @@ open class RuneActivity : Activity() {
             }
             backCallback = null
         }
-        runeView.onDestroy()
+        // Drop the delayed cover-removal posts: they target the container and
+        // would outlive the activity (and crash on a detached view hierarchy).
+        coverContainer?.let { container ->
+            container.removeCallbacks(removeCoverAfterFrame)
+            container.removeCallbacks(removeCoverFallback)
+        }
+        coverContainer = null
+        runeViewOrNull()?.onDestroy()
         super.onDestroy()
     }
 

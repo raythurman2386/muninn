@@ -18,6 +18,7 @@
 //! | `journal.json` | `journal.json` |
 //! | `prepared.json` | `prepared.json` |
 //! | `github-blob-cache.json` | `github-blob-cache.json` |
+//! | `drive-commits.json` | `drive-commits.json` |
 //! | `staged/<relative path>` | `staged/<relative path>` |
 //! | `checkpoints/<relative path>` | `checkpoints/<relative path>` |
 //!
@@ -42,6 +43,9 @@ pub const JOURNAL: &str = "journal.json";
 pub const PREPARED: &str = "prepared.json";
 /// GitHub blob sha → content hash cache.
 pub const SHA_CACHE: &str = "github-blob-cache.json";
+/// Parsed Drive commit manifests by immutable commit id. A cache miss costs a
+/// download, never correctness.
+pub const DRIVE_COMMITS: &str = "drive-commits.json";
 
 /// Key for the staged bytes of one vault path.
 #[must_use]
@@ -111,26 +115,41 @@ impl StateHome for NativeStateHome {
     }
 
     fn list(&self, prefix: &str) -> Vec<String> {
-        fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, base, out);
-                } else if let Ok(rel) = path.strip_prefix(base)
-                    && let Some(key) = rel.to_str()
-                {
-                    out.push(key.replace('\\', "/"));
-                }
-            }
-        }
         let mut keys = Vec::new();
-        walk(&self.root, &self.root, &mut keys);
+        walk_state_dir(&self.root, &self.root, prefix, &mut keys);
         keys.retain(|key| key.starts_with(prefix));
         keys.sort();
         keys
+    }
+}
+
+/// Walk one state directory, pruning a subtree that cannot contain `prefix`.
+#[cfg(feature = "native")]
+fn walk_state_dir(dir: &Path, base: &Path, prefix: &str, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let Ok(rel) = path.strip_prefix(base) else {
+                continue;
+            };
+            let Some(rel) = rel.to_str() else {
+                continue;
+            };
+            let dir_key = rel.replace('\\', "/");
+            let descends = prefix.is_empty()
+                || prefix.starts_with(&format!("{dir_key}/"))
+                || dir_key.starts_with(prefix);
+            if descends {
+                walk_state_dir(&path, base, prefix, out);
+            }
+        } else if let Ok(rel) = path.strip_prefix(base)
+            && let Some(key) = rel.to_str()
+        {
+            out.push(key.replace('\\', "/"));
+        }
     }
 }
 

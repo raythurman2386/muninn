@@ -10,8 +10,11 @@
 [advisories]
 # RustSec advisory DB at its default URL (https://github.com/rustsec/advisory-db).
 # Vulnerabilities fail the check: there are deliberately no advisory ignores.
-# `yanked` is left at the cargo-deny default; no yanked versions occur in the
-# locked graph, and the default reports them without failing the build.
+# A yanked release is not acceptable in a shipped lockfile either: the 1.0.229
+# serde family and pin-project-lite 0.2.17 were yanked after release, so the
+# lockfile moves to 1.0.230 / 0.2.19 and this gate fails if a future update
+# picks one that is yanked.
+yanked = "deny"
 
 [licenses]
 # Permissive licences actually present in the locked graph. Nothing here is

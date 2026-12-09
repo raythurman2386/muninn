@@ -292,6 +292,16 @@ impl State {
         &self.android_sync.status
     }
 
+    /// Rebuild the cached status line after a language switch, so the old
+    /// language does not stay on the Sync card.
+    #[cfg(feature = "android-sync")]
+    pub(crate) fn relocalize_android_sync_status(&mut self) {
+        if self.android_sync.phase != AndroidSyncPhase::Idle {
+            return;
+        }
+        self.android_sync.status = t(TextKey::SyncStatusNotConnected).to_owned();
+    }
+
     /// Whether a sign-in or a run is in flight.
     #[must_use]
     pub fn android_sync_busy(&self) -> bool {

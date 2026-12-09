@@ -12,9 +12,25 @@
 # and is signed with the upload key, not the debug key. See docs/android.md.
 # Rust and the Kotlin host come from the pinned Rune revision; see
 # `docs/research/android/01-rune-android-capabilities.md`.
+#
+# Environment:
+#   ANDROID_HOME / ANDROID_SDK_ROOT      SDK root (platform, build-tools 35+)
+#   ANDROID_NDK_LATEST_HOME / ANDROID_NDK_HOME   NDK r28+ (else newest stable)
+#   MUNINN_ANDROID_VERSION               optional version override (tag builds)
+#   MUNINN_UPLOAD_KEYSTORE / _ALIAS / _PASS_FILE / _STOREPASS   upload key
+#   SOURCE_DATE_EPOCH                    archive timestamps (defaults to HEAD)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Reproducible archives: zip records each entry's mtime, so pin it to the
+# commit being built unless the caller chose an epoch. `zip -X` omits the
+# per-host extra fields; together the two make the APK/AAB byte-stable across
+# machines with the same toolchain.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+  SOURCE_DATE_EPOCH="$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || true)"
+fi
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 PROFILE="debug"
 CARGO_PROFILE_ARGS=()
 ABI="x86_64"
@@ -27,7 +43,7 @@ while [ "$#" -gt 0 ]; do
     --abi) shift; ABI="$1"; ABI_SET=1 ;;
     --bundle) BUNDLE=1 ;;
     --print-version) PRINT_VERSION=1 ;;
-    --help|-h) sed -n '2,14p' "$0"; exit 0 ;;
+    --help|-h) sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -40,7 +56,12 @@ fi
 # The committed manifest is a template. Read the real version from the
 # workspace package so an APK can never ship a stale versionName, and derive a
 # monotonic integer versionCode from the same semver (0.15.0 -> 1500).
-VERSION="$(awk '/^\[workspace\.package\]/{inside=1;next} /^\[/{inside=0} inside && /^version[[:space:]]*=/{sub(/^[^=]*=/, ""); gsub(/["[:space:]]/, ""); print; exit}' "$ROOT/Cargo.toml")"
+# MUNINN_ANDROID_VERSION overrides the read for a build from a tag/release
+# rehearsal; it must name the same version as that tag.
+VERSION="${MUNINN_ANDROID_VERSION:-}"
+if [ -z "$VERSION" ]; then
+  VERSION="$(awk '/^\[workspace\.package\]/{inside=1;next} /^\[/{inside=0} inside && /^version[[:space:]]*=/{sub(/^[^=]*=/, ""); gsub(/["[:space:]]/, ""); print; exit}' "$ROOT/Cargo.toml")"
+fi
 if [ -z "$VERSION" ]; then
   echo "could not read workspace version from $ROOT/Cargo.toml" >&2
   exit 1
@@ -51,6 +72,15 @@ MAJOR="${MAJOR//[^0-9]/}"; MAJOR="${MAJOR:-0}"
 MINOR="${MINOR//[^0-9]/}"; MINOR="${MINOR:-0}"
 PATCH="${PATCH//[^0-9]/}"; PATCH="${PATCH:-0}"
 VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+# A prerelease maps to the same integer as its release (0.16.1-rc1 and 0.16.1
+# are both 1601), so Play would reject the second upload as a duplicate. A
+# sideload APK may carry the prerelease name; a Play bundle must be the
+# stable version, which is also what the listing should say.
+if [ "$BUNDLE" -eq 1 ] && [ "$CORE_VERSION" != "$VERSION" ]; then
+  echo "--bundle refuses the prerelease version $VERSION: its versionCode $VERSION_CODE" >&2
+  echo "collides with ${CORE_VERSION}; build the bundle from the released version." >&2
+  exit 1
+fi
 if [ "$PRINT_VERSION" -eq 1 ]; then
   printf 'versionName=%s\nversionCode=%s\n' "$VERSION" "$VERSION_CODE"
   exit 0
@@ -67,6 +97,22 @@ case "$ABI" in
   *) echo "unsupported ABI: $ABI (expected arm64-v8a or x86_64)" >&2; exit 2 ;;
 esac
 
+# Pick the newest *stable* tool directory. `sort -V` ranks "36.0.0-rc1" above
+# "36.0.0", so a preview installed beside a release would silently win; only
+# plain dotted-numeric names (after the optional platform prefix) qualify.
+newest_stable() {
+  local prefix="$1" candidate name
+  shift
+  for candidate in "$@"; do
+    name="${candidate##*/}"
+    name="${name#"$prefix"}"
+    case "$name" in
+      ""|*[!0-9.]*|.*) continue ;;
+    esac
+    printf '%s\n' "$candidate"
+  done | sort -V | tail -n 1
+}
+
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
   echo "ANDROID_HOME (or ANDROID_SDK_ROOT) is not set" >&2
@@ -74,22 +120,42 @@ if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
 fi
 NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
 if [ -z "$NDK" ] && [ -d "$SDK/ndk" ]; then
-  NDK="$(ls -1d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+  NDK="$(newest_stable "" "$SDK"/ndk/*)"
 fi
 if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
   echo "Android NDK not found (set ANDROID_NDK_LATEST_HOME or ANDROID_NDK_HOME)" >&2
   exit 1
 fi
-NDK_REV=$(sed -n 's/^Pkg.Revision=//p' "$NDK/source.properties" | tr -d '[:space:]')
-if [ -n "$NDK_REV" ] && [ "${NDK_REV%%.*}" -lt 28 ] 2>/dev/null; then
+NDK_REV="$(sed -n 's/^Pkg\.Revision[[:space:]]*=[[:space:]]*//p' "$NDK/source.properties" 2>/dev/null | tr -d '[:space:]')"
+if [ -z "$NDK_REV" ]; then
+  # A revision we cannot read is not a revision we can vouch for: the 16 KB
+  # alignment requirement below must never be skipped by an unparsed file.
+  echo "could not read the NDK revision from $NDK/source.properties" >&2
+  exit 1
+fi
+if [ "${NDK_REV%%.*}" -lt 28 ] 2>/dev/null; then
   echo "NDK r28+ required for 16 KB page alignment (found r$NDK_REV)" >&2
   exit 1
 fi
-PLATFORM_DIR="$(ls -1d "$SDK"/platforms/android-* 2>/dev/null | sort -V | tail -n 1)"
-BUILD_TOOLS="$(ls -1d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
+PLATFORM_DIR="$(newest_stable "android-" "$SDK"/platforms/android-*)"
+BUILD_TOOLS="$(newest_stable "" "$SDK"/build-tools/*)"
+if [ -z "$PLATFORM_DIR" ] || [ -z "$BUILD_TOOLS" ]; then
+  echo "Android SDK platform or build-tools missing under $SDK" >&2
+  exit 1
+fi
+BUILD_TOOLS_REV="$(sed -n 's/^Pkg\.Revision[[:space:]]*=[[:space:]]*//p' "$BUILD_TOOLS/source.properties" 2>/dev/null | tr -d '[:space:]')"
+if [ -z "$BUILD_TOOLS_REV" ]; then
+  echo "could not read the build-tools revision from $BUILD_TOOLS/source.properties" >&2
+  exit 1
+fi
+if [ "${BUILD_TOOLS_REV%%.*}" -lt 35 ] 2>/dev/null; then
+  echo "build-tools 35+ required for 'zipalign -P' 16 KB alignment (found $BUILD_TOOLS_REV)" >&2
+  exit 1
+fi
 ANDROID_JAR="$PLATFORM_DIR/android.jar"
-if [ ! -f "$ANDROID_JAR" ] || [ ! -x "$BUILD_TOOLS/aapt2" ] || [ ! -x "$BUILD_TOOLS/d8" ]; then
-  echo "Android SDK platform or build-tools (aapt2, d8) missing under $SDK" >&2
+if [ ! -f "$ANDROID_JAR" ] || [ ! -x "$BUILD_TOOLS/aapt2" ] || [ ! -x "$BUILD_TOOLS/d8" ] \
+  || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then
+  echo "Android SDK platform or build-tools (aapt2, d8, zipalign, apksigner) missing under $SDK" >&2
   exit 1
 fi
 
@@ -285,7 +351,30 @@ generate_manifest() {
   for dir in "${AAR_MANIFEST_DIRS[@]}"; do MERGE_ARGS+=(--aar "$dir"); done
   python3 "$ROOT/scripts/merge_android_manifests.py" \
     --app "$MANIFEST_TEMPLATE_OUT" "${MERGE_ARGS[@]}" --out "$MANIFEST"
+  if [ "$PROFILE" = "debug" ]; then
+    # A debug APK is the local sideload build; mark it debuggable so adb
+    # attach/run-as work. Release APKs and the Play bundle keep the default.
+    awk '{ if (!done && sub(/<application/, "<application android:debuggable=\"true\"")) done = 1; print }' \
+      "$MANIFEST" > "$MANIFEST.debuggable"
+    mv "$MANIFEST.debuggable" "$MANIFEST"
+  fi
   echo "Manifest: versionName=$VERSION versionCode=$VERSION_CODE"
+}
+
+# Pin every staged file's mtime to SOURCE_DATE_EPOCH so the archive depends on
+# the commit, not the checkout time. Python is already a build prerequisite.
+normalize_timestamps() {
+  python3 - "$1" "$SOURCE_DATE_EPOCH" <<'PY'
+import os
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+epoch = int(sys.argv[2])
+for path in root.rglob("*"):
+    os.utime(path, (epoch, epoch), follow_symlinks=False)
+os.utime(root, (epoch, epoch))
+PY
 }
 
 compile_kotlin_and_dex() {
@@ -359,7 +448,20 @@ package_apk() {
     -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
   cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
   cp "$SO_PATH" "$OUT/apk/lib/$abi/lib${LIB_STEM}.so"
-  (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" classes.dex "lib/$abi/lib${LIB_STEM}.so")
+  normalize_timestamps "$OUT/apk"
+  # `-X` drops per-host zip extra fields. The native library must be *stored*,
+  # not deflated: zipalign can only align uncompressed entries, so a deflated
+  # lib would make `-P 16` a no-op and the APK unloadable on 16 KB-page
+  # devices. classes.dex stays deflated.
+  (cd "$OUT/apk" && zip -q -X "$OUT/unaligned.apk" classes.dex)
+  (cd "$OUT/apk" && zip -q -X -0 "$OUT/unaligned.apk" "lib/$abi/lib${LIB_STEM}.so")
+  # Assert the entry really is stored before trusting the alignment pass.
+  local method
+  method="$(unzip -v "$OUT/unaligned.apk" "lib/$abi/lib${LIB_STEM}.so" | awk 'NR > 3 && $NF ~ /\.so$/ { print $2; exit }')"
+  if [ "$method" != "Stored" ]; then
+    echo "native library is ${method:-missing} in the APK; zipalign -P 16 cannot align it" >&2
+    exit 1
+  fi
   # `-P 16` selects 16 KB page alignment of native libraries; `-p` alone is the
   # legacy 4 KB flag and its following number is byte alignment.
   "$BUILD_TOOLS/zipalign" -P 16 -f -v 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
@@ -372,6 +474,13 @@ package_apk() {
   echo "Built APK: $APK"
   echo "Debug SHA-1 for the Google OAuth client:"
   keytool -list -v -keystore "$KEYSTORE" -storepass android 2>/dev/null | sed -n 's/^[[:space:]]*SHA1:[[:space:]]*//p'
+}
+
+# Write the upload password to its 0600 file. jar/keytool both read the file,
+# so it must match however the password was supplied.
+write_upload_pass_file() {
+  (umask 077; printf '%s\n' "$1" > "$UPLOAD_PASS_FILE")
+  chmod 600 "$UPLOAD_PASS_FILE"
 }
 
 # The upload keystore is long-lived and separate from the debug key. The first
@@ -392,8 +501,7 @@ upload_keystore() {
     keytool -genkeypair -noprompt -keystore "$UPLOAD_KEYSTORE" -storepass "$pass" -keypass "$pass" \
       -alias "$UPLOAD_ALIAS" -keyalg RSA -keysize 4096 -validity 10000 \
       -dname "CN=Muninn Upload,O=Muninn,C=US" >/dev/null 2>&1
-    (umask 077; printf '%s\n' "$pass" > "$UPLOAD_PASS_FILE")
-    chmod 600 "$UPLOAD_PASS_FILE"
+    write_upload_pass_file "$pass"
     echo "WARNING: created the Play upload key at $UPLOAD_KEYSTORE" >&2
     echo "WARNING: the first AAB uploaded to Google Play locks this upload key." >&2
     echo "WARNING: back up the keystore AND $UPLOAD_PASS_FILE; losing them blocks updates." >&2
@@ -401,8 +509,14 @@ upload_keystore() {
   fi
   if [ -n "${MUNINN_UPLOAD_STOREPASS:-}" ]; then
     UPLOAD_PASS="$MUNINN_UPLOAD_STOREPASS"
+    # jarsigner reads this from the environment, so the documented override
+    # is really in effect. Keep the 0600 file in step: keytool has no `:env`
+    # form, and a later run without the variable must still open the key.
+    write_upload_pass_file "$UPLOAD_PASS"
+    JARSIGNER_PASS_ARGS=(-storepass:env MUNINN_UPLOAD_STOREPASS -keypass:env MUNINN_UPLOAD_STOREPASS)
   elif [ -f "$UPLOAD_PASS_FILE" ]; then
     UPLOAD_PASS="$(cat "$UPLOAD_PASS_FILE")"
+    JARSIGNER_PASS_ARGS=(-storepass:file "$UPLOAD_PASS_FILE" -keypass:file "$UPLOAD_PASS_FILE")
   else
     echo "upload keystore exists but $UPLOAD_PASS_FILE is missing; set MUNINN_UPLOAD_STOREPASS" >&2
     exit 1
@@ -464,6 +578,7 @@ package_bundle() {
     fi
   done
 
+  normalize_timestamps "$MODULE"
   (cd "$MODULE" && zip -q -X -r "$OUT/base.zip" .)
   echo "Building AAB with vendored bundletool 1.18.3..."
   "$JAVA_BIN" -jar "$BUNDLETOOL_JAR" build-bundle \
@@ -473,8 +588,12 @@ package_bundle() {
   AAB="$ROOT/target/android/$PKG/$PKG-$VERSION.aab"
   cp "$OUT/unsigned.aab" "$AAB"
   echo "Signing AAB with the upload key..."
-  jarsigner -keystore "$UPLOAD_KEYSTORE" -storepass:file "$UPLOAD_PASS_FILE" \
-    -keypass:file "$UPLOAD_PASS_FILE" -sigalg SHA256withRSA -digestalg SHA-256 \
+  # The pass phrases come from the environment when MUNINN_UPLOAD_STOREPASS is
+  # set (jarsigner's :env form), else from the 0600 file that upload_keystore
+  # keeps in step. `-keypass:env` uses the same variable: the upload key was
+  # generated with one password for both.
+  jarsigner -keystore "$UPLOAD_KEYSTORE" "${JARSIGNER_PASS_ARGS[@]}" \
+    -sigalg SHA256withRSA -digestalg SHA-256 \
     "$AAB" "$UPLOAD_ALIAS" >/dev/null
   jarsigner -verify -keystore "$UPLOAD_KEYSTORE" -storepass:file "$UPLOAD_PASS_FILE" \
     "$AAB" 2>/dev/null | grep -q 'jar verified' || {

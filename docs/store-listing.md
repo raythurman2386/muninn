@@ -321,19 +321,17 @@ caderno
 
 Leave blank for the first submission. For the next update, use:
 
-**EN:** This release adds a Microsoft Store package for Windows, a packaged start-at-login option,
-and fixes Windows path and file-watcher test issues.
+**EN:** This release adds the Microsoft Store package for Windows and fixes Windows path and
+file-watcher issues.
 
-**DE:** Dieses Release fügt ein Microsoft Store-Paket für Windows, eine Start-bei-Anmeldung-Option
-für das verpackte Programm und Korrekturen für Windows-Pfade und Dateiüberwachung hinzu.
+**DE:** Dieses Release fügt das Microsoft-Store-Paket für Windows hinzu und behebt Probleme mit
+Windows-Pfaden und der Dateiüberwachung.
 
-**ES:** Esta versión añade un paquete para Microsoft Store en Windows, una opción de inicio al
-iniciar sesión para la app empaquetada y correcciones de rutas y vigilancia de archivos en Windows.
+**ES:** Esta versión añade el paquete para Microsoft Store en Windows y corrige problemas de rutas
+y vigilancia de archivos en Windows.
 
-**FR:** Cette version ajoute un package Microsoft Store pour Windows, une option de démarrage à la
-connexion pour l'application empaquetée et corrige des problèmes de chemins et de surveillance de
-fichiers sous Windows.
+**FR:** Cette version ajoute le package Microsoft Store pour Windows et corrige des problèmes de
+chemins et de surveillance de fichiers sous Windows.
 
-**PT-BR:** Esta versão adiciona um pacote para a Microsoft Store no Windows, uma opção de iniciar ao
-fazer login para o app empacotado e corrige problemas de caminhos e monitoramento de arquivos no
-Windows.
+**PT-BR:** Esta versão adiciona o pacote para a Microsoft Store no Windows e corrige problemas de
+caminhos e monitoramento de arquivos no Windows.

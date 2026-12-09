@@ -134,7 +134,7 @@ yourself. Uninstall reads an install receipt and removes only those files — it
 | macOS aarch64 (Apple Silicon) | `muninn_<TAG>_macos_aarch64.tar.gz` | `sh install.sh` installs the binary only. |
 | Windows x86_64 (Microsoft Store) | [Muninn Notes in the Microsoft Store](https://apps.microsoft.com/detail/9N74QH5Q77TR) | Recommended for Windows users: a signed, one-click install with Start Menu entry and Store-managed updates. The Store re-signs the package; no manual security exception is needed. |
 | Windows x86_64 | `muninn_<TAG>_windows_x86_64.zip` | Unzip and run; **this script does not support Windows**. The exe is self-contained (no Visual C++ redistributable needed). |
-| Windows x86_64 (MSIX) | `Muninn-<VERSION>.0-x64-unsigned-store.msix` | For sideloading/testing only; locally installable with a development certificate. See [packaging/windows/README.md](packaging/windows/README.md). |
+| Windows x86_64 (MSIX) | `Muninn-<VERSION4>-x64-unsigned-store.msix` | The published Store package is unsigned by us; install the Store listing instead of sideloading this file. For local testing, unpack and re-sign it with a development certificate. See [packaging/windows/README.md](packaging/windows/README.md). |
 
 #### Try it without installing (Linux)
 
@@ -163,7 +163,10 @@ assets stay at that name on their existing release pages; only new releases use 
 The AppImage carries the same SHA-256 entry in `checksums.txt` and the same Sigstore / GitHub
 attestation verification as the other release assets. Its glibc floor follows the release build:
 **both x86_64 and aarch64 need glibc 2.35**, so Ubuntu 22.04 LTS or newer (or any distribution
-with glibc 2.35+) can run it. The in-app updater applies later AppImage releases. If you are still on v0.12.0 or earlier, download the new AppImage once by hand: the file name changed, and the old updater looks up `muninn_v<version>_linux_<arch>.AppImage`.
+with glibc 2.35+) can run it. The window is drawn with Vulkan, so the Vulkan loader and a
+working driver must be installed: `libvulkan1` plus a driver on Debian/Ubuntu,
+`vulkan-icd-loader` plus a driver on Arch. The `.deb` and AUR packages declare the loader.
+The in-app updater applies later AppImage releases. If you are still on v0.12.0 or earlier, download the new AppImage once by hand: the file name changed, and the old updater looks up `muninn_v<version>_linux_<arch>.AppImage`.
 
 Release binaries are unsigned by an Apple Developer ID or a Windows code-signing certificate, so
 Gatekeeper and SmartScreen may warn on first run. On macOS, open the binary from **System
@@ -187,7 +190,7 @@ windowing headers first:
 
 ```sh
 sudo apt-get install -y pkg-config libxcb-render0-dev libxcb-shape0-dev \
-  libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+  libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libvulkan-dev
 ```
 
 Then run against the sample vault in this repository:

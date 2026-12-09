@@ -18,6 +18,27 @@ updates:
       - dependency-name: "rune-kit"
       - dependency-name: "rune-theme-opencode"
 
+  # The marketing site has its own lockfile and is built by site.yml.
+  - package-ecosystem: npm
+    directory: "/site"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      site:
+        patterns: ["*"]
+
+  # fuzz/ is a separate workspace with its own lockfile; it does not join the
+  # product build, so it needs its own update entry.
+  - package-ecosystem: cargo
+    directory: "/fuzz"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      fuzz:
+        patterns: ["*"]
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

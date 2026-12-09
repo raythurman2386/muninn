@@ -8,6 +8,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Site checks are required in the merge queue; without this trigger the
+  # queue would never produce them and every queued PR would stall.
+  merge_group:
 
 permissions:
   contents: read
@@ -27,9 +30,9 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           cache: npm
@@ -45,13 +48,56 @@ jobs:
         working-directory: site
 
       - name: Build
+        env:
+          # The releases loader reads the live GitHub API; without a token it
+          # silently falls back to the committed snapshot, which would make
+          # the download-page assertion below test the snapshot, not the build.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run build
+
+      - name: Download page names the current release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          cargo_tag="v$(python3 -c 'import tomllib; print(tomllib.load(open("../Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          snapshot_tag=$(python3 -c 'import json; print(json.load(open("src/data/github-release-snapshot.json"))["tag"])')
+          printf 'cargo tag: %s\nsnapshot tag: %s\n' "$cargo_tag" "$snapshot_tag"
+          # The release PR bumps Cargo.toml before the tag is published, so the
+          # page may legitimately still name the previous release. Require the
+          # page to name one of those two, and report which.
+          if grep -qF "$cargo_tag" dist/download/index.html; then
+            echo "download page names $cargo_tag"
+          elif grep -qF "$snapshot_tag" dist/download/index.html; then
+            echo "download page names the published release $snapshot_tag (cargo is ahead: $cargo_tag)"
+          else
+            echo "download page names neither $cargo_tag nor $snapshot_tag" >&2
+            exit 1
+          fi
 
       - name: Privacy text
         run: npm run verify:privacy
 
       - name: CSP hashes
         run: npm run verify:csp
+
+      # Deterministic local checks over site/dist. verify:pages starts its own
+      # static server and drives the installed Chrome; Lighthouse is local and
+      # needs no network. check:links is a pure filesystem walk.
+      - name: Browser checks (privacy, 404, theme, Lighthouse)
+        run: |
+          set -eu
+          chrome=${CHROME_PATH:-}
+          if [ -z "$chrome" ]; then
+            for candidate in /usr/bin/google-chrome /usr/bin/chromium /usr/bin/chromium-browser; do
+              if [ -x "$candidate" ]; then chrome=$candidate; break; fi
+            done
+          fi
+          [ -n "$chrome" ] || { printf 'no Chrome/Chromium found for verify:pages\n' >&2; exit 1; }
+          CHROME_PATH="$chrome" npm run verify:pages
+
+      - name: Internal links
+        run: npm run check:links
 
       - name: Build output
         run: |
@@ -64,7 +110,7 @@ jobs:
     name: docker build / run / smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Build image
         run: docker build -f Dockerfile.marketing -t muninn-site:ci .

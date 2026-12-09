@@ -37,6 +37,7 @@ mod tests {
     /// | `journal.json` | `journal.json` |
     /// | `prepared.json` | `prepared.json` |
     /// | `github-blob-cache.json` | `github-blob-cache.json` |
+    /// | `drive-commits.json` | `drive-commits.json` |
     /// | `staged/<path>` | `staged/<path>` |
     /// | `checkpoints/<path>` | `checkpoints/<path>` |
     ///
@@ -52,6 +53,7 @@ mod tests {
             (state_home::JOURNAL, "journal.json"),
             (state_home::PREPARED, "prepared.json"),
             (state_home::SHA_CACHE, "github-blob-cache.json"),
+            (state_home::DRIVE_COMMITS, "drive-commits.json"),
         ];
         for (key, relative) in fixed {
             assert_eq!(key, relative, "the key is its own relative path");

@@ -102,6 +102,27 @@ grep -q 'GLIBC_2.39' "$TMP/above.out" || fail "failure did not name the policy"
 grep -qi 'drift' "$TMP/above.out" || fail "failure did not explain the runner/baseline implication"
 pass "GLIBC_2.43 above a 2.39 policy fails and names both versions"
 
+# --- ABI version symbols raise the floor like numbered needs ------------------
+ABI="$TMP/version-info-abi"
+cat > "$ABI" <<'EOF'
+Version needs section '.gnu.version_r' contains 1 entry:
+  0x0050:   Name: GLIBC_2.34  Flags: none  Version: 6
+  0x0060:   Name: GLIBC_ABI_DT_RELR  Flags: none  Version: 7
+EOF
+
+status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$ABI" \
+  run_check "$TMP/abi.out" sh "$CHECK" --binary "$BINARY" --max GLIBC_2.35)
+[ "$status" -ne 0 ] || { cat "$TMP/abi.out" >&2; fail "GLIBC_ABI_DT_RELR was accepted under a 2.35 policy"; }
+grep -q 'GLIBC_2.36' "$TMP/abi.out" || fail "ABI symbol was not mapped to glibc 2.36"
+grep -q 'GLIBC_2.35' "$TMP/abi.out" || fail "ABI failure did not name the policy"
+pass "GLIBC_ABI_DT_RELR is treated as glibc 2.36"
+
+status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$ABI" \
+  run_check "$TMP/abi-ok.out" sh "$CHECK" --binary "$BINARY" --max GLIBC_2.36)
+[ "$status" -eq 0 ] || { cat "$TMP/abi-ok.out" >&2; fail "GLIBC_ABI_DT_RELR was rejected at 2.36"; }
+grep -q 'overall maximum GLIBC_2.36' "$TMP/abi-ok.out" || fail "ABI success did not report the mapped version"
+pass "GLIBC_ABI_DT_RELR passes at a 2.36 policy"
+
 # --- no GLIBC symbols fails ---------------------------------------------------
 status=$(MUNINN_READELF="$FAKEBIN/readelf" MUNINN_FAKE_READELF_OUT="$EMPTY" \
   run_check "$TMP/empty.out" sh "$CHECK" --binary "$BINARY" --max GLIBC_2.39)

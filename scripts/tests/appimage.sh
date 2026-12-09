@@ -129,6 +129,7 @@ cmp -s "$ROOT/LICENSE" "$COPY/usr/share/licenses/muninn/LICENSE" || fail "LICENS
 grep -q 'usr/bin' "$COPY/AppRun" || fail "AppRun does not prepend usr/bin to PATH"
 grep -q 'exec muninn "\$@"' "$COPY/AppRun" || fail "AppRun does not exec muninn with arguments"
 grep -q 'MUNINN_ORIG_LD_LIBRARY_PATH_SET' "$COPY/AppRun" || fail "AppRun does not record the original LD_LIBRARY_PATH"
+grep -q 'MUNINN_APPIMAGE=\$APPIMAGE' "$COPY/AppRun" || fail "AppRun does not export the real AppImage path"
 grep -q 'muninn_host_has_xkbcommon_x11' "$COPY/AppRun" || fail "AppRun does not probe the host for libxkbcommon-x11"
 for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
   [ -f "$COPY/usr/lib/$lib" ] || fail "bundled library missing: $lib"

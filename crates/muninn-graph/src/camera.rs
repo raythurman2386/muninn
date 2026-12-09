@@ -12,8 +12,8 @@ const MAX_ZOOM: f32 = 2.4;
 /// world's centre.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
-    pub pan: [f32; 2],
-    pub zoom: f32,
+    pan: [f32; 2],
+    zoom: f32,
 }
 
 impl Default for Camera {
@@ -34,6 +34,19 @@ impl Camera {
     pub fn set(&mut self, pan: [f32; 2], zoom: f32) {
         self.pan = pan;
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    }
+
+    /// The current pan. Read-only so no caller can write a zoom outside the
+    /// camera's supported minimum and maximum behind its back.
+    #[must_use]
+    pub fn pan(&self) -> [f32; 2] {
+        self.pan
+    }
+
+    /// The current zoom, always within the camera's clamp.
+    #[must_use]
+    pub fn zoom(&self) -> f32 {
+        self.zoom
     }
 
     pub fn pan_by(&mut self, dx: f32, dy: f32) {
@@ -155,8 +168,8 @@ mod tests {
         let mut fitted = Camera::new();
         fitted.fit(bounds, view);
         let target = Camera::fitted_to(bounds, view).expect("a usable viewport");
-        assert_eq!(target.pan, fitted.pan);
-        assert_eq!(target.zoom, fitted.zoom);
+        assert_eq!(target.pan(), fitted.pan());
+        assert_eq!(target.zoom(), fitted.zoom());
         let centre = [(bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0];
         let screen = target.screen(centre);
         assert!((screen[0] - view[0] / 2.0).abs() < 1e-3);
@@ -169,12 +182,12 @@ mod tests {
         cam.set([10.0, 20.0], 0.7);
         let point = [1200.0, 900.0];
         let target = cam.focused_on(point, [900.0, 620.0], 0.9);
-        assert_eq!(target.zoom, 0.9, "below the minimum it zooms in");
+        assert_eq!(target.zoom(), 0.9, "below the minimum it zooms in");
         let screen = target.screen(point);
         assert!((screen[0] - 450.0).abs() < 1e-3);
         assert!((screen[1] - 310.0).abs() < 1e-3);
 
         cam.set([0.0, 0.0], 1.4);
-        assert_eq!(cam.focused_on(point, [900.0, 620.0], 0.9).zoom, 1.4);
+        assert_eq!(cam.focused_on(point, [900.0, 620.0], 0.9).zoom(), 1.4);
     }
 }

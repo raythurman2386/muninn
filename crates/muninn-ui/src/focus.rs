@@ -178,10 +178,13 @@ impl State {
     /// Phone layout breakpoint. A 360–430 dp phone has no room for the
     /// desktop's permanent 258 pt sidebar and five-button title bar; below
     /// 600 pt the notes list becomes a drawer and modes move to a bottom bar.
+    /// A short window on a touch device is also a phone (landscape).
     #[must_use]
     pub fn compact(&self) -> bool {
-        self.window_height.get() > 0.0 && self.window_height.get() < 480.0
-            || self.window_width.get() > 0.0 && self.window_width.get() < 600.0
+        let narrow = self.window_width.get() > 0.0 && self.window_width.get() < 600.0;
+        let short_touch =
+            self.touch.get() && self.window_height.get() > 0.0 && self.window_height.get() < 480.0;
+        narrow || short_touch
     }
 
     /// Open or close the phone's notes drawer. Closing it drops the sidebar's
@@ -192,6 +195,16 @@ impl State {
         if !self.phone_drawer {
             self.release_sidebar_fields();
         }
+    }
+
+    /// Open or close the phone's note-links bottom sheet. It is the compact
+    /// fallback for the Links rail, which has no room below 980 pt.
+    pub fn toggle_links_sheet(&mut self) {
+        self.links_sheet = !self.links_sheet;
+    }
+
+    pub fn close_links_sheet(&mut self) {
+        self.links_sheet = false;
     }
 
     /// Dismiss the phone notes drawer when a press on it opens another page.

@@ -16,12 +16,20 @@
 //!   checksum is fatal.
 //! - The Sigstore policy is the installer's: cosign first (bundle on
 //!   `checksums.txt`, workflow identity and GitHub's OIDC issuer), then `gh
-//!   attestation verify`. A missing or failing verifier is a [`SignatureStatus::Warning`],
-//!   never fatal. No user token is passed to either tool.
+//!   attestation verify`. No verifier at all is a [`SignatureStatus::Warning`];
+//!   a verifier that is installed but fails is fatal. No user token is passed
+//!   to either tool.
+//! - Release assets are mutable: a tag is immutable, but a rerun may replace
+//!   the files behind it. That is why the checksum is mandatory and a present
+//!   verifier must succeed rather than warn.
 //! - Files are replaced by writing a staging file beside the target, syncing
-//!   it and renaming over the target. Only the binary, the receipt-listed
-//!   desktop/icons and one rollback copy are written: never `~/.config/muninn`,
-//!   sync state or a vault.
+//!   it and renaming over the target. Staging uses `create_new` so a
+//!   pre-created symlink cannot redirect the write. Only the binary, the
+//!   receipt-listed desktop/icons and one rollback copy are written: never
+//!   `~/.config/muninn`, sync state or a vault.
+//! - The staged binary must answer `--version` before the rename. A pending
+//!   marker lets the next launch restore `muninn.previous` when the new build
+//!   never reaches its first visible frame.
 //!
 //! The hosts that need network access ([`Downloader`]) and the hosts that need
 //! a real installation are kept apart from the pure pieces ([`plan`],
@@ -71,6 +79,18 @@ const CHECKSUMS_MAX_BYTES: usize = 64 * 1024;
 /// Cap on the Sigstore bundle: 1 MiB. Certificates and a log entry fit well
 /// inside it.
 const BUNDLE_MAX_BYTES: usize = 1024 * 1024;
+
+/// Cap on the total uncompressed bytes of archive entries Muninn skips.
+/// Known entries have their own caps; this stops a small skipped-entry zip
+/// bomb from expanding without bound.
+const SKIPPED_MAX_BYTES: u64 = ARCHIVE_MAX_BYTES as u64;
+
+/// How long the staged binary gets to answer `--version`.
+const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The marker written after a successful rename and removed once the new
+/// build shows its first window.
+const PENDING_NAME: &str = "pending";
 
 /// How long a verifier may run before it is killed: 30 seconds. A stuck
 /// `cosign` or `gh` must not hang the update.
@@ -138,6 +158,10 @@ pub enum UpdateError {
     },
     /// The archive is not the expected release archive.
     Archive(String),
+    /// A verifier is installed and could not verify the release. Fatal.
+    Signature(String),
+    /// The staged binary did not start or did not report the expected version.
+    HealthCheck(String),
     /// This installation does not have the layout an update needs.
     Layout(String),
     /// The install receipt is missing, malformed or unsafe.
@@ -181,6 +205,18 @@ impl std::fmt::Display for UpdateError {
             ),
             Self::Archive(detail) => {
                 write!(formatter, "the release archive is not usable: {detail}")
+            }
+            Self::Signature(detail) => {
+                write!(
+                    formatter,
+                    "the release signature could not be verified: {detail}"
+                )
+            }
+            Self::HealthCheck(detail) => {
+                write!(
+                    formatter,
+                    "the new binary failed its health check: {detail}"
+                )
             }
             Self::Layout(detail) => {
                 write!(
@@ -471,6 +507,7 @@ pub fn read_receipt(layout: &Layout) -> Result<Vec<PathBuf>, UpdateError> {
         .ok_or_else(|| {
             UpdateError::Receipt("the install prefix is not a normal path".to_owned())
         })?;
+    let prefix_path = layout.prefix.as_deref().expect("checked above");
     let text = match fs::read_to_string(receipt_path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
@@ -493,7 +530,7 @@ pub fn read_receipt(layout: &Layout) -> Result<Vec<PathBuf>, UpdateError> {
                 "'{line}' is not a normalized absolute path (relative paths and '..' are refused)"
             ))
         })?;
-        if !entry.is_absolute() || normalized == prefix || !normalized.starts_with(&prefix) {
+        if !within_prefix(entry, prefix_path) {
             return Err(UpdateError::Receipt(format!(
                 "'{line}' is outside the install prefix {}",
                 prefix.display()
@@ -536,6 +573,40 @@ fn same_file(left: &Path, right: &Path) -> bool {
     match (fs::canonicalize(left), fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
         _ => normalize(left) == normalize(right),
+    }
+}
+
+/// Resolve a path for comparison: the whole path when it exists, otherwise
+/// its canonical parent plus the final name. `None` when even the parent does
+/// not resolve.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if let Ok(real) = fs::canonicalize(path) {
+        return Some(real);
+    }
+    let parent = path.parent()?;
+    let name = path.file_name()?;
+    fs::canonicalize(parent).ok().map(|real| real.join(name))
+}
+
+/// Whether `entry` is strictly inside `prefix`, accepting a symlinked HOME or
+/// prefix. The lexical check is the write boundary; the canonical check is
+/// what makes an install through a symlinked path updatable.
+fn within_prefix(entry: &Path, prefix: &Path) -> bool {
+    if !entry.is_absolute() {
+        return false;
+    }
+    let (Some(entry), Some(prefix)) = (normalize(entry), normalize(prefix)) else {
+        return false;
+    };
+    if entry == prefix {
+        return false;
+    }
+    if entry.starts_with(&prefix) {
+        return true;
+    }
+    match (resolved(&entry), resolved(&prefix)) {
+        (Some(entry), Some(prefix)) => entry != prefix && entry.starts_with(prefix),
+        _ => false,
     }
 }
 
@@ -722,13 +793,13 @@ fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The signature result. A bad checksum is always fatal; this only softens a
-/// missing or failing verifier into a warning.
+/// The signature result. A bad checksum is always fatal; a verifier that is
+/// absent is a warning, while a verifier that is installed and fails is fatal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignatureStatus {
     /// A verifier checked the release.
     Verified,
-    /// No verifier was found, or it failed. The checksum still passed.
+    /// No verifier was found. The checksum still passed.
     Warning(String),
 }
 
@@ -772,20 +843,21 @@ fn is_executable(path: &Path) -> bool {
 /// Verify the release signature with the same policy as `install.sh`.
 ///
 /// cosign is preferred and needs the bundle. `gh attestation verify` is the
-/// fallback. No verifier, or a failing one, is a [`SignatureStatus::Warning`]:
-/// only the checksum is mandatory.
+/// fallback. No verifier is a [`SignatureStatus::Warning`] because only the
+/// checksum is mandatory; a verifier that is installed but fails (including a
+/// missing bundle or a timeout) is [`UpdateError::Signature`] and aborts the
+/// update.
 ///
 /// `checksums_path` and `archive_path` must be real files; `bundle_path` is
 /// `Some` only when the caller downloaded it. Neither tool is passed a token:
 /// `GH_TOKEN`, `GITHUB_TOKEN` and `GH_ENTERPRISE_TOKEN` are removed from the
 /// child environment.
-#[must_use]
 pub fn verify_signature(
     verifiers: &Verifiers,
     checksums_path: &Path,
     archive_path: &Path,
     bundle_path: Option<&Path>,
-) -> SignatureStatus {
+) -> Result<SignatureStatus, UpdateError> {
     verify_signature_with_timeout(
         verifiers,
         checksums_path,
@@ -801,13 +873,12 @@ fn verify_signature_with_timeout(
     archive_path: &Path,
     bundle_path: Option<&Path>,
     timeout: Duration,
-) -> SignatureStatus {
+) -> Result<SignatureStatus, UpdateError> {
     if let Some(cosign) = verifiers.cosign.as_deref() {
         let Some(bundle) = bundle_path else {
-            return SignatureStatus::Warning(
-                "cosign is installed but the Sigstore bundle was not downloaded, so the signature was not checked"
-                    .to_owned(),
-            );
+            return Err(UpdateError::Signature(
+                "cosign is installed but the Sigstore bundle was not downloaded".to_owned(),
+            ));
         };
         let checksums = checksums_path.to_string_lossy().into_owned();
         let bundle = bundle.to_string_lossy().into_owned();
@@ -826,11 +897,11 @@ fn verify_signature_with_timeout(
             timeout,
         );
         if ok {
-            return SignatureStatus::Verified;
+            return Ok(SignatureStatus::Verified);
         }
-        return SignatureStatus::Warning(format!(
-            "cosign could not verify the release signature; the SHA-256 checksum matched: {log}"
-        ));
+        return Err(UpdateError::Signature(format!(
+            "cosign could not verify the release signature: {log}"
+        )));
     }
     if let Some(gh) = verifiers.gh.as_deref() {
         let archive = archive_path.to_string_lossy().into_owned();
@@ -840,16 +911,16 @@ fn verify_signature_with_timeout(
             timeout,
         );
         if ok {
-            return SignatureStatus::Verified;
+            return Ok(SignatureStatus::Verified);
         }
-        return SignatureStatus::Warning(format!(
-            "gh could not verify the release attestation; the SHA-256 checksum matched: {log}"
-        ));
+        return Err(UpdateError::Signature(format!(
+            "gh could not verify the release attestation: {log}"
+        )));
     }
-    SignatureStatus::Warning(
+    Ok(SignatureStatus::Warning(
         "no cosign or gh was found, so the release signature was not checked; the SHA-256 checksum matched"
             .to_owned(),
-    )
+    ))
 }
 
 /// Run one verifier without letting it hang the update.
@@ -994,6 +1065,14 @@ pub fn extract(bytes: &[u8], plan: &UpdatePlan) -> Result<ArchivePayload, Update
 }
 
 fn extract_tarball(bytes: &[u8], plan: &UpdatePlan) -> Result<ArchivePayload, UpdateError> {
+    extract_tarball_with_limit(bytes, plan, SKIPPED_MAX_BYTES)
+}
+
+fn extract_tarball_with_limit(
+    bytes: &[u8],
+    plan: &UpdatePlan,
+    skipped_limit: u64,
+) -> Result<ArchivePayload, UpdateError> {
     let root = format!("muninn_v{}_{}", plan.version, plan.platform);
     let mut archive = tar::Archive::new(GzDecoder::new(bytes));
     let entries = archive
@@ -1001,6 +1080,7 @@ fn extract_tarball(bytes: &[u8], plan: &UpdatePlan) -> Result<ArchivePayload, Up
         .map_err(|error| UpdateError::Archive(format!("cannot read the tar stream: {error}")))?;
     let mut payload = ArchivePayload::default();
     let mut binary_entries = 0usize;
+    let mut skipped_bytes = 0u64;
 
     for entry in entries {
         let mut entry = entry
@@ -1085,10 +1165,27 @@ fn extract_tarball(bytes: &[u8], plan: &UpdatePlan) -> Result<ArchivePayload, Up
             _ => {
                 // README, CHANGELOG and the sample vault are not installed.
                 // Drain the entry so the tar stream stays positioned, but never
-                // keep its bytes.
-                io::copy(&mut entry, &mut io::sink()).map_err(|error| {
-                    UpdateError::Archive(format!("cannot skip '{name}': {error}"))
-                })?;
+                // keep its bytes. The header size is checked first and the
+                // running total is capped, so a zip bomb of skipped entries
+                // cannot expand without bound.
+                let remaining = skipped_limit.saturating_sub(skipped_bytes);
+                if entry.size() > remaining {
+                    return Err(UpdateError::TooLarge {
+                        what: "the skipped archive entries",
+                        limit: skipped_limit as usize,
+                    });
+                }
+                let copied = io::copy(&mut entry.by_ref().take(remaining + 1), &mut io::sink())
+                    .map_err(|error| {
+                        UpdateError::Archive(format!("cannot skip '{name}': {error}"))
+                    })?;
+                if copied > remaining {
+                    return Err(UpdateError::TooLarge {
+                        what: "the skipped archive entries",
+                        limit: skipped_limit as usize,
+                    });
+                }
+                skipped_bytes += copied;
             }
         }
     }
@@ -1212,6 +1309,14 @@ pub fn apply(
     // atomic replacement. A failure here leaves the old binary untouched.
     let staged = stage_binary(&layout.binary, &payload.binary)?;
 
+    // The new build must at least answer `--version` before it replaces a
+    // working binary. A broken architecture, missing loader or truncated
+    // payload fails here with the old binary still in place.
+    if let Err(error) = health_check(&staged, &plan.version) {
+        let _ = fs::remove_file(&staged);
+        return Err(error);
+    }
+
     // One rollback copy. A failure here aborts before anything is replaced.
     let previous = match backup_binary(&layout.binary, state_home) {
         Ok(previous) => previous,
@@ -1228,8 +1333,17 @@ pub fn apply(
     if let Some(directory) = layout.binary.parent() {
         sync_directory(directory);
     }
-
     let mut warning = None;
+    // If this build never reaches its first visible frame, the next launch
+    // sees the marker and restores `muninn.previous`.
+    if let Err(error) = write_pending(state_home, &plan.version) {
+        // The binary is already installed; report the missing rollback marker
+        // rather than pretending it is there.
+        warning = Some(format!(
+            "muninn {} was installed, but the rollback marker could not be written: {error}",
+            plan.version
+        ));
+    }
     if plan.method == InstallMethod::Tarball {
         for (destination, bytes, label) in [
             (
@@ -1302,7 +1416,7 @@ fn validate_receipt(receipt: &[PathBuf], prefix: &Path, binary: &Path) -> Result
                 entry.display()
             ))
         })?;
-        if !entry.is_absolute() || normalized == prefix || !normalized.starts_with(&prefix) {
+        if !within_prefix(entry, &prefix) {
             return Err(UpdateError::Receipt(format!(
                 "'{}' is outside the install prefix {}",
                 entry.display(),
@@ -1331,9 +1445,9 @@ fn stage_binary(target: &Path, bytes: &[u8]) -> Result<PathBuf, UpdateError> {
     let directory = target
         .parent()
         .ok_or_else(|| UpdateError::Layout("the binary has no parent directory".to_owned()))?;
-    let staged = staging_path(directory);
+    let (staged, mut file) = create_staging_file(directory)
+        .map_err(|source| io_failure("stage the update", directory, source))?;
     let result = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&staged)?;
         file.write_all(bytes)?;
         file.flush()?;
         set_mode(&staged, 0o755)?;
@@ -1355,6 +1469,146 @@ fn backup_binary(binary: &Path, state_home: &Path) -> Result<PathBuf, UpdateErro
     copy_atomic(binary, &previous, 0o755)
         .map_err(|source| io_failure("back up the current binary", &previous, source))?;
     Ok(previous)
+}
+
+/// Run the staged binary's `--version` and require the planned version.
+fn health_check(staged: &Path, version: &str) -> Result<(), UpdateError> {
+    let (ok, log) = run_verifier_with_timeout(staged, &["--version"], HEALTH_CHECK_TIMEOUT);
+    if !ok {
+        return Err(UpdateError::HealthCheck(if log.is_empty() {
+            "the new binary did not exit successfully".to_owned()
+        } else {
+            log
+        }));
+    }
+    if !log.contains(version) {
+        return Err(UpdateError::HealthCheck(format!(
+            "the new binary did not report version {version}: {log}"
+        )));
+    }
+    Ok(())
+}
+
+/// Where the post-update launch marker lives below `state_home`.
+fn pending_path(state_home: &Path) -> PathBuf {
+    state_home.join("update").join(PENDING_NAME)
+}
+
+/// Write the launch marker as `<version>` and zero attempts.
+fn write_pending(state_home: &Path, version: &str) -> Result<(), UpdateError> {
+    write_pending_attempts(state_home, version, 0)
+}
+
+fn write_pending_attempts(
+    state_home: &Path,
+    version: &str,
+    attempts: u8,
+) -> Result<(), UpdateError> {
+    let path = pending_path(state_home);
+    let directory = path.parent().expect("pending path has a parent");
+    fs::create_dir_all(directory)
+        .map_err(|source| io_failure("create the update state directory", directory, source))?;
+    write_atomic(&path, format!("{version}\n{attempts}\n").as_bytes(), 0o600)
+        .map_err(|source| io_failure("write the update launch marker", &path, source))
+}
+
+/// The result of checking the post-update launch marker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    /// Nothing to do, or this is the new build's first launch.
+    Ok,
+    /// The new build did not reach its first window on the previous launch;
+    /// `muninn.previous` was restored over the executable.
+    RolledBack {
+        /// The version that was restored.
+        version: String,
+    },
+}
+
+/// Record that the newly installed build reached a visible window, so a later
+/// launch must not roll it back.
+pub fn confirm_pending_launch(state_home: &Path) {
+    let _ = fs::remove_file(pending_path(state_home));
+}
+
+/// Check the marker `apply` left behind.
+///
+/// The first launch of a new build records one attempt and continues. If the
+/// marker still says one attempt on a later launch, the previous build never
+/// reached its first visible frame: copy `muninn.previous` back over `exe` and
+/// report [`LaunchOutcome::RolledBack`].
+pub fn recover_pending(
+    state_home: &Path,
+    running_version: &str,
+    exe: &Path,
+) -> Result<LaunchOutcome, UpdateError> {
+    let marker = pending_path(state_home);
+    let text = match fs::read_to_string(&marker) {
+        Ok(text) => text,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(LaunchOutcome::Ok),
+        Err(source) => return Err(io_failure("read the update launch marker", &marker, source)),
+    };
+    let mut lines = text.lines();
+    let Some(version) = lines.next().map(str::trim).filter(|line| !line.is_empty()) else {
+        let _ = fs::remove_file(&marker);
+        return Ok(LaunchOutcome::Ok);
+    };
+    if version != running_version {
+        // A different build is running (a manual rollback, or a later update).
+        let _ = fs::remove_file(&marker);
+        return Ok(LaunchOutcome::Ok);
+    }
+    let attempts = lines
+        .next()
+        .and_then(|line| line.trim().parse::<u8>().ok())
+        .unwrap_or(0);
+    if attempts == 0 {
+        write_pending_attempts(state_home, version, 1)?;
+        return Ok(LaunchOutcome::Ok);
+    }
+    let previous = state_home.join("update").join(PREVIOUS_NAME);
+    if !previous.is_file() {
+        let _ = fs::remove_file(&marker);
+        return Err(UpdateError::Layout(format!(
+            "the previous binary is missing at {}",
+            previous.display()
+        )));
+    }
+    copy_atomic(&previous, exe, 0o755)
+        .map_err(|source| io_failure("restore the previous binary", exe, source))?;
+    let _ = fs::remove_file(&marker);
+    Ok(LaunchOutcome::RolledBack {
+        version: version.to_owned(),
+    })
+}
+
+fn directory_writable(directory: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::metadata(directory)
+            .is_ok_and(|metadata| metadata.is_dir() && metadata.permissions().mode() & 0o222 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        false
+    }
+}
+
+/// Whether this installation can replace its own binary here.
+///
+/// Updating a system prefix such as `/usr/local` as a normal user must keep
+/// the package-manager or `install.sh` path instead of offering an Update
+/// button that fails after the download.
+pub fn target_is_writable(method: InstallMethod, exe: &Path, appimage: Option<&Path>) -> bool {
+    let Ok(layout) = layout_for(method, exe, appimage) else {
+        return false;
+    };
+    let Some(directory) = layout.binary.parent() else {
+        return false;
+    };
+    directory_writable(directory)
 }
 
 /// Rewrite the receipt only when the installed set differs from what is on
@@ -1394,9 +1648,8 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let directory = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
-    let staged = staging_path(directory);
+    let (staged, mut file) = create_staging_file(directory)?;
     let result = (|| {
-        let mut file = fs::File::create(&staged)?;
         file.write_all(bytes)?;
         file.flush()?;
         set_mode(&staged, mode)?;
@@ -1418,10 +1671,9 @@ fn copy_atomic(source: &Path, destination: &Path, mode: u32) -> io::Result<()> {
     let directory = destination.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
-    let staged = staging_path(directory);
+    let (staged, mut to) = create_staging_file(directory)?;
     let result = (|| {
         let mut from = fs::File::open(source)?;
-        let mut to = fs::File::create(&staged)?;
         io::copy(&mut from, &mut to)?;
         to.flush()?;
         set_mode(&staged, mode)?;
@@ -1441,6 +1693,33 @@ fn staging_path(directory: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     directory.join(format!(".muninn-update-{}-{id}", std::process::id()))
+}
+
+/// Create a staging file without following a pre-created symlink.
+///
+/// `create_new` is `O_CREAT | O_EXCL`: it fails when the name exists, even as
+/// a symlink, so an attacker cannot redirect the write. The caller retries
+/// another candidate name on `AlreadyExists`.
+fn create_new_staging_file(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn create_staging_file(directory: &Path) -> io::Result<(PathBuf, fs::File)> {
+    for _ in 0..64 {
+        let path = staging_path(directory);
+        match create_new_staging_file(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "every staging candidate name already exists",
+    ))
 }
 
 #[cfg(unix)]
@@ -1503,8 +1782,10 @@ pub enum Phase {
 ///
 /// This is what the UI's Update action will run on a worker thread; it reports
 /// each [`Phase`] before starting it. The pure pieces stay public so tests (and
-/// any future caller) can work offline. A failed signature becomes
-/// [`Applied::warning`], never an error.
+/// any future caller) can work offline. A verifier that is absent becomes
+/// [`Applied::warning`]; a verifier that is installed and fails aborts before
+/// the download is unpacked. The target directory is checked before the
+/// download starts, so an unwritable system install fails immediately.
 #[allow(clippy::too_many_arguments)]
 pub fn perform(
     update: &AvailableUpdate,
@@ -1518,6 +1799,12 @@ pub fn perform(
 ) -> Result<Applied, UpdateError> {
     let plan = plan(update, current)?;
     let layout = layout_for(plan.method, exe, appimage)?;
+    if !target_is_writable(plan.method, exe, appimage) {
+        return Err(UpdateError::Layout(
+            "the install directory is not writable; update with install.sh, your package manager, or an administrator"
+                .to_owned(),
+        ));
+    }
     let receipt = if plan.method == InstallMethod::Tarball {
         read_receipt(&layout)?
     } else {
@@ -1532,8 +1819,8 @@ pub fn perform(
     let work = WorkDir::create()?;
     let checksums_path = work.write("checksums.txt", fetched.checksums.as_bytes())?;
     let archive_path = work.write(&fetched.asset, &fetched.archive)?;
-    // Same policy as `install.sh`: a bundle that cannot be fetched is a
-    // signature warning, not a failed update. The checksum already passed.
+    // A cosign install must be able to fetch its bundle: verify_signature
+    // fails closed when cosign is present and the bundle is missing.
     let bundle_path = if verifiers.cosign.is_some() {
         match downloader.fetch_bundle(&plan) {
             Ok(bundle) => Some(work.write("checksums.txt.sigstore.json", &bundle)?),
@@ -1547,7 +1834,7 @@ pub fn perform(
         &checksums_path,
         &archive_path,
         bundle_path.as_deref(),
-    );
+    )?;
 
     progress(Phase::Extracting);
     let payload = extract(&fetched.archive, &plan)?;
@@ -1648,6 +1935,7 @@ mod tests {
             version: version.to_owned(),
             url: format!("https://github.com/raythurman2386/muninn/releases/tag/v{version}"),
             method,
+            writable: true,
             etag: None,
         }
     }
@@ -2001,6 +2289,31 @@ mod tests {
         assert_eq!(receipt, vec![real]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_receipt_is_accepted_through_a_symlinked_prefix() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new("receipt-prefix-link");
+        let real_prefix = tmp.join("real-prefix");
+        let linked_prefix = tmp.join("linked-prefix");
+        let real_binary = real_prefix.join("bin/muninn");
+        fs::create_dir_all(real_binary.parent().expect("bin dir")).expect("create bin");
+        fs::write(&real_binary, b"binary").expect("write binary");
+        symlink(&real_prefix, &linked_prefix).expect("symlink prefix");
+
+        // The running copy is reached through the link, while the receipt
+        // names the real directory install.sh resolved when it wrote it.
+        let layout = layout_for(
+            InstallMethod::Tarball,
+            &linked_prefix.join("bin/muninn"),
+            None,
+        )
+        .expect("layout");
+        write_receipt(&layout, &[&real_binary]);
+        let receipt = read_receipt(&layout).expect("a symlinked prefix is not outside itself");
+        assert_eq!(receipt, vec![real_binary]);
+    }
+
     const CHECKSUMS: &str = "\
 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  muninn_v0.10.0_linux_x86_64.tar.gz
 fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0_linux_aarch64.tar.gz
@@ -2257,11 +2570,72 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
     }
 
     #[test]
+    fn skipped_entries_are_capped_so_a_zip_bomb_cannot_expand() {
+        let plan = tarball_plan("linux_x86_64");
+        let root = "muninn_v0.10.0_linux_x86_64";
+        let archive = build_archive(&[
+            Fixture::file(format!("{root}/muninn"), b"binary"),
+            Fixture::file(format!("{root}/README.md"), vec![0u8; 4096]),
+        ]);
+        // The real cap is 256 MiB; the fixture uses a tiny limit so the test
+        // stays fast and does not need to build a 256 MiB tar.
+        let error = extract_tarball_with_limit(&archive, &plan, 1024)
+            .expect_err("a skipped entry over the cap must abort");
+        assert!(matches!(error, UpdateError::TooLarge { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_skipped_entry_under_the_cap_is_drained() {
+        let plan = tarball_plan("linux_x86_64");
+        let root = "muninn_v0.10.0_linux_x86_64";
+        let archive = build_archive(&[
+            Fixture::file(format!("{root}/muninn"), b"binary"),
+            Fixture::file(format!("{root}/README.md"), vec![0u8; 512]),
+        ]);
+        let payload =
+            extract_tarball_with_limit(&archive, &plan, 1024).expect("a small skip is fine");
+        assert_eq!(payload.binary, b"binary");
+    }
+
+    #[test]
     fn an_appimage_is_its_own_payload() {
         let payload = extract(b"appimage bytes", &appimage_plan()).expect("extract");
         assert_eq!(payload.binary, b"appimage bytes");
         assert!(payload.desktop.is_none());
         assert!(payload.license.is_none());
+    }
+
+    /// A staged binary the health check can actually run. Only the Unix
+    /// health-check fixture uses these helpers.
+    #[allow(dead_code)]
+    fn runnable_binary(version: &str) -> Vec<u8> {
+        format!("#!/bin/sh\nprintf 'muninn {version}\\n'\n").into_bytes()
+    }
+
+    /// A staged binary that starts but fails, for the health-check test.
+    #[allow(dead_code)]
+    fn broken_binary() -> Vec<u8> {
+        b"#!/bin/sh\nexit 1\n".to_vec()
+    }
+
+    #[cfg(unix)]
+    fn apply_one(
+        layout: &Layout,
+        receipt: &[PathBuf],
+        binary: Vec<u8>,
+        state: &Path,
+    ) -> Result<Applied, UpdateError> {
+        let payload = ArchivePayload {
+            binary,
+            ..ArchivePayload::default()
+        };
+        apply(
+            layout,
+            receipt,
+            &payload,
+            &tarball_plan("linux_x86_64"),
+            state,
+        )
     }
 
     #[cfg(unix)]
@@ -2293,8 +2667,9 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
         let receipt_path = layout.receipt.clone().expect("receipt path");
         let before = fs::read(&receipt_path).expect("read receipt");
         let state = tmp.join("state");
+        let new_binary = runnable_binary("0.10.0");
         let payload = ArchivePayload {
-            binary: b"new binary".to_vec(),
+            binary: new_binary.clone(),
             ..ArchivePayload::default()
         };
 
@@ -2306,7 +2681,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
             &state,
         )
         .expect("apply");
-        assert_eq!(fs::read(&binary).expect("binary"), b"new binary");
+        assert_eq!(fs::read(&binary).expect("binary"), new_binary);
         assert_eq!(mode_of(&binary), 0o755);
         let previous = state.join("update/muninn.previous");
         assert_eq!(fs::read(&previous).expect("previous"), b"old binary");
@@ -2335,7 +2710,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
         let receipt = read_receipt(&layout).expect("receipt");
         let state = tmp.join("state");
         let payload = ArchivePayload {
-            binary: b"new binary".to_vec(),
+            binary: runnable_binary("0.10.0"),
             desktop: Some(b"new desktop".to_vec()),
             png: Some(b"new png".to_vec()),
             svg: Some(b"new svg".to_vec()),
@@ -2372,7 +2747,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
         tampered.push(outside.clone());
         let state = tmp.join("state");
         let payload = ArchivePayload {
-            binary: b"new binary".to_vec(),
+            binary: runnable_binary("0.10.0"),
             ..ArchivePayload::default()
         };
 
@@ -2399,7 +2774,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
         duplicated.push(binary.clone());
         let state = tmp.join("state");
         let payload = ArchivePayload {
-            binary: b"new binary".to_vec(),
+            binary: runnable_binary("0.10.0"),
             ..ArchivePayload::default()
         };
 
@@ -2441,7 +2816,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
 
         let state = tmp.join("state");
         let payload = ArchivePayload {
-            binary: b"new binary".to_vec(),
+            binary: runnable_binary("0.10.0"),
             ..ArchivePayload::default()
         };
         let result = apply(
@@ -2471,13 +2846,14 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
         let layout =
             layout_for(InstallMethod::AppImage, &appimage, Some(&appimage)).expect("layout");
         let state = tmp.join("state");
+        let new_appimage = runnable_binary("0.10.0");
         let payload = ArchivePayload {
-            binary: b"new appimage".to_vec(),
+            binary: new_appimage.clone(),
             ..ArchivePayload::default()
         };
 
         let applied = apply(&layout, &[], &payload, &appimage_plan(), &state).expect("apply");
-        assert_eq!(fs::read(&appimage).expect("appimage"), b"new appimage");
+        assert_eq!(fs::read(&appimage).expect("appimage"), new_appimage);
         assert_eq!(mode_of(&appimage), 0o755);
         let previous = state.join("update/muninn.previous");
         assert_eq!(fs::read(&previous).expect("previous"), b"old appimage");
@@ -2507,7 +2883,7 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
 
         let state = tmp.join("home/.local/state");
         let payload = ArchivePayload {
-            binary: b"new binary".to_vec(),
+            binary: runnable_binary("0.10.0"),
             ..ArchivePayload::default()
         };
         apply(
@@ -2542,11 +2918,129 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_staged_binary_that_cannot_start_leaves_the_old_one_intact() {
+        let tmp = TempDir::new("apply-health");
+        let (layout, _prefix, binary) = tarball_install(&tmp);
+        write_receipt(&layout, &[&binary]);
+        let receipt = read_receipt(&layout).expect("receipt");
+        let state = tmp.join("state");
+
+        let error = apply_one(&layout, &receipt, broken_binary(), &state)
+            .expect_err("a binary that fails --version must not be installed");
+        assert!(matches!(error, UpdateError::HealthCheck(_)), "{error:?}");
+        assert_eq!(fs::read(&binary).expect("binary"), b"old binary");
+        assert!(!state.join("update/muninn.previous").exists());
+        assert!(!state.join("update/pending").exists());
+        assert!(no_staging_files(binary.parent().expect("bin dir")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_new_build_is_rolled_back_on_the_next_launch() {
+        let tmp = TempDir::new("rollback");
+        let exe = tmp.join("bin/muninn");
+        fs::create_dir_all(exe.parent().expect("bin dir")).expect("create bin");
+        fs::write(&exe, b"new build").expect("write new build");
+        let state = tmp.join("state");
+        let update = state.join("update");
+        fs::create_dir_all(&update).expect("update dir");
+        fs::write(update.join("muninn.previous"), b"old build").expect("previous");
+        write_pending(&state, "0.10.0").expect("pending marker");
+
+        // First launch records the attempt and keeps the new build.
+        assert_eq!(
+            recover_pending(&state, "0.10.0", &exe).expect("first launch"),
+            LaunchOutcome::Ok
+        );
+        assert_eq!(fs::read(&exe).expect("exe"), b"new build");
+
+        // The marker still says one attempt, so the new build never confirmed
+        // a window: restore the previous binary.
+        assert_eq!(
+            recover_pending(&state, "0.10.0", &exe).expect("rollback"),
+            LaunchOutcome::RolledBack {
+                version: "0.10.0".to_owned()
+            }
+        );
+        assert_eq!(fs::read(&exe).expect("exe"), b"old build");
+        assert!(!update.join("pending").exists());
+        assert_eq!(mode_of(&exe), 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confirming_a_launch_removes_the_pending_marker() {
+        let tmp = TempDir::new("confirm-launch");
+        let state = tmp.join("state");
+        write_pending(&state, "0.10.0").expect("pending marker");
+        assert!(state.join("update/pending").is_file());
+        confirm_pending_launch(&state);
+        assert!(!state.join("update/pending").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_creation_does_not_follow_a_symlink() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new("staging-symlink");
+        let target = tmp.join("target");
+        fs::write(&target, b"do not touch").expect("target");
+        let link = tmp.join(".muninn-update-symlink");
+        symlink(&target, &link).expect("symlink");
+
+        let error = create_new_staging_file(&link).expect_err("an existing symlink is refused");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("metadata")
+                .file_type()
+                .is_symlink(),
+            "the symlink itself is still there"
+        );
+        assert_eq!(fs::read(&target).expect("target"), b"do not touch");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_writable_target_directory_offers_an_in_place_update() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = TempDir::new("writable");
+        let (layout, prefix, binary) = tarball_install(&tmp);
+        assert!(target_is_writable(InstallMethod::Tarball, &binary, None));
+        let bin_dir = layout.binary.parent().expect("bin dir");
+        let mut permissions = fs::metadata(bin_dir).expect("metadata").permissions();
+        permissions.set_mode(0o555);
+        fs::set_permissions(bin_dir, permissions).expect("chmod read-only");
+        assert!(!target_is_writable(InstallMethod::Tarball, &binary, None));
+        let mut permissions = fs::metadata(bin_dir).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(bin_dir, permissions).expect("chmod writable");
+        assert!(target_is_writable(
+            InstallMethod::Tarball,
+            &prefix.join("bin/muninn"),
+            None
+        ));
+    }
+
+    #[cfg(unix)]
     fn fake_verifier(directory: &Path, name: &str, script: &str) -> PathBuf {
         let path = directory.join(name);
         fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("write fake verifier");
         set_mode(&path, 0o755).expect("chmod fake verifier");
         path
+    }
+
+    /// A fake verifier that records its arguments and succeeds.
+    #[cfg(unix)]
+    fn recording_verifier(fixture: &SignatureFixture, name: &str) -> (PathBuf, PathBuf) {
+        let marker = fixture.directory.path().join(format!("{name}-args"));
+        let script = format!("printf '%s\\n' \"$@\" > '{}'\nexit 0", marker.display());
+        (
+            fake_verifier(fixture.directory.path(), name, &script),
+            marker,
+        )
     }
 
     #[cfg(unix)]
@@ -2575,18 +3069,42 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
                 bundle,
             }
         }
+
+        fn verify(
+            &self,
+            verifiers: &Verifiers,
+            bundle: bool,
+        ) -> Result<SignatureStatus, UpdateError> {
+            verify_signature(
+                verifiers,
+                &self.checksums,
+                &self.archive,
+                bundle.then_some(self.bundle.as_path()),
+            )
+        }
+
+        fn verify_with_timeout(
+            &self,
+            verifiers: &Verifiers,
+            timeout: Duration,
+        ) -> Result<SignatureStatus, UpdateError> {
+            verify_signature_with_timeout(
+                verifiers,
+                &self.checksums,
+                &self.archive,
+                Some(&self.bundle),
+                timeout,
+            )
+        }
     }
 
     #[cfg(unix)]
     #[test]
     fn no_verifier_is_a_warning() {
         let fixture = SignatureFixture::new();
-        let status = verify_signature(
-            &Verifiers::default(),
-            &fixture.checksums,
-            &fixture.archive,
-            Some(&fixture.bundle),
-        );
+        let status = fixture
+            .verify(&Verifiers::default(), true)
+            .expect("no verifier is only a warning");
         assert!(matches!(status, SignatureStatus::Warning(_)), "{status:?}");
     }
 
@@ -2594,18 +3112,12 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
     #[test]
     fn a_fake_cosign_success_is_verified_with_the_installer_policy() {
         let fixture = SignatureFixture::new();
-        let marker = fixture.directory.join("cosign-args");
-        let script = format!("printf '%s\\n' \"$@\" > '{}'\nexit 0", marker.display());
-        let cosign = fake_verifier(fixture.directory.path(), "cosign", &script);
-        let status = verify_signature(
-            &Verifiers {
-                cosign: Some(cosign),
-                gh: None,
-            },
-            &fixture.checksums,
-            &fixture.archive,
-            Some(&fixture.bundle),
-        );
+        let (cosign, marker) = recording_verifier(&fixture, "cosign");
+        let verifiers = Verifiers {
+            cosign: Some(cosign),
+            gh: None,
+        };
+        let status = fixture.verify(&verifiers, true).expect("cosign success");
         assert_eq!(status, SignatureStatus::Verified);
         let arguments = fs::read_to_string(&marker).expect("cosign arguments");
         assert!(arguments.contains("verify-blob"), "{arguments}");
@@ -2627,101 +3139,76 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
 
     #[cfg(unix)]
     #[test]
-    fn a_fake_cosign_failure_is_only_a_warning() {
+    fn a_fake_cosign_failure_is_fatal() {
         let fixture = SignatureFixture::new();
         let cosign = fake_verifier(
             fixture.directory.path(),
             "cosign",
             "echo 'bad signature' >&2\nexit 1",
         );
-        let status = verify_signature(
-            &Verifiers {
-                cosign: Some(cosign),
-                gh: None,
-            },
-            &fixture.checksums,
-            &fixture.archive,
-            Some(&fixture.bundle),
-        );
+        let verifiers = Verifiers {
+            cosign: Some(cosign),
+            gh: None,
+        };
+        let error = fixture
+            .verify(&verifiers, true)
+            .expect_err("a present cosign that fails must abort the update");
         assert!(
-            matches!(status, SignatureStatus::Warning(ref message) if message.contains("bad signature")),
-            "{status:?}"
+            matches!(error, UpdateError::Signature(ref message) if message.contains("bad signature")),
+            "{error:?}"
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_stuck_verifier_times_out_as_a_warning() {
-        let fixture = SignatureFixture::new();
-        // `exec` makes the killed process the sleeper itself, so the test
-        // leaves nothing behind.
-        let cosign = fake_verifier(fixture.directory.path(), "cosign", "exec sleep 60");
-        let started = Instant::now();
-        let status = verify_signature_with_timeout(
-            &Verifiers {
+    fn a_stuck_verifier_and_its_grandchild_are_bounded_failures() {
+        for (script, limit, why) in [
+            // `exec` makes the killed process the sleeper itself.
+            ("exec sleep 60", 5, "a stuck verifier must be bounded"),
+            // The background sleeper inherits stdout/stderr, so killing only
+            // the shell leaves the pipes open.
+            (
+                "sleep 5 & wait",
+                2,
+                "a grandchild must not defeat the timeout",
+            ),
+        ] {
+            let fixture = SignatureFixture::new();
+            let cosign = fake_verifier(fixture.directory.path(), "cosign", script);
+            let verifiers = Verifiers {
                 cosign: Some(cosign),
                 gh: None,
-            },
-            &fixture.checksums,
-            &fixture.archive,
-            Some(&fixture.bundle),
-            Duration::from_millis(200),
-        );
-        assert!(
-            matches!(status, SignatureStatus::Warning(ref message) if message.contains("timed out")),
-            "{status:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a stuck verifier must be bounded"
-        );
+            };
+            let started = Instant::now();
+            let error = fixture
+                .verify_with_timeout(&verifiers, Duration::from_millis(200))
+                .expect_err("a timed-out verifier must abort the update");
+            assert!(
+                matches!(error, UpdateError::Signature(ref message) if message.contains("timed out")),
+                "{error:?}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(limit), "{why}");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_verifier_grandchild_cannot_defeat_the_timeout() {
-        let fixture = SignatureFixture::new();
-        // The background sleeper inherits stdout/stderr, so killing only the
-        // shell leaves the pipes open. The update must still return promptly.
-        let cosign = fake_verifier(fixture.directory.path(), "cosign", "sleep 5 & wait");
-        let started = Instant::now();
-        let status = verify_signature_with_timeout(
-            &Verifiers {
-                cosign: Some(cosign),
-                gh: None,
-            },
-            &fixture.checksums,
-            &fixture.archive,
-            Some(&fixture.bundle),
-            Duration::from_millis(200),
-        );
-        assert!(
-            matches!(status, SignatureStatus::Warning(ref message) if message.contains("timed out")),
-            "{status:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "a grandchild holding the pipes must not defeat the timeout"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cosign_without_a_bundle_warns_and_does_not_run() {
+    fn cosign_without_a_bundle_fails_and_does_not_run() {
         let fixture = SignatureFixture::new();
         let marker = fixture.directory.join("cosign-ran");
         let script = format!("touch '{}'\nexit 0", marker.display());
         let cosign = fake_verifier(fixture.directory.path(), "cosign", &script);
-        let status = verify_signature(
-            &Verifiers {
-                cosign: Some(cosign),
-                gh: None,
-            },
-            &fixture.checksums,
-            &fixture.archive,
-            None,
+        let verifiers = Verifiers {
+            cosign: Some(cosign),
+            gh: None,
+        };
+        let error = fixture
+            .verify(&verifiers, false)
+            .expect_err("cosign without a bundle must abort the update");
+        assert!(
+            matches!(error, UpdateError::Signature(ref message) if message.contains("bundle")),
+            "{error:?}"
         );
-        assert!(matches!(status, SignatureStatus::Warning(_)), "{status:?}");
         assert!(!marker.exists(), "cosign must not run without a bundle");
     }
 
@@ -2729,18 +3216,12 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
     #[test]
     fn a_fake_gh_attestation_success_is_verified() {
         let fixture = SignatureFixture::new();
-        let marker = fixture.directory.join("gh-args");
-        let script = format!("printf '%s\\n' \"$@\" > '{}'\nexit 0", marker.display());
-        let gh = fake_verifier(fixture.directory.path(), "gh", &script);
-        let status = verify_signature(
-            &Verifiers {
-                cosign: None,
-                gh: Some(gh),
-            },
-            &fixture.checksums,
-            &fixture.archive,
-            None,
-        );
+        let (gh, marker) = recording_verifier(&fixture, "gh");
+        let verifiers = Verifiers {
+            cosign: None,
+            gh: Some(gh),
+        };
+        let status = fixture.verify(&verifiers, false).expect("gh success");
         assert_eq!(status, SignatureStatus::Verified);
         let arguments = fs::read_to_string(&marker).expect("gh arguments");
         assert!(arguments.contains("attestation"), "{arguments}");
@@ -2751,46 +3232,28 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *muninn_v0.10.0
 
     #[cfg(unix)]
     #[test]
-    fn a_fake_gh_failure_is_only_a_warning() {
+    fn a_fake_gh_failure_is_fatal() {
         let fixture = SignatureFixture::new();
         let gh = fake_verifier(
             fixture.directory.path(),
             "gh",
             "echo 'no attestation' >&2\nexit 1",
         );
-        let status = verify_signature(
-            &Verifiers {
-                cosign: None,
-                gh: Some(gh),
-            },
-            &fixture.checksums,
-            &fixture.archive,
-            None,
-        );
+        let verifiers = Verifiers {
+            cosign: None,
+            gh: Some(gh),
+        };
+        let error = fixture
+            .verify(&verifiers, false)
+            .expect_err("a present gh that fails must abort the update");
         assert!(
-            matches!(status, SignatureStatus::Warning(ref message) if message.contains("no attestation")),
-            "{status:?}"
+            matches!(error, UpdateError::Signature(ref message) if message.contains("no attestation")),
+            "{error:?}"
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_bad_checksum_is_fatal_even_with_a_verifier() {
-        let fixture = SignatureFixture::new();
-        let cosign = fake_verifier(fixture.directory.path(), "cosign", "exit 0");
-        let verifiers = Verifiers {
-            cosign: Some(cosign),
-            gh: None,
-        };
-        assert_eq!(
-            verify_signature(
-                &verifiers,
-                &fixture.checksums,
-                &fixture.archive,
-                Some(&fixture.bundle)
-            ),
-            SignatureStatus::Verified
-        );
+    fn a_bad_checksum_is_fatal_regardless_of_a_verifier() {
         assert!(matches!(
             verify_checksum(
                 "0000000000000000000000000000000000000000000000000000000000000000  muninn_v0.10.0_linux_x86_64.tar.gz\n",

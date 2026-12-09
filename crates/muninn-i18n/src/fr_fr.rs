@@ -155,6 +155,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsVaultsOpenAction => "Ouvrir le coffre",
         Key::SettingsVaultsNewAction => "Nouveau coffre",
+        Key::SettingsVaultsAndroidTitle => "Stockage du coffre sur Android",
+        Key::SettingsVaultsAndroidBody => {
+            "Votre coffre est stocké dans l’espace privé de Muninn. Il n’apparaît pas comme un dossier dans l’application Fichiers et il est supprimé à la désinstallation. Exporter dans Réglages crée une copie durable."
+        }
+        Key::SettingsVaultsWebTitle => "Stockage du coffre dans ce navigateur",
+        Key::SettingsVaultsWebBody => {
+            "Votre coffre réside dans le stockage privé de ce navigateur pour ce site. Ce n’est pas un dossier de votre système d’exploitation. Exporter dans Réglages crée une copie durable."
+        }
         Key::SettingsEditorAutosaveTitle => "Délai de sauvegarde automatique",
         Key::SettingsEditorAutosaveCaption => {
             "Secondes d’inactivité avant l’enregistrement de la note ouverte."
@@ -552,6 +560,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardPageHint => {
             "Clic/glisser sélectionner · Del supprimer · ⌘Z annuler · R D O A L P dessiner · H déplacer · ⌘L lier une note · ⌘S enregistrer · 0 ajuster"
         }
+        Key::BoardPageHintCompact => "Glisser pour déplacer · double-taper pour ajuster",
+        Key::BoardZoomIn => "Zoom avant",
+        Key::BoardZoomOut => "Zoom arrière",
         Key::BoardPagePickerLabel => "Choisir un tableau",
         Key::BoardPagePickerHelp => "Ouvrir la liste des tableaux",
         Key::BoardPagePickerMenu => "Tableaux",
@@ -877,6 +888,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::TrayTooltip => "Muninn",
         Key::ErrorEnterVaultPath => "Saisissez le chemin du dossier du coffre",
         Key::ErrorEnterNewVaultPath => "Saisissez le chemin d’un dossier pour le nouveau coffre",
+        Key::ErrorVaultFolderUnsupported => {
+            "Cette version garde le coffre dans le stockage de l’application. Aucun dossier n’est à ouvrir."
+        }
         Key::ErrorSaveNoteBeforeSwitch => {
             "Enregistrez ou résolvez la note actuelle avant de changer de coffre"
         }
@@ -1230,6 +1244,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebVaultNoLock => {
             "Lecture seule\u{a0}: ce navigateur n’a pas de Web Locks, donc un second onglet pourrait écraser celui-ci."
+        }
+        Key::WebVaultCannotSave => {
+            "Ce navigateur ne peut pas enregistrer les modifications, car l’écriture de fichiers OPFS n’est pas disponible. Ouvrez Muninn dans un navigateur récent ou utilisez l’application de bureau."
         }
         Key::WebExportUnavailable => {
             "L’exportation est indisponible tant que le stockage du navigateur n’est pas ouvert."

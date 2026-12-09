@@ -120,11 +120,10 @@ pub fn tailnet_store_dir(state_dir: &Path, binding: &BindingId) -> PathBuf {
 }
 
 /// Fresh 32-byte shared key, base64url. Store it only in the credential store.
-#[must_use]
-pub fn new_shared_key() -> Secret {
+pub fn new_shared_key() -> Result<Secret, SyncError> {
     // 256 bits straight from the OS CSPRNG (UUIDv4 spends 6 bits per 16
     // bytes on version and variant).
-    Secret::new(crate::drive::random_token(32))
+    Ok(Secret::new(crate::drive::random_token(32)?))
 }
 
 /// What a store holds. Commits are complete; there is no pagination.
@@ -157,6 +156,7 @@ fn valid_commit_id(text: &str) -> bool {
 }
 
 /// The host's on-disk store: `blobs/<sha256>` and `commits/<id>.json`.
+#[derive(Clone)]
 pub struct DirStore {
     root: PathBuf,
 }
@@ -707,8 +707,13 @@ impl TailnetHost {
             while !stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        server.handle(stream);
+                        // One bounded task per connection. A peer that sends
+                        // nothing holds only its own thread until the socket
+                        // timeouts fire; the accept loop keeps accepting, and
+                        // `drop` never waits for it.
+                        let server = server.clone();
+                        let stop = Arc::clone(&stop);
+                        thread::spawn(move || serve_connection(server, stop, stream));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(20));
@@ -744,6 +749,10 @@ pub fn serve_command(port: u16) -> String {
 
 impl Drop for TailnetHost {
     fn drop(&mut self) {
+        // Only the accept loop is joined. It wakes at most 20 ms after this
+        // flag and never owns a connection, so dropping a host from the UI
+        // cannot wait on a peer's 20 s socket timeout. In-flight connection
+        // tasks are bounded by those timeouts and finish on their own.
         self.shutdown.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -751,6 +760,17 @@ impl Drop for TailnetHost {
     }
 }
 
+/// Serve one accepted connection on its own task. Nothing here is shared
+/// mutably: `Server` clones the store handle, and the store serialises writes.
+fn serve_connection(server: Server, stop: Arc<AtomicBool>, stream: TcpStream) {
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = stream.set_nonblocking(false);
+    server.handle(stream);
+}
+
+#[derive(Clone)]
 struct Server {
     store: DirStore,
     key_digest: [u8; 32],

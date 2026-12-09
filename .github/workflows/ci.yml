@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+
+# Required-check identity: job names below (including the matrix suffix on
+# `check`) are what branch protection and the merge queue require. Renaming a
+# job silently drops its check from the required set; add/remove a required
+# check in repository settings in the same change instead.
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -22,7 +30,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Linux window dependencies
         if: runner.os == 'Linux'
@@ -32,12 +40,12 @@ jobs:
             pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -52,39 +60,49 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --manifest-path vendor/winit/Cargo.toml --config 'patch.crates-io.sctk-adwaita.path="vendor/sctk-adwaita"' --lib -- xkb
 
+      # These fixtures exercise POSIX sh helpers on the Linux release floor;
+      # macOS's /bin/sh and the Windows image cannot run them.
       - name: Shell installer test (POSIX sh)
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: sh scripts/tests/install-sh.sh
 
       - name: Apt retry test (offline, POSIX sh)
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: sh scripts/tests/apt-retry.sh
 
       - name: AppImage fixture test (offline, POSIX sh)
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: sh scripts/tests/appimage.sh
 
       - name: glibc floor test (offline, POSIX sh)
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: sh scripts/tests/glibc-check.sh
 
+      - name: Release preflight test (offline, POSIX sh)
+        if: runner.os == 'Linux'
+        run: sh scripts/tests/release-preflight.sh
+
+      # Layering and i18n lint are platform-independent; run them once rather
+      # than once per matrix entry. Step names stay stable.
       - name: Layering
+        if: matrix.os == 'ubuntu-latest'
         run: cargo run --locked -p xtask -- layers
 
       - name: i18n copy
+        if: matrix.os == 'ubuntu-latest'
         run: cargo run --locked -p xtask -- i18n-lint
 
       - name: i18n review tool
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-latest'
         run: python3 -m unittest discover -s scripts/i18n-review -p 'test_*.py'
 
   deny:
     name: Dependency policy (cargo-deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
         with:
           tool: cargo-deny@0.22.0
 
@@ -95,15 +113,15 @@ jobs:
     name: wasm32 check (core, graph)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
           components: clippy
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Check core and graph on wasm32
         run: cargo run --locked -p xtask -- wasm-check
@@ -112,14 +130,14 @@ jobs:
     name: secret canary (#238)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Prove the Google Desktop secret stays out of wasm artifacts
         run: cargo run --locked -p xtask -- secret-canary
@@ -130,7 +148,7 @@ jobs:
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Linux window dependencies
         run: |
@@ -139,12 +157,12 @@ jobs:
             pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build documentation
         run: cargo doc --locked --workspace --no-deps
@@ -153,13 +171,13 @@ jobs:
     name: Windows console / headless smoke
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build release binary
         run: cargo build --locked --release -p muninn-app
@@ -245,7 +263,7 @@ jobs:
     # oldest supported LTS).
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Linux window dependencies
         run: |
@@ -254,11 +272,11 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev \
             libwayland-dev libgl1-mesa-dev
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build release binary
         run: cargo build --locked --release -p muninn-app
@@ -303,3 +321,180 @@ jobs:
           printf 'A note with no links.\n' > "$vault/A.md"
           APPIMAGE_EXTRACT_AND_RUN=1 "$out" --check "$vault"
           printf 'AppImage smoke passed.\n'
+
+  android:
+    name: Android AAB
+    # Builds the same signed Play bundle developers produce locally, using a
+    # throwaway upload keystore created in the job. Linux only: the script
+    # needs the Android NDK toolchain, a JDK and Kotlin.
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_NDK_VERSION: "28.2.13676358"
+      KOTLIN_VERSION: "2.4.21"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Keep temporary files off /tmp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install SDK platform, build-tools and NDK r28.2
+        run: |
+          set -eu
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;$ANDROID_NDK_VERSION"
+          echo "ANDROID_NDK_LATEST_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install pinned Kotlin compiler
+        run: |
+          set -eu
+          # Always install the pinned compiler: a preinstalled system kotlinc
+          # may ship without kotlin-stdlib.jar on the runner image.
+          zip="$RUNNER_TEMP/kotlin-compiler.zip"
+          curl -fsSL -o "$zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          unzip -q "$zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" -version
+
+      - name: Create CI upload keystore
+        # The password lives in a file created in this job and never in git or
+        # a log; android-build.sh reads it through MUNINN_UPLOAD_PASS_FILE.
+        run: |
+          set -eu
+          keystore="$RUNNER_TEMP/muninn-upload.keystore"
+          pass_file="$RUNNER_TEMP/muninn-upload.pass"
+          python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$pass_file"
+          chmod 600 "$pass_file"
+          keytool -genkeypair -noprompt \
+            -keystore "$keystore" -storepass:file "$pass_file" \
+            -keypass:file "$pass_file" -alias muninn-upload \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -dname "CN=Muninn CI Upload,O=Muninn,C=US" >/dev/null 2>&1
+          {
+            echo "MUNINN_UPLOAD_KEYSTORE=$keystore"
+            echo "MUNINN_UPLOAD_PASS_FILE=$pass_file"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed Play AAB
+        # --bundle runs bundletool validate and verifies the jarsigner
+        # signature after signing; a bad bundle fails here.
+        run: bash scripts/android-build.sh --release --bundle
+
+      - name: Assert AAB output
+        run: |
+          set -eu
+          ls -lh target/android/muninn-android/*.aab
+          test -f target/android/muninn-android/muninn-android-*.aab
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: muninn-android-aab
+          path: target/android/muninn-android/*.aab
+          if-no-files-found: error
+
+  web:
+    name: Web bundle / image / smoke
+    # Builds the shipped browser surface without changing it: the static
+    # wasm bundle, the CSP hash, then the nginx image and its HTTP contract.
+    runs-on: ubuntu-latest
+    env:
+      # Public Web OAuth client id, not a secret. CI passes a dummy so the
+      # configured code path is compiled; the real deployment sets its own.
+      MUNINN_GOOGLE_WEB_CLIENT_ID: "000000000000-ci.apps.googleusercontent.com"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Keep temporary files off /tmp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install matching wasm-bindgen CLI
+        run: |
+          set -eu
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock", "rb"))["package"] if p["name"] == "wasm-bindgen"))')
+          cargo install --locked wasm-bindgen-cli --version "$version"
+
+      - name: Fetch wasm dependencies
+        # web-build.sh resolves Rune's embedded-font package with offline
+        # metadata; warm the registry/git caches before that step.
+        run: cargo fetch --locked
+
+      - name: Build browser bundle
+        run: bash scripts/web-build.sh muninn-web --out target/web
+
+      - name: CSP hash matches the built page
+        run: |
+          set -eu
+          python3 web/nginx/csp-hash.py --html target/web/index.html \
+            --out target/web/security-headers.conf
+          python3 web/nginx/csp-hash.py --html target/web/index.html \
+            --out target/web/security-headers.conf --check
+
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg MUNINN_GOOGLE_WEB_CLIENT_ID="$MUNINN_GOOGLE_WEB_CLIENT_ID" \
+            -f Dockerfile.web -t muninn-web:ci .
+
+      - name: Run container
+        run: docker run -d --name muninn-web -p 127.0.0.1:8080:80 muninn-web:ci
+
+      - name: Wait for healthy
+        run: |
+          for i in $(seq 1 60); do
+            s=$(docker inspect -f '{{.State.Health.Status}}' muninn-web)
+            echo "health: $s"
+            [ "$s" = healthy ] && exit 0
+            [ "$s" = unhealthy ] && exit 1
+            sleep 2
+          done
+          exit 1
+
+      - name: HTTP smoke (wasm, CSP, worker, manifest)
+        run: |
+          set -eu
+          base=http://127.0.0.1:8080
+          expected_hash=$(grep -o "'sha256-[^']*'" target/web/security-headers.conf | head -n 1)
+          [ -n "$expected_hash" ] || { printf 'no CSP hash in generated snippet\n' >&2; exit 1; }
+
+          wasm_type=$(curl -fsSI "$base/app_bg.wasm" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-type"{print $2}')
+          printf 'wasm content-type: %s\n' "$wasm_type"
+          case "$wasm_type" in application/wasm*) ;; *) printf 'expected application/wasm\n' >&2; exit 1 ;; esac
+
+          csp=$(curl -fsSI "$base/" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-security-policy"{print $2}')
+          printf 'csp: %s\n' "$csp"
+          case "$csp" in *"$expected_hash"*) ;; *) printf 'CSP header is missing %s\n' "$expected_hash" >&2; exit 1 ;; esac
+
+          sw=$(curl -fsSI "$base/sw.js" | tr -d '\r' | awk -F': ' 'tolower($1)=="service-worker-allowed"{print $2}')
+          printf 'service-worker-allowed: %s\n' "$sw"
+          [ "$sw" = "/" ] || { printf 'expected Service-Worker-Allowed: /\n' >&2; exit 1; }
+
+          manifest_type=$(curl -fsSI "$base/manifest.webmanifest" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-type"{print $2}')
+          printf 'manifest content-type: %s\n' "$manifest_type"
+          case "$manifest_type" in application/manifest+json*) ;; *) printf 'expected application/manifest+json\n' >&2; exit 1 ;; esac
+
+      - name: Container logs
+        if: always()
+        run: docker logs muninn-web || true
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f muninn-web || true

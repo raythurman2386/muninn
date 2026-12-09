@@ -84,6 +84,7 @@ fn offered(method: InstallMethod) -> CheckOutcome {
         version: "0.11.0".to_owned(),
         url: "https://github.com/raythurman2386/muninn/releases/tag/v0.11.0".to_owned(),
         method,
+        writable: true,
         etag: Some("\"release-2\"".to_owned()),
     })
 }
@@ -232,6 +233,29 @@ fn the_update_action_is_offered_only_for_tarball_and_appimage() {
         );
         assert!(!has_text(&f.rt, t(Key::UpdateNow)), "{method:?}");
     }
+}
+
+#[test]
+fn an_unwritable_install_keeps_the_manual_hint_and_no_update_action() {
+    if !cfg!(unix) {
+        return;
+    }
+    let mut f = fixture("unwritable");
+    let outcome = CheckOutcome::Available(AvailableUpdate {
+        version: "0.11.0".to_owned(),
+        url: "https://github.com/raythurman2386/muninn/releases/tag/v0.11.0".to_owned(),
+        method: InstallMethod::Tarball,
+        writable: false,
+        etag: None,
+    });
+    f.rt.update(|s, _| s.apply_update_outcome(outcome, 1_700_000_000, 60));
+    frames(&mut f.rt, 2);
+    assert_eq!(banner_count(&f.rt), 1);
+    assert!(f.rt.find("update-now").is_none(), "no Update action");
+    assert!(
+        has_text(&f.rt, t(Key::UpdateHintTarball)),
+        "the manual install.sh hint stays"
+    );
 }
 
 #[test]

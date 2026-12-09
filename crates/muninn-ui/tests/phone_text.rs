@@ -197,8 +197,8 @@ fn board_heading_and_canvas_hint_wrap_instead_of_truncating() {
             "heading must stack on a phone at {size:?}: {title:?} {detail:?}"
         );
 
-        // With a board open the long shortcut strip sits above the controls;
-        // a pinned single-line row used to run off the right edge.
+        // With a board open the compact hint sits above the controls; it is
+        // one concise sentence, not the desktop shortcut strip.
         rt.update(|s, _| {
             let path = s.vault.root.join("Draw.excalidraw");
             s.open_board_at(path);
@@ -207,11 +207,7 @@ fn board_heading_and_canvas_hint_wrap_instead_of_truncating() {
         let hint = rt
             .elements()
             .into_iter()
-            .find(|e| {
-                e.text
-                    .as_deref()
-                    .is_some_and(|t| t.contains("Click/drag select"))
-            })
+            .find(|e| e.text.as_deref().is_some_and(|t| t.contains("Drag to pan")))
             .unwrap_or_else(|| panic!("missing the canvas hint at {size:?}"));
         assert!(
             hint.rect[0] >= -1.0 && right(hint.rect) <= VIEWPORT + 1.0,
@@ -219,8 +215,8 @@ fn board_heading_and_canvas_hint_wrap_instead_of_truncating() {
             hint.rect
         );
         assert!(
-            hint.rect[3] > ONE_LINE,
-            "canvas hint did not wrap at {size:?}: {:?}",
+            hint.rect[3] > 0.0,
+            "canvas hint has no height at {size:?}: {:?}",
             hint.rect
         );
         assert_text_fits(&rt, "Board with an open board");

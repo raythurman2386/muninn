@@ -138,6 +138,14 @@ pub use tray::{
 pub use update::{AvailableUpdate, CheckOutcome, InstallMethod, InstallProbe, ReleasesClient};
 pub use view::{display_path, view};
 
+/// The XDG state root the desktop binary uses before it builds a [`State`].
+/// The self-update launch marker lives below `app_state_home()/muninn`.
+#[cfg(feature = "native")]
+#[must_use]
+pub fn app_state_home() -> std::path::PathBuf {
+    crate::recovery::state_home()
+}
+
 /// Effect-slot marks the graph view mints and the `muninn-app` compositor paints.
 ///
 /// Each is the high 16 bits of an `El::effect` mark; the low half carries the

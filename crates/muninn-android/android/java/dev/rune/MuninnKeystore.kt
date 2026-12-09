@@ -2,14 +2,19 @@ package dev.rune
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.system.Os
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -27,10 +32,13 @@ import javax.crypto.spec.GCMParameterSpec
  * 0700. The plaintext data key is never written to disk.
  *
  * [install] is deliberately total: a missing, invalidated or corrupt Keystore
- * key deletes the wrapped blob and the alias and returns `false`. The caller
- * treats that as "signed out, sign in again", never as a crash. Android Auto
- * Backup is disabled in the manifest, so neither the blob nor the credential
- * files leave the device.
+ * key deletes the wrapped blob, the account ciphertext and the alias and
+ * returns `false`. The caller treats that as "signed out, sign in again", never
+ * as a crash. A transient IO failure (full disk, interrupted write, an EIO
+ * read) is *not* a reason to throw the key away: the alias and blob are kept so
+ * the next launch can unwrap the same data key, and only the failed call
+ * reports `false`. Android Auto Backup is disabled in the manifest, so neither
+ * the blob nor the credential files leave the device.
  *
  * Stage 5 calls [install] after the activity has loaded the Rust library; no
  * OAuth or UI code lives here.
@@ -46,9 +54,13 @@ object MuninnKeystore {
     private const val TAG_LEN = 16
     private const val DATA_KEY_LEN = 32
     private const val KEY_BLOB = "data.key"
+    private const val CREDENTIAL_EXT = ".cred"
     private const val CREDENTIALS_PATH = "muninn-state/credentials"
     private const val MODE_DIR = 0x1C0 // 0700
     private const val MODE_FILE = 0x180 // 0600
+
+    /** A blob this build cannot read; the key that wrote it is still valid. */
+    private class BlobVersionMismatch(message: String) : GeneralSecurityException(message)
 
     @Volatile
     private var libraryLoaded = false
@@ -68,15 +80,34 @@ object MuninnKeystore {
             } finally {
                 key.fill(0)
             }
-        } catch (_: Exception) {
-            // A device reset, lock-screen change, wiped alias, corrupt blob,
-            // provider failure or failed chmod all mean the Keystore cannot
-            // unwrap the data key. Drop both halves so the next sign-in starts
-            // clean and report a recoverable sign-out; never log the key or
-            // token material.
-            discard(dir)
+        } catch (error: Exception) {
+            // A device reset, lock-screen change, wiped alias, corrupt blob or
+            // a version this build does not understand means the Keystore can
+            // never unwrap this data key; drop both halves so the next sign-in
+            // starts clean. Everything else (IO errors above all) keeps the
+            // alias: discarding a valid key on a transient failure would sign
+            // the person out and orphan every account's ciphertext.
+            if (isPermanentKeyFailure(error)) {
+                discard(dir)
+            }
+            // Never log the key or token material; `false` is the whole report.
             false
         }
+    }
+
+    /**
+     * Only these failures prove the wrapped key is unrecoverable. A missing
+     * alias is not one of them: [keystoreKey] generates a fresh key, and the
+     * blob then fails authentication (AEADBadTagException).
+     */
+    private fun isPermanentKeyFailure(error: Throwable): Boolean = when (error) {
+        is KeyPermanentlyInvalidatedException -> true
+        is BlobVersionMismatch -> true
+        is AEADBadTagException -> true
+        is BadPaddingException -> true
+        is InvalidKeyException -> true
+        is UnrecoverableKeyException -> true
+        else -> false
     }
 
     private fun ensureLibrary() {
@@ -98,15 +129,10 @@ object MuninnKeystore {
     private fun loadOrCreate(dir: File): ByteArray? {
         val blobFile = File(dir, KEY_BLOB)
         if (blobFile.exists()) {
-            return try {
-                unwrap(blobFile.readBytes())
-            } catch (_: GeneralSecurityException) {
-                discard(dir)
-                null
-            } catch (_: IOException) {
-                discard(dir)
-                null
-            }
+            // IO and crypto failures both propagate to install(), which decides
+            // whether the key is recoverable; silently resetting here would
+            // erase a valid key on a transient read error.
+            return unwrap(blobFile.readBytes())
         }
 
         val key = ByteArray(DATA_KEY_LEN)
@@ -153,7 +179,7 @@ object MuninnKeystore {
 
     private fun unwrap(blob: ByteArray): ByteArray {
         if (blob.size < 1 + IV_LEN + TAG_LEN || blob[0] != BLOB_VERSION) {
-            throw GeneralSecurityException("credential key blob is not version 1")
+            throw BlobVersionMismatch("credential key blob is not version 1")
         }
         val iv = blob.copyOfRange(1, 1 + IV_LEN)
         val wrapped = blob.copyOfRange(1 + IV_LEN, blob.size)
@@ -162,7 +188,7 @@ object MuninnKeystore {
         val key = cipher.doFinal(wrapped)
         if (key.size != DATA_KEY_LEN) {
             key.fill(0)
-            throw GeneralSecurityException("unwrapped credential key has the wrong length")
+            throw BlobVersionMismatch("unwrapped credential key has the wrong length")
         }
         return key
     }
@@ -192,6 +218,13 @@ object MuninnKeystore {
     }
 
     private fun discard(dir: File) {
+        // Ciphertext whose key is gone can never be decrypted; delete it with
+        // the blob instead of leaving .cred files behind to accumulate.
+        runCatching {
+            dir.listFiles { file -> file.name.endsWith(CREDENTIAL_EXT) }?.forEach { file ->
+                runCatching { file.delete() }
+            }
+        }
         runCatching { File(dir, KEY_BLOB).delete() }
         runCatching {
             KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(KEY_ALIAS)

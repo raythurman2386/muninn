@@ -52,6 +52,10 @@ fn dispatch(command: &str, args: &[String]) -> Result<()> {
             run_cargo(&["test", "--workspace", "--all-targets"])?;
             check_layers()?;
             i18n_lint::run()?;
+            wasm_check()?;
+            check_deny()?;
+            secret_canary()?;
+            check_scripts()?;
             println!("all checks passed");
             Ok(())
         }
@@ -90,6 +94,51 @@ fn status(mut command: Command) -> Result<()> {
     } else {
         Err(format!("command failed with {status}").into())
     }
+}
+
+/// `xtask check` runs the same dependency policy as the `deny` CI job. Fail
+/// with the install hint rather than a bare "No such file or directory".
+fn check_deny() -> Result<()> {
+    let mut command = Command::new("cargo");
+    command
+        .args([
+            "deny",
+            "--locked",
+            "check",
+            "advisories",
+            "licenses",
+            "sources",
+            "bans",
+        ])
+        .current_dir(workspace_root()?);
+    status(command).map_err(|error| {
+        format!("{error} (install cargo-deny 0.22.0: `cargo install cargo-deny --locked`)").into()
+    })
+}
+
+/// `xtask check` runs the offline POSIX-sh fixture tests. They are part of the
+/// Linux CI job, but Windows has no `sh`; skip them there with a note instead
+/// of failing the local full check.
+fn check_scripts() -> Result<()> {
+    if cfg!(windows) {
+        println!("xtask: script fixtures skipped on Windows (no POSIX sh)");
+        return Ok(());
+    }
+    let root = workspace_root()?;
+    let fixtures = [
+        "scripts/tests/install-sh.sh",
+        "scripts/tests/apt-retry.sh",
+        "scripts/tests/appimage.sh",
+        "scripts/tests/glibc-check.sh",
+        "scripts/tests/release-preflight.sh",
+    ];
+    for fixture in fixtures {
+        println!("xtask: sh {fixture}");
+        let mut command = Command::new("sh");
+        command.arg(fixture).current_dir(&root);
+        status(command)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn workspace_root() -> Result<PathBuf> {
@@ -505,6 +554,8 @@ fn secret_canary() -> Result<()> {
         CANARY,
     )?;
 
+    build_shipped_wasm_canaries()?;
+
     let wasm_dir = target_dir.join(WASM_TARGET);
     let scanned = scan_for_bytes(&wasm_dir, CANARY.as_bytes())?;
     if !scanned.hits.is_empty() {
@@ -567,6 +618,40 @@ fn secret_canary() -> Result<()> {
         "secret-canary: native ok ({bundled} of {} libmuninn_sync*.rlib file(s) contain `{CANARY}`)",
         rlibs.len()
     );
+    Ok(())
+}
+
+/// Build the two bundles the project actually ships under the canary secret.
+///
+/// The original no-default build is nearly empty. The page is `muninn-web`
+/// (its `page` feature pulls the `web` sync surface) and the second bundle is
+/// `muninn-sync-worker`; a future path that references the Desktop secret
+/// from shipped web code must fail the same scan.
+fn build_shipped_wasm_canaries() -> Result<()> {
+    run_cargo_env(
+        &[
+            "build",
+            "--locked",
+            "--target",
+            WASM_TARGET,
+            "-p",
+            "muninn-web",
+        ],
+        SECRET_ENV,
+        CANARY,
+    )?;
+    run_cargo_env(
+        &[
+            "build",
+            "--locked",
+            "--target",
+            WASM_TARGET,
+            "-p",
+            "muninn-sync-worker",
+        ],
+        SECRET_ENV,
+        CANARY,
+    )?;
     Ok(())
 }
 

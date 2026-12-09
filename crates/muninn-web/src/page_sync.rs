@@ -11,7 +11,8 @@
 //!    a dedicated worker **drops** a message that arrives before its
 //!    `onmessage` handler is installed (the handler is registered at the end
 //!    of the shim's `await init()`), so the request is held, never posted
-//!    eagerly;
+//!    eagerly. A watchdog ends a worker that never handshakes after a short
+//!    timeout, restoring the vault gate with a readable `worker` failure;
 //! 4. relays every run `WorkerEvent` to the caller and, on the terminal
 //!    event, re-reads OPFS into the page's mirror before letting the flush
 //!    resume ([`crate::opfs::finish_sync_run`]).
@@ -201,6 +202,11 @@ pub async fn spawn(
     ) {
         Ok(started) => {
             *session.borrow_mut() = Some(started);
+            // A worker that loads but never installs its `onmessage` handler
+            // leaves the request held and the vault gate closed. The watchdog
+            // reports the same terminal `worker` failure while restoring the
+            // gate and stopping the worker.
+            schedule_handshake_timeout(Rc::clone(&session), worker.clone());
             Ok(SyncRunHandle {
                 worker,
                 session,
@@ -214,6 +220,38 @@ pub async fn spawn(
             Err(error)
         }
     }
+}
+
+/// How long a newly created worker gets to post `Ready` before the page
+/// assumes it is blocked. The worker bundle is a small wasm module; a boot
+/// longer than this is a failure, not a slow first frame.
+const HANDSHAKE_TIMEOUT_MS: i32 = 15_000;
+
+/// Stop waiting for a worker that never handshakes.
+///
+/// The closure checks the session at fire time rather than cancelling a timer:
+/// a worker that became ready (or already finished) is left alone, so this
+/// needs no clearTimer handshake with the message callback.
+fn schedule_handshake_timeout(session: Rc<RefCell<Option<Session>>>, worker: Worker) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let callback = Closure::once_into_js(move || {
+        let mut slot = session.borrow_mut();
+        if let Some(session) = slot.as_mut()
+            && session.is_running()
+            && !session.is_ready()
+        {
+            // `abort` delivers the terminal `worker` failure and restores the
+            // vault gate exactly once; the two closures below cannot race it
+            // into a second restore.
+            session.abort("the sync worker did not become ready in time".to_owned());
+            worker.terminate();
+        }
+    });
+    let function: js_sys::Function = callback.unchecked_into();
+    let _ = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(&function, HANDSHAKE_TIMEOUT_MS);
 }
 
 /// The console gate's one-call entry: parse a `RunRequest` JSON, run it, and

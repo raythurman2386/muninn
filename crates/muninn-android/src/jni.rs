@@ -22,7 +22,13 @@
 //! `Java_dev_rune_MuninnKeystore_nativeInstallDataKey`. Keep the Kotlin
 //! declarations and these symbols in step; `scripts/android-build.sh` compiles
 //! every `*.kt` in `android/java/dev/rune/`.
+//!
+//! Every `extern "system"` entry point is wrapped in [`std::panic::catch_unwind`].
+//! Unwinding across the JNI boundary is undefined behaviour in the JVM, so a
+//! panic in this module's own bookkeeping must be reported as a failed call
+//! (`JNI_FALSE`, or a silent return for the `()` symbols), never propagated.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use ::jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
@@ -41,6 +47,18 @@ pub fn installed_data_key() -> Option<[u8; 32]> {
     DATA_KEY.get().map(|key| **key)
 }
 
+/// Run one JNI body, turning a panic into the "call failed" answer instead of
+/// unwinding across the JVM boundary.
+fn guarded(label: &str, body: impl FnOnce() -> jboolean) -> jboolean {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(_) => {
+            eprintln!("muninn: {label} panicked; reporting failure");
+            JNI_FALSE
+        }
+    }
+}
+
 /// `dev.rune.MuninnKeystore.nativeInstallDataKey`.
 ///
 /// # Safety
@@ -57,7 +75,10 @@ pub extern "system" fn Java_dev_rune_MuninnKeystore_nativeInstallDataKey(
     _class: JClass<'_>,
     key: JByteArray<'_>,
 ) -> jboolean {
-    let Ok(length) = env.get_array_length(&key) else {
+    guarded("data-key install", || install_data_key(&env, &key))
+}
+fn install_data_key(env: &JNIEnv<'_>, key: &JByteArray<'_>) -> jboolean {
+    let Ok(length) = env.get_array_length(key) else {
         return JNI_FALSE;
     };
     if length != 32 {
@@ -65,7 +86,7 @@ pub extern "system" fn Java_dev_rune_MuninnKeystore_nativeInstallDataKey(
     }
 
     let mut buffer = [0i8; 32];
-    if env.get_byte_array_region(&key, 0, &mut buffer).is_err() {
+    if env.get_byte_array_region(key, 0, &mut buffer).is_err() {
         buffer.fill(0);
         return JNI_FALSE;
     }
@@ -100,13 +121,19 @@ pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeInstallBridge(
     _class: JClass<'_>,
     bridge: JObject<'_>,
 ) -> jboolean {
+    guarded("authorization bridge install", || {
+        install_bridge(&env, &bridge)
+    })
+}
+
+fn install_bridge(env: &JNIEnv<'_>, bridge: &JObject<'_>) -> jboolean {
     if AUTH_BRIDGE.get().is_some() {
         return JNI_TRUE;
     }
     let Ok(vm) = env.get_java_vm() else {
         return JNI_FALSE;
     };
-    let Ok(bridge) = env.new_global_ref(&bridge) else {
+    let Ok(bridge) = env.new_global_ref(bridge) else {
         return JNI_FALSE;
     };
     if AUTH_VM.set(vm).is_err() {
@@ -164,7 +191,17 @@ pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeInstallAccessToke
     access_token: JString<'_>,
     expires_at_millis: jlong,
 ) -> jboolean {
-    let Ok(token) = env.get_string(&access_token) else {
+    guarded("access-token install", || {
+        install_access_token(&mut env, &access_token, expires_at_millis)
+    })
+}
+
+fn install_access_token(
+    env: &mut JNIEnv<'_>,
+    access_token: &JString<'_>,
+    expires_at_millis: jlong,
+) -> jboolean {
+    let Ok(token) = env.get_string(access_token) else {
         return JNI_FALSE;
     };
     // The owned copy is zeroized when it drops. The transient UTF copy the JVM
@@ -193,7 +230,12 @@ pub extern "system" fn Java_dev_rune_MuninnAuthorization_nativeAuthorizationFail
     _class: JClass<'_>,
     detail: JString<'_>,
 ) {
-    let Ok(detail) = env.get_string(&detail) else {
+    // A panic has no `jboolean` to report through; returning is the failure.
+    let _ = catch_unwind(AssertUnwindSafe(|| report_failure(&mut env, &detail)));
+}
+
+fn report_failure(env: &mut JNIEnv<'_>, detail: &JString<'_>) {
+    let Ok(detail) = env.get_string(detail) else {
         return;
     };
     let detail = String::from(detail);

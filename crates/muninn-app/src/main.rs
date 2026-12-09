@@ -133,6 +133,9 @@ fn run_app() {
     }
     TRACE.store(has_flag(&args, "--trace-autosave"), Ordering::Relaxed);
     let headless = rune::is_headless();
+    if !headless {
+        recover_previous_update();
+    }
     // #42: one windowed Muninn per session. Taken before Rune or a GPU
     // context starts, so a second launch exits at once; held until exit.
     let instance = if headless || has_flag(&args, "--new-instance") {
@@ -196,6 +199,7 @@ fn run_app() {
     // Appearance). The state gets a way to make each; it acts only while
     // its setting is on. Headless runs (`--snap`, `--tree`, scripts) get none.
     let handle = app.handle();
+    let exit_handle = handle.clone();
     WINDOW.with(|w| *w.borrow_mut() = Some(handle.clone()));
     if let Some(primary) = &instance {
         let shown = handle.clone();
@@ -221,7 +225,40 @@ fn run_app() {
         state
     })
     .run();
+    // `keep_running` keeps a wrong-GPU or failed-window launch alive without a
+    // window. The poll loop reports and quits when that happens; this also
+    // covers a run that returns after recording an error.
+    if let Some(error) = exit_handle.window_error() {
+        eprintln!("muninn: the window could not be shown: {error}");
+        drop(instance);
+        std::process::exit(1);
+    }
     drop(instance);
+}
+
+/// Restore the previous binary when the last update never reached a visible
+/// window, then relaunch the restored build.
+fn recover_previous_update() {
+    let state_root = muninn_ui::app_state_home().join("muninn");
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    match muninn_ui::self_update::recover_pending(&state_root, env!("CARGO_PKG_VERSION"), &exe) {
+        Ok(muninn_ui::self_update::LaunchOutcome::Ok) => {}
+        Ok(muninn_ui::self_update::LaunchOutcome::RolledBack { version }) => {
+            eprintln!("muninn: {version} did not reach its window; restored the previous binary");
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt as _;
+                let error = std::process::Command::new(&exe)
+                    .args(std::env::args_os().skip(1))
+                    .exec();
+                eprintln!("muninn: could not restart the previous binary: {error}");
+            }
+            std::process::exit(1);
+        }
+        Err(error) => eprintln!("muninn: could not check the previous update: {error}"),
+    }
 }
 
 fn main() {
@@ -412,10 +449,39 @@ fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     if winit::xkb_x11_keyboard_unavailable() {
         s.xkb_x11_keyboard_unavailable = true;
     }
+    // A window host that could not create or keep the window records why. In
+    // a `keep_running` app that is otherwise a silent invisible process, so
+    // report it once and quit. A window that is visible is not a startup
+    // failure (for example a later GPU loss) and keeps running.
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    static CONFIRMED: AtomicBool = AtomicBool::new(false);
+    if let Some(handle) = WINDOW.with(|w| w.borrow().clone()) {
+        let visible = handle.is_visible();
+        if let Some(error) = windowless_failure(handle.window_error().as_deref(), visible) {
+            if !REPORTED.swap(true, Ordering::Relaxed) {
+                eprintln!("muninn: the window could not be shown: {error}");
+            }
+            tx.quit();
+            return false;
+        }
+        if visible && !CONFIRMED.swap(true, Ordering::Relaxed) {
+            s.confirm_self_update_launch();
+        }
+    }
     // Proof / test hooks. Debug builds only — must not ship in a release AppImage.
     #[cfg(debug_assertions)]
     maybe_inject_and_dump(s);
     poll_ui(s, t, tx)
+}
+
+/// A window error with no visible window is a startup failure; a visible
+/// window keeps running through a later GPU loss.
+fn windowless_failure(error: Option<&str>, visible: bool) -> Option<String> {
+    if visible {
+        None
+    } else {
+        error.map(str::to_owned)
+    }
 }
 
 /// Insert `MUNINN_INJECT_TEXT` into the editor once the vault is loaded, and
@@ -831,6 +897,16 @@ mod tests {
         let joined = vec!["--vault=/tmp/notes".to_owned()];
         assert_eq!(vault_arg(&joined), Some(PathBuf::from("/tmp/notes")));
         assert_eq!(vault_arg(&["--other".to_owned()]), None);
+    }
+
+    #[test]
+    fn a_window_error_is_fatal_only_when_no_window_is_visible() {
+        assert_eq!(
+            windowless_failure(Some("no GPU adapter"), false).as_deref(),
+            Some("no GPU adapter")
+        );
+        assert_eq!(windowless_failure(Some("GPU device lost"), true), None);
+        assert_eq!(windowless_failure(None, false), None);
     }
 
     #[test]

@@ -22,7 +22,9 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   folder of `.md` files in this slice; export from Settings is the durable copy.
   The path comes from Android's `HOME` for the app; a future slice should ask
   the host for `getFilesDir()` through JNI to cover secondary users/work
-  profiles explicitly.
+  profiles explicitly. Settings › Vaults therefore shows a short storage note
+  instead of the desktop folder-path card: there is no folder to open or
+  create, and no path to type.
 - Google sign-in through Play services'
   `Identity.getAuthorizationClient(activity.applicationContext).authorize(...)`:
   Play services
@@ -49,6 +51,13 @@ from connecting to the native window. `scripts/check_android_so.py` is from the
 same revision. Keep the upstream files in step with the Rune pin; any local
 change must be marked as a Muninn patch.
 
+The launch theme has a `values-night` variant so the splash follows the device
+night mode, and `RuneActivity` sets the status/navigation bar icon appearance
+from the *app* darkness (`setSystemBarsAppearance` / the pre-30
+`SYSTEM_UI_FLAG_LIGHT_*` flags). Without that, dark icons stay on a dark app
+surface when the device is in light mode, which is how the bars became
+invisible.
+
 ## Building
 
 Prerequisites: Android SDK platform and build-tools, NDK r28+, `kotlinc`, JDK
@@ -57,6 +66,22 @@ the Rust targets `aarch64-linux-android` / `x86_64-linux-android`. The Play
 services AARs, the `androidx.collection` jar and the pinned bundletool jar are
 in the repository (`crates/muninn-android/vendor/`); the build never downloads
 them.
+
+The toolchain is not pinned by a lockfile, so the build checks the parts that
+affect shipped bytes and fails instead of guessing: NDK r28 or newer (16 KB
+page alignment; the last release verified here is 28.2.13676358, r28c) and
+build-tools 35 or newer (`zipalign -P`; verified with 36.1.0). The script
+ignores preview directories (`36.0.0-rc1`, `android-36-ext`) when it picks the
+newest toolchain. Kotlin `kotlinc` 2.4.21 is what this slice was built with. A
+different version is allowed, but a release should record the versions it
+used.
+
+Builds are reproducible in the archive metadata: `SOURCE_DATE_EPOCH` defaults
+to the commit time (override it to reproduce a specific archive), every staged
+file's mtime is pinned to it, and `zip -X` omits per-host extra fields. The
+native library is stored uncompressed in the APK so `zipalign -P 16` can align
+it; `scripts/check_android_so.py` also asserts every `PT_LOAD` segment is
+aligned to at least 16 KB.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -74,15 +99,31 @@ The APK lands in `target/android/muninn-android/<abi>/`. The manifest targets
 API 36 (Play's current requirement) and uses Rune's `dev.rune.RuneActivity`
 with `adjustNothing`, letting the host map the software keyboard to
 `Cx::keyboard_inset()` instead of resizing the surface. The committed
-`AndroidManifest.xml` is a template: `scripts/android-build.sh` generates a copy
-in the build output with `versionName` read from the workspace `Cargo.toml` and a
-semver-derived monotonic `versionCode` (`0.15.0` -> `1500`), and links that copy
-into the APK or AAB.
+`AndroidManifest.xml` is a template with neutral `versionCode="0"` /
+`versionName="0.0.0"` placeholders: `scripts/android-build.sh` generates a copy
+in the build output with `versionName` read from the workspace `Cargo.toml` (or
+`MUNINN_ANDROID_VERSION` for a build from a tag) and a semver-derived monotonic
+`versionCode` (`0.15.0` -> `1500`), then links that copy into the APK or AAB.
+`--bundle` refuses a prerelease version such as `0.16.1-rc1`: it maps to the
+same `versionCode` as `0.16.1` (both `1601`), which Play rejects as a duplicate.
+A sideload APK may still carry the prerelease name.
 
-The debug key is stable at `~/.android/muninn-debug.keystore` (recreated only
-if missing); the build prints its SHA-1 after signing. Register that SHA-1 with
-package `com.muninn.android` for the **debug** Android OAuth client used by
-sideloaded APKs. A Play upload uses the separate upload key described below.
+The debug APK is generated with `android:debuggable="true"` (release APKs and
+the Play bundle are not), so `adb`, `run-as` and a debugger can attach. It is
+not a smaller or "safe" build of the release binary otherwise; the Rust profile
+(`--release`) is what changes performance, so "debug" here means the local
+sideload build, not a guaranteed unoptimized one.
+
+The debug key is **generated locally on first build** at
+`~/.android/muninn-debug.keystore` (mode 0600, password `android`) and reused
+from then on; the build prints its SHA-1 after signing. **Back it up.** The
+sideloaded app's Google identity is the package name plus that SHA-1, so losing
+the file breaks Google sign-in on every existing sideload install until a new
+Android OAuth client is registered for the replacement key, and a rebuilt APK
+signed by the new key cannot update the old install in place. Register the
+printed SHA-1 with package `com.muninn.android` for the **debug** Android OAuth
+client used by sideloaded APKs. A Play upload uses the separate upload key
+described below.
 
 ## Play distribution
 
@@ -115,7 +156,9 @@ key:
 - keystore: `~/.android/muninn-upload.keystore`
   (`MUNINN_UPLOAD_KEYSTORE` overrides it);
 - password: `~/.android/muninn-upload.keystore.pass` mode 0600
-  (`MUNINN_UPLOAD_STOREPASS` overrides it);
+  (`MUNINN_UPLOAD_STOREPASS` overrides it; the signing step passes it to
+  `jarsigner` through `-storepass:env`/`-keypass:env`, so the value never
+  appears in the process arguments, and the 0600 file is kept in step with it);
 - alias: `muninn-upload` (`MUNINN_UPLOAD_ALIAS`).
 
 `--bundle` prints the upload key's **SHA-256 and SHA-1** after signing; record
@@ -228,6 +271,16 @@ There are two independent clocks. The **access token** lasts about an hour
 production), so the grant is not a short-lived trial grant; the access token is
 still refreshed about hourly.
 
+A refused or failed request reaches Rust immediately through
+`nativeAuthorizationFailed`; the worker's own six-minute backstop only covers a
+callback that never arrives. That is deliberately longer than the bridge's
+five-minute in-flight window (`IN_FLIGHT_TIMEOUT_MILLIS`), so a consent screen
+the person is still reading is never reported as a timeout while Play services
+can still answer. A late answer from a superseded request is discarded by the
+bridge's per-attempt id instead of failing the newer attempt. That id is
+bridge-local: Rust still correlates by its process-wide generation, so two
+overlapping native attempts share the newest token (the retry is idempotent).
+
 ### Build signing requirement
 
 The Android OAuth client is public: it has no secret, and Play services
@@ -309,9 +362,12 @@ Keystore wrapper is `android/java/dev/rune/MuninnKeystore.kt`.
   never written to disk.
 - Android Auto Backup is off (`android:allowBackup="false"`), so neither the
   vault nor the key blob is uploaded to Google.
-- A Keystore invalidation (device reset, lock-screen change, wiped alias)
-  makes the data key unwrappable: Kotlin deletes the blob and alias and reports
-  a recoverable sign-out. Tokens never go to logs, settings or the vault.
+- A Keystore invalidation (device reset, lock-screen change, wiped alias) or a
+  blob version this build cannot read makes the data key unwrappable: Kotlin
+  deletes the blob, the account `.cred` files and the alias, and reports a
+  recoverable sign-out. A transient IO failure (full disk, interrupted write)
+  keeps the alias and blob so the next launch can unwrap the same key instead
+  of signing the person out. Tokens never go to logs, settings or the vault.
 
 ### Device checklist (adb)
 
@@ -372,6 +428,13 @@ The build script still looks for its APK below `target/<abi>/`; when
 There is no launch-intent shortcut any more: Connect is the entry point, and
 the authorization state is the evidence the bridge ran. Do not put a real
 account or token in a bug report.
+
+### Reporting a bug
+
+GitHub issues are the right channel for a bug that needs triage or a fix: the
+device and Android version, the app version or commit, what you expected, and
+a screenshot or `adb logcat` excerpt. A DM is fine for a quick question, but
+paste the report into an issue so the evidence is not lost.
 
 ### Device status (2026-12-07)
 

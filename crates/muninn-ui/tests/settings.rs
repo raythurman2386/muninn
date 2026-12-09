@@ -228,6 +228,7 @@ fn a_missing_vault_is_created_and_shows_the_first_run_welcome() {
     let _ = fs::remove_dir_all(&state_home);
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn settings_vaults_section_opens_and_creates_vaults() {
     let vault = vault_fixture();
@@ -272,6 +273,12 @@ fn settings_vaults_section_opens_and_creates_vaults() {
     for key in ["vault-open", "vault-create", "vault-cancel"] {
         assert!(rt.find(key).is_some(), "{key} lives in Settings");
     }
+    // Native builds keep the user-chosen folder card and never the non-native
+    // storage explainer. `vault_storage_tests` pins the other build modes.
+    assert!(
+        rt.find("settings-vault-storage").is_none(),
+        "the path card replaces the storage explainer"
+    );
     assert!(
         rt.find("settings-recents").is_some(),
         "Settings is the single place to manage recent vaults"

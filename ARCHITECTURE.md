@@ -22,13 +22,16 @@ muninn-import ──► anydoc                             (leaf: no workspace d
 
 | Crate | May depend on | Why |
 | --- | --- | --- |
-| `muninn-core` | `muninn-i18n` | Pure domain model; fast unit tests. Its only external dependency is `serde_json`, for board files and for reading a kanban settings footer. |
+| `muninn-core` | `muninn-i18n` | Pure domain model; fast unit tests. Its only external dependencies are `serde_json`, for board files and for reading a kanban settings footer, and `unicode-normalization`, for the portable name rules (`portable::sanitise_component`). |
 | `muninn-graph` | `muninn-core` | Needs note ids and links, nothing else. |
 | `muninn-i18n` | nothing in the workspace | English UI copy, typed helpers for counts and relative dates, and `DateNames` (months, weekdays, week start, AM/PM). A leaf with no external dependencies, so core, ui and app can all depend on it without an edge cycle. See `docs/i18n.md`. |
-| `muninn-sync` | nothing in the workspace | Plans and transfers vault bytes. It does not read the UI or the link index. |
+| `muninn-sync` | `muninn-core` | Plans and transfers vault bytes. It does not read the UI or the link index; `StateHome` and `VaultStore` come from core so the engine also compiles for the browser. |
 | `muninn-import` | nothing in the workspace | Converts a local document to Markdown and its embedded images through `anydoc`. It never writes to the vault, starts work, or touches the network, so the UI decides where the results land. |
-| `muninn-ui` | `muninn-core`, `muninn-graph`, `muninn-sync`, `muninn-i18n`, Rune | Owns state, rendering, input, and the manual sync session. |
+| `muninn-ui` | `muninn-core`, `muninn-graph`, `muninn-sync`, `muninn-import`, `muninn-i18n`, Rune | Owns state, rendering, input, and the manual sync session. |
 | `muninn-app` | `muninn-ui`, `muninn-i18n`, Rune, `rune-fx`, `wgpu` | Entry point, plus the FX compositor that owns the `rune-fx` renderer and the `wgpu` device types Rune hands it. |
+| `muninn-web` | `muninn-core`, `muninn-i18n`, `muninn-sync`, `muninn-ui` | Browser demo and web host: the shared UI over an OPFS vault, plus the wasm-only sync transport. |
+| `muninn-sync-worker` | `muninn-core`, `muninn-sync`, `muninn-web` | The web sync worker bundle: owns the OPFS vault store and links the engine, keeping the page bundle free of that edge. |
+| `muninn-android` | `muninn-core`, `muninn-i18n`, `muninn-sync`, `muninn-ui` | Native Android host: same shared UI, an app-private vault, Keystore credentials and Google authorization through Play services. |
 | `xtask` | tooling crates | Never linked into the app. |
 
 `cargo run -p xtask -- layers` reads `cargo metadata` and rejects any new `muninn-*` edge that
@@ -342,8 +345,9 @@ note before the change, so a bare duplicate title that resolved elsewhere is unt
 - The web front end (#240, decision in `docs/web.md`) reuses `muninn-ui` behind a
   default `native` cargo feature with a thin `muninn-web` crate, rather than a
   separate UI on `muninn-core` + `muninn-graph`; native-only surfaces (sync
-  transports, keyring, tray, self-update) stay behind the feature. A CLI or
-  mobile front end, if one ever appears, still consumes `muninn-core` and
-  `muninn-graph` directly rather than growing `muninn-ui`.
+  transports, keyring, tray, self-update) stay behind the feature. The Android
+  host (`muninn-android`) consumes the same `muninn-core`/`muninn-graph`/`muninn-ui`
+  crates rather than growing `muninn-ui` a mobile-specific layer. A future CLI
+  still consumes `muninn-core` and `muninn-graph` directly.
 - Add a crate only when it has a clear owner and dependency direction; update `allowed_edges`
   in `xtask/src/main.rs` at the same time.

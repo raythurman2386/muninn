@@ -2,6 +2,12 @@
 
 **Status:** research only, no code changes. Surveyed **2026-12-03** on repo commit `de5f1ffa` (workspace `0.13.0`, Rust `1.99.1` pinned in `rust-toolchain.toml:2`, Rune pinned at `68d1f4dc45d3d5f08612e2a463a43c9e9b76432e`, `Cargo.toml:31,33,56-60`). Web research URLs were retrieved on the same date.
 
+> **Historical note (2026-12-09):** this survey predates the browser PWA
+> shipping. The statements below that the installable PWA is "not yet shipped"
+> describe the survey date, not the current tree; `web/README.md`,
+> `Dockerfile.web` and the web bundle now carry the offline shell and install
+> assets.
+
 **Claim legend.** **[V]** verified from a file/URL cited on the line. **[I]** inference from verified facts — an engineering judgement, not a repository statement. **[?]** unknown / needs a spike or a user decision. Rune framework internals are cited only where they gate a build; the Rune/Android UI review is out of scope here, as are UI redesign recommendations.
 
 ## Executive summary

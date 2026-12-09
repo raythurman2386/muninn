@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Android draws this before Rune's first frame. Match the app's dark
-         surface so launch does not flash pure black behind the launcher icon.
-         The system splash reads the manifest theme before app code runs, so it
-         cannot follow a saved theme dynamically; `RuneActivity` repaints the
-         window with the saved theme's surface as soon as it is created. -->
+    <!-- Android draws this before Rune's first frame. The system splash reads
+         the manifest theme before app code runs, so it cannot follow the saved
+         theme; it follows the *system* night mode instead (values-night has the
+         dark surface). `RuneActivity` repaints the window with the saved
+         theme's surface as soon as it is created and sets the status/navigation
+         bar icon appearance to match. -->
     <style name="MuninnTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">#161616</item>
-        <item name="android:windowSplashScreenBackground">#161616</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">#161616</item>
+        <item name="android:windowBackground">#ffffff</item>
+        <item name="android:windowSplashScreenBackground">#ffffff</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#ffffff</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
     </style>

@@ -30,8 +30,8 @@ use muninn_graph::{Camera as GraphCamera, Graph, WORLD, cards_fit};
 use muninn_i18n::{
     Key as TextKey, LocaleTag, attachment_not_in_vault, cannot_import, cannot_open_without_note,
     could_not_add_note_template, could_not_create_folder, could_not_create_note,
-    could_not_create_vault, could_not_delete_folder, could_not_delete_note, could_not_empty_trash,
-    could_not_import_into, could_not_move_note, could_not_open_file, could_not_open_vault,
+    could_not_delete_folder, could_not_delete_note, could_not_empty_trash, could_not_import_into,
+    could_not_move_note, could_not_open_file, could_not_open_vault,
     could_not_persist_kanban_recovery, could_not_persist_recovery, could_not_read_note_state,
     could_not_read_recovery, could_not_read_vault, could_not_recreate_note,
     could_not_recreate_note_folder, could_not_reload_note, could_not_rename_folder,
@@ -41,6 +41,9 @@ use muninn_i18n::{
     refused_unsupported_type, refusing_unsafe_recovery_path, renamed_links_failed, scan_cancelled,
     t,
 };
+// Native-only: creating a typed folder is a desktop path operation.
+#[cfg(feature = "native")]
+use muninn_i18n::could_not_create_vault;
 // Native-only: the desktop opener's failure wording.
 #[cfg(feature = "native")]
 use muninn_i18n::{not_a_file, path_gone};
@@ -737,6 +740,23 @@ pub struct State {
     /// correct on the first frame; a `Cell` keeps builders reading `&State`.
     pub window_width: std::cell::Cell<f32>,
     pub window_height: std::cell::Cell<f32>,
+    /// The system text-size preference Rune reports, clamped for layout. Read
+    /// once per frame at the root and applied to the type scale.
+    pub system_text_scale: std::cell::Cell<f32>,
+    /// The OS locale Rune reported (`Cx::locale`/`system_languages`), probed
+    /// once and cached so a `System` language choice follows it.
+    pub(crate) detected_locale: std::cell::Cell<Option<muninn_i18n::LocaleTag>>,
+    pub(crate) locale_probed: std::cell::Cell<bool>,
+    /// The resolved Omarchy/OpenCode [`Kit`], cached for the frame inputs it
+    /// depends on so repeated frames do not re-read and re-parse the palette.
+    pub(crate) kit_cache: std::cell::RefCell<Option<(u64, rune_kit::Kit)>>,
+    /// Phone-only: the links bottom sheet is open.
+    pub links_sheet: bool,
+    /// The sidebar grouping for one vault revision and filter, so a frame that
+    /// changes neither reuses it instead of walking every folder again.
+    #[allow(clippy::type_complexity)]
+    pub(crate) sidebar_group_cache:
+        std::cell::RefCell<Option<(u64, usize, u64, Option<String>, Vec<(String, Vec<usize>)>)>>,
     pub needs_fit: bool,
     /// Keep the settling layout centred and in view until the camera is touched.
     pub auto_fit: bool,
@@ -758,6 +778,11 @@ pub struct State {
     pub omarchy_len: u64,
     /// Skip the palette file entirely (tests, and `MUNINN_OMARCHY_COLORS=""`).
     pub omarchy_disabled: bool,
+    /// Whether the last resolved kit came from a usable Omarchy palette. Kept
+    /// so `is_following` does not re-read the file on every frame.
+    pub(crate) omarchy_live: std::cell::Cell<bool>,
+    /// Whether [`State::omarchy_live`] has been written by a kit resolve yet.
+    pub(crate) omarchy_live_known: std::cell::Cell<bool>,
     /// Scroll the sidebar to this note on the next frame.
     pub reveal: Option<usize>,
     pub error: Option<String>,
@@ -1026,6 +1051,9 @@ pub struct State {
     /// native: autostart.
     #[cfg(feature = "native")]
     pub(crate) autostart: crate::autostart::AutostartLink,
+    /// Whether this build can offer Start at login (a packaged MSIX build
+    /// cannot). Set when the host installs its autostart port.
+    pub autostart_available: bool,
     /// The global show-Muninn shortcut ([`crate::global_shortcut`]).
     pub(crate) shortcut: crate::global_shortcut::ShortcutLink,
 }
@@ -1258,6 +1286,12 @@ impl State {
             canvas: [900.0, 620.0],
             window_width: std::cell::Cell::new(1180.0),
             window_height: std::cell::Cell::new(780.0),
+            system_text_scale: std::cell::Cell::new(1.0),
+            detected_locale: std::cell::Cell::new(None),
+            locale_probed: std::cell::Cell::new(false),
+            kit_cache: std::cell::RefCell::new(None),
+            links_sheet: false,
+            sidebar_group_cache: std::cell::RefCell::new(None),
             needs_fit: true,
             auto_fit: true,
             pan_at_press: [0.0; 2],
@@ -1269,6 +1303,8 @@ impl State {
             omarchy_mtime: None,
             omarchy_len: 0,
             omarchy_disabled: false,
+            omarchy_live: std::cell::Cell::new(false),
+            omarchy_live_known: std::cell::Cell::new(false),
             reveal: None,
             error: None,
             notice: None,
@@ -1388,6 +1424,7 @@ impl State {
             tray: crate::tray::TrayLink::default(),
             #[cfg(feature = "native")]
             autostart: crate::autostart::AutostartLink::default(),
+            autostart_available: false,
             shortcut: crate::global_shortcut::ShortcutLink::default(),
         };
         // The document-read seam (`doc_sync::read_text`) resolves a path by its
@@ -1708,11 +1745,20 @@ impl State {
     pub fn self_update_supported(&self) -> bool {
         cfg!(unix)
             && self.update_available.as_ref().is_some_and(|update| {
-                matches!(
-                    update.method,
-                    crate::InstallMethod::Tarball | crate::InstallMethod::AppImage
-                )
+                update.writable
+                    && matches!(
+                        update.method,
+                        crate::InstallMethod::Tarball | crate::InstallMethod::AppImage
+                    )
             })
+    }
+
+    /// Record that the updated build reached its first visible frame, so the
+    /// next launch will not roll it back.
+    /// native: self-update.
+    #[cfg(feature = "native")]
+    pub fn confirm_self_update_launch(&self) {
+        crate::self_update::confirm_pending_launch(&self.state_home.join("muninn"));
     }
 
     /// The phase the running self-update reported last.
@@ -2117,27 +2163,39 @@ impl State {
 
     /// Open a vault by a path typed by the user (`~` and `~/x` are expanded).
     pub fn open_vault(&mut self, raw: &str) -> bool {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            self.error = Some(t(TextKey::ErrorEnterVaultPath).to_owned());
-            return false;
-        }
-        self.switch_vault(expand_path(raw))
+        self.open_typed_vault(raw, TextKey::ErrorEnterVaultPath, false)
     }
 
     /// Create (when missing) and open a folder as a vault.
     pub fn create_vault(&mut self, raw: &str) -> bool {
+        self.open_typed_vault(raw, TextKey::ErrorEnterNewVaultPath, true)
+    }
+
+    /// The shared body of Open and New: trim, refuse an empty field, then
+    /// switch to the typed folder (natively, creating it first when asked).
+    fn open_typed_vault(&mut self, raw: &str, empty: TextKey, create: bool) -> bool {
         let raw = raw.trim();
         if raw.is_empty() {
-            self.error = Some(t(TextKey::ErrorEnterNewVaultPath).to_owned());
+            self.error = Some(t(empty).to_owned());
             return false;
         }
-        let path = expand_path(raw);
-        if let Err(e) = fs::create_dir_all(&path) {
-            self.error = Some(could_not_create_vault(e));
-            return false;
+        #[cfg(feature = "native")]
+        {
+            let path = expand_path(raw);
+            if create && let Err(e) = fs::create_dir_all(&path) {
+                self.error = Some(could_not_create_vault(e));
+                return false;
+            }
+            self.switch_vault(path)
         }
-        self.switch_vault(path)
+        // Android and web keep one host-owned vault: no typed folder can
+        // replace it, so a programmatic call must not switch to an OS folder.
+        #[cfg(not(feature = "native"))]
+        {
+            let _ = (expand_path(raw), create);
+            self.error = Some(t(TextKey::ErrorVaultFolderUnsupported).to_owned());
+            false
+        }
     }
 
     /// Replace the open vault, resetting the graph, history and recovery store.
@@ -2248,6 +2306,11 @@ impl State {
 
     /// Open the recent vault at `index` (as shown in Settings).
     pub fn open_recent_vault(&mut self, index: usize) -> bool {
+        // Only the desktop build lets a person choose an OS folder. Android
+        // and web vaults are host-owned; a stored path cannot be reopened.
+        if !cfg!(feature = "native") {
+            return false;
+        }
         let Some(path) = self.settings.recent_vaults.get(index).cloned() else {
             return false;
         };
@@ -2466,6 +2529,9 @@ impl State {
             PaletteAction::OpenLocalGraph => self.open_local_graph(),
             PaletteAction::SwitchVault => {
                 self.open_settings();
+                // Only the native build has a path field to focus; elsewhere
+                // the Vaults tab explains the host-owned vault instead.
+                #[cfg(feature = "native")]
                 self.begin_vault_prompt();
             }
             PaletteAction::OpenSettings => self.open_settings(),
@@ -3623,12 +3689,92 @@ impl State {
     /// English until the Rune pin moves. See `docs/i18n.md`.
     pub fn set_ui_language(&mut self, choice: LanguageChoice) {
         self.settings.ui_language = choice;
-        self.apply_language(muninn_i18n::system_locale());
+        let detected = self
+            .detected_locale
+            .get()
+            .or_else(muninn_i18n::system_locale);
+        self.apply_language(detected);
+        // Cached status lines are built sentences: the old language must not
+        // survive a switch. Recompute the ones whose inputs we still have.
+        self.relocalize_cached_status();
         self.save_settings();
         // native: rebuild the tray menu now: its labels are catalog copy, and
         // the menu only changes when `sync_tray` sees different text.
         #[cfg(feature = "native")]
         self.sync_tray();
+    }
+
+    /// Probe Rune's OS locale once and, for a `System` language choice, apply
+    /// it. Rune exposes the browser/OS preferred languages on hosts where the
+    /// environment is empty (web and Android); the environment stays the
+    /// fallback. Cached in a `Cell` so only the first frame pays for it.
+    pub fn probe_system_locale(&self, cx: &mut rune::Cx<State>) {
+        if self.locale_probed.replace(true) {
+            return;
+        }
+        let detected = cx
+            .locale()
+            .and_then(muninn_i18n::LocaleTag::parse)
+            .or_else(|| {
+                cx.system_languages()
+                    .iter()
+                    .find_map(|tag| muninn_i18n::LocaleTag::parse(tag))
+            })
+            .or_else(muninn_i18n::system_locale);
+        self.detected_locale.set(detected);
+        if self.settings.ui_language == LanguageChoice::System {
+            self.apply_language(detected);
+        }
+    }
+
+    fn relocalize_cached_status(&mut self) {
+        #[cfg(feature = "native")]
+        self.relocalize_sync_status();
+        #[cfg(feature = "android-sync")]
+        self.relocalize_android_sync_status();
+    }
+
+    /// The sidebar's folder grouping for the current vault revision and
+    /// filter. Reused across frames that change neither.
+    pub fn sidebar_groups(&self, results: &[usize], filtering: bool) -> Vec<(String, Vec<usize>)> {
+        let mut folders_hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&self.vault.folders(), &mut folders_hasher);
+        let key = (
+            self.vault.revision(),
+            self.vault.notes.len(),
+            std::hash::Hasher::finish(&folders_hasher),
+        );
+        let filter = filtering.then(|| {
+            format!(
+                "{}|{}",
+                self.search.text,
+                self.note_tag_filter.as_deref().unwrap_or("")
+            )
+        });
+        if let Some((revision, len, folders, cached_filter, groups)) =
+            &*self.sidebar_group_cache.borrow()
+            && *revision == key.0
+            && *len == key.1
+            && *folders == key.2
+            && *cached_filter == filter
+        {
+            return groups.clone();
+        }
+        let groups: Vec<(String, Vec<usize>)> = if filtering {
+            self.vault.group_by_folder(results)
+        } else {
+            self.vault
+                .folders()
+                .into_iter()
+                .map(|folder| {
+                    let ids = self.vault.notes_in_folder(&folder);
+                    (folder, ids)
+                })
+                .collect()
+        };
+        *self.sidebar_group_cache.borrow_mut() =
+            Some((key.0, key.1, key.2, filter, groups.clone()));
+        groups
     }
 
     /// Apply the saved language without writing settings back.
@@ -4054,12 +4200,12 @@ impl State {
     /// which lets `refit` follow a settling layout without restarting.
     fn ease_camera_to(&mut self, target: GraphCamera) {
         let current = self.cam.inner();
-        let still = (current.pan[0] - target.pan[0]).abs() < 0.5
-            && (current.pan[1] - target.pan[1]).abs() < 0.5
-            && (current.zoom - target.zoom).abs() < 0.005;
+        let still = (current.pan()[0] - target.pan()[0]).abs() < 0.5
+            && (current.pan()[1] - target.pan()[1]).abs() < 0.5
+            && (current.zoom() - target.zoom()).abs() < 0.005;
         if self.reduced_motion() || self.mode != Mode::Graph || still {
             self.camera_glide = None;
-            self.cam.set(target.pan, target.zoom);
+            self.cam.set(target.pan(), target.zoom());
         } else if let Some(glide) = &mut self.camera_glide {
             glide.retarget(target);
         } else {
@@ -4083,13 +4229,13 @@ impl State {
             let target = glide.target();
             self.camera_glide = None;
             let before = (self.cam.pan(), self.cam.zoom());
-            self.cam.set(target.pan, target.zoom);
+            self.cam.set(target.pan(), target.zoom());
             let after = (self.cam.pan(), self.cam.zoom());
             return camera_moved(before, after);
         }
         let (next, done) = glide.advance(self.now);
         let before = (self.cam.pan(), self.cam.zoom());
-        self.cam.set(next.pan, next.zoom);
+        self.cam.set(next.pan(), next.zoom());
         if done {
             self.camera_glide = None;
         } else {
@@ -4455,8 +4601,9 @@ impl State {
     ///
     /// Board slice 4: unsaved drawing is saved on the close path too. When it
     /// cannot be saved (the file changed or vanished), its recovery copy is
-    /// brought up to date instead, as a note's is. Returns `false` only when
-    /// neither worked: the caller must not quit then (see
+    /// brought up to date instead, as a note's is. A dirty locked note has no
+    /// recovery copy, so a refused save refuses the quit. Returns `false` only
+    /// when neither worked: the caller must not quit then (see
     /// `board_safety.rs`), and [`State::error`] says why.
     ///
     /// Kanban slice 7: unsaved kanban edits follow the board's rule
@@ -4464,13 +4611,47 @@ impl State {
     /// when neither works, or the open card's text is refused, is the quit
     /// refused, with the reason on the Kanban page.
     pub fn flush_before_quit(&mut self) -> bool {
-        self.save_now();
+        let note = self.flush_note_before_quit();
         let board = self.flush_board_before_quit();
         let kanban = self.flush_kanban_before_quit();
         // A board camera glide is a session thing, not a saved pose.
         self.land_board_camera();
         self.save_settings();
-        board && kanban
+        note && board && kanban
+    }
+
+    /// The open-note part of the close flush, with the same saved-or-recoverable
+    /// rule as the board.
+    ///
+    /// `save_now` refuses while a sync is running (native) and can fail on IO
+    /// or a lock. If the buffer is still dirty, it is kept in the crash
+    /// recovery copy unless the note is locked: a locked note never writes a
+    /// plaintext sidecar (#132), so its unsaved edits would be lost. In that
+    /// case the quit is refused and [`State::error`] says why.
+    fn flush_note_before_quit(&mut self) -> bool {
+        let was_dirty = self.dirty();
+        self.save_now();
+        if !was_dirty || !self.dirty() {
+            return true;
+        }
+        if self.selected_is_locked() {
+            self.error = Some(t(TextKey::LockRefusedSave).to_owned());
+            self.log_event(
+                "lock",
+                "quit refused: a dirty locked note cannot be recovered",
+            );
+            return false;
+        }
+        match self.persist_recovery() {
+            Ok(()) => {
+                self.log_event("recovery", "dirty note kept in its recovery copy on quit");
+                true
+            }
+            Err(error) => {
+                self.error = Some(could_not_persist_recovery(error));
+                false
+            }
+        }
     }
 
     // ---- SAF-05: dirty-buffer crash recovery ---------------------------------
@@ -7687,9 +7868,9 @@ fn camera_moved(before: ([f32; 2], f32), after: ([f32; 2], f32)) -> bool {
 
 /// Whether two poses are the same within sub-pixel travel tolerance.
 fn same_camera(a: GraphCamera, b: GraphCamera) -> bool {
-    (a.pan[0] - b.pan[0]).abs() < 0.01
-        && (a.pan[1] - b.pan[1]).abs() < 0.01
-        && (a.zoom - b.zoom).abs() < 0.0001
+    (a.pan()[0] - b.pan()[0]).abs() < 0.01
+        && (a.pan()[1] - b.pan()[1]).abs() < 0.01
+        && (a.zoom() - b.zoom()).abs() < 0.0001
 }
 
 /// DES-03: whether `MUNINN_REDUCED_MOTION` asks for the reduced-motion mode.
@@ -7851,3 +8032,6 @@ mod tests {
         assert!(!flag_on(None));
     }
 }
+
+#[cfg(test)]
+mod lock_quit_tests;

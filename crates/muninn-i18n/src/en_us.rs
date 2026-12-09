@@ -122,6 +122,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsPathHint => "Paste a folder path; ~ expands to your home folder.",
         Key::SettingsVaultsOpenAction => "Open vault",
         Key::SettingsVaultsNewAction => "New vault",
+        Key::SettingsVaultsAndroidTitle => "Vault storage on Android",
+        Key::SettingsVaultsAndroidBody => {
+            "Your vault belongs to Muninn and stays private. It is not a folder in the Files app and is deleted when you uninstall the app. Export in Settings makes a durable copy."
+        }
+        Key::SettingsVaultsWebTitle => "Vault storage in this browser",
+        Key::SettingsVaultsWebBody => {
+            "Your vault lives in this browser's private storage for this site. It is not a folder in your operating system. Export in Settings makes a durable copy."
+        }
         Key::SettingsEditorAutosaveTitle => "Autosave delay",
         Key::SettingsEditorAutosaveCaption => "Idle seconds before the open note is written.",
         Key::SettingsEditorTemplateTitle => "Default note template",
@@ -475,6 +483,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardPageHint => {
             "Click/drag select · Del delete · ⌘Z undo · R D O A L P draw · H pan · ⌘L link note · ⌘S save · 0 fit"
         }
+        Key::BoardPageHintCompact => "Drag to pan · double-tap to fit",
+        Key::BoardZoomIn => "Zoom in",
+        Key::BoardZoomOut => "Zoom out",
         Key::BoardPagePickerLabel => "Choose a board",
         Key::BoardPagePickerHelp => "Open the board list",
         Key::BoardPagePickerMenu => "Boards",
@@ -776,6 +787,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::TrayTooltip => "Muninn",
         Key::ErrorEnterVaultPath => "Enter a vault folder path",
         Key::ErrorEnterNewVaultPath => "Enter a folder path for the new vault",
+        Key::ErrorVaultFolderUnsupported => {
+            "This build keeps its vault in app storage; there is no folder to open."
+        }
         Key::ErrorSaveNoteBeforeSwitch => {
             "Save or resolve the current note before switching vaults"
         }
@@ -1091,6 +1105,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebVaultNoLock => {
             "Read-only: this browser has no Web Locks, so a second tab could write over this one."
+        }
+        Key::WebVaultCannotSave => {
+            "This browser cannot save edits because it has no OPFS writable-file support. Open Muninn in a current browser or use the desktop app."
         }
         Key::WebExportUnavailable => "Export is unavailable until browser storage opens.",
         Key::WebExportFailed => "The vault could not be exported.",

@@ -755,6 +755,7 @@ fn compact_header(s: &State, k: &Kit) -> El {
     if shown.conflict.is_some() {
         controls = controls.child(page_button(
             true,
+            true,
             k,
             "kanban-conflict-review",
             &ic::CIRCLE_EXCLAMATION,
@@ -775,10 +776,12 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     // Resolve the board's layout once: each call would parse the footer JSON
     // again.
     let layout = s.kanban_board_settings();
+    let phone = s.compact();
     let mut actions = row().gap(if compact { 8.0 } else { 10.0 }).center_y();
     if layout.show_filter_button {
         actions = actions.child(page_button(
             compact,
+            phone,
             k,
             "kanban-filter-toggle",
             &ic::OUTLINE_SLIDERS,
@@ -789,6 +792,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     if layout.show_archive_button {
         actions = actions.child(page_button(
             compact,
+            phone,
             k,
             "kanban-archive",
             &ic::ARCHIVE,
@@ -801,6 +805,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
         // An unreadable board has no settings panel to open.
         actions = actions.child(page_button(
             compact,
+            phone,
             k,
             "kanban-settings",
             &ic::SETTINGS_GEAR,
@@ -811,6 +816,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     if layout.show_open_markdown_button {
         actions = actions.child(page_button(
             compact,
+            phone,
             k,
             "kanban-open-markdown",
             &ic::EDIT,
@@ -840,14 +846,19 @@ fn header(s: &State, k: &Kit) -> El {
         );
     };
     let (title, detail, status, _) = header_copy(shown, k, false);
+    // Below ~900 pt the title bar keeps the name and the icon-only actions;
+    // the path and save state would push the right edge past the window in
+    // French and German. They return on a wider window.
+    let narrow = s.window_width.get() < 900.0;
     head.child(title)
-        .child(detail)
-        .child(status)
+        .child(if narrow { el() } else { detail })
+        .child(if narrow { el() } else { status })
         .child(match shown.conflict {
             // Slice 16: Escape put the bar away; the conflict and its save
             // block stay, and this brings the bar back.
             Some(_) if shown.conflict_hidden => page_button(
                 compact,
+                false,
                 k,
                 "kanban-conflict-review",
                 &ic::CIRCLE_EXCLAMATION,
@@ -917,9 +928,10 @@ fn filter_summary(s: &State, k: &Kit) -> El {
 /// tab list, so the chosen view reports its selected state.
 fn view_switch(s: &State, k: &Kit) -> El {
     let current = s.kanban_view();
+    let phone = s.compact();
     row()
         .key("kanban-view-switch")
-        .h(28.0)
+        .h(if phone { 48.0 } else { 28.0 })
         .gap(2.0)
         .px(2.0)
         .radius(7.0)
@@ -932,12 +944,12 @@ fn view_switch(s: &State, k: &Kit) -> El {
         .children(
             [KanbanView::Board, KanbanView::List, KanbanView::Table]
                 .into_iter()
-                .map(|view| view_tab(k, view, view == current)),
+                .map(|view| view_tab(k, view, view == current, phone)),
         )
 }
 
 /// One tab of [`view_switch`].
-fn view_tab(k: &Kit, view: KanbanView, active: bool) -> El {
+fn view_tab(k: &Kit, view: KanbanView, active: bool, phone: bool) -> El {
     let label = t(match view {
         KanbanView::Board => TextKey::KanbanViewBoardTab,
         KanbanView::List => TextKey::KanbanViewListTab,
@@ -949,8 +961,8 @@ fn view_tab(k: &Kit, view: KanbanView, active: bool) -> El {
             KanbanView::List => "kanban-view-list",
             KanbanView::Table => "kanban-view-table",
         })
-        .h(24.0)
-        .px(8.0)
+        .h(if phone { 48.0 } else { 24.0 })
+        .px(if phone { 14.0 } else { 8.0 })
         .radius(6.0)
         .center_y()
         .fill(if active {
@@ -1142,6 +1154,9 @@ pub(crate) fn card_settings_version(
     metadata.hash(&mut h);
     layout.hash(&mut h);
     s.vault.revision().hash(&mut h);
+    // A lane's labels, marks and help are catalog copy. Without the active
+    // language here, every memo hit after a switch kept drawing the old one.
+    muninn_i18n::Lang::current().hash(&mut h);
     h.finish()
 }
 
@@ -1180,7 +1195,16 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         .filter(|&(j, _)| s.kanban_card_shown_at(when.dates, when.today, i, j))
         .collect();
     if lane.collapsed() {
-        return collapsed_lane(k, i, lane, cards.len(), filtering, drop.is_some(), dragged);
+        return collapsed_lane(
+            k,
+            i,
+            lane,
+            cards.len(),
+            filtering,
+            drop.is_some(),
+            dragged,
+            s.compact(),
+        );
     }
     // One cache for this lane rebuild: each distinct linked note is parsed
     // once, not once per card.
@@ -1238,6 +1262,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
                 12.0,
                 collapse_lane(lane.title()),
                 move |s: &mut State, _: &mut Tx| s.toggle_lane_collapsed(i),
+                s.compact(),
             )
             // The button is the disclosure control; the lane region itself is
             // not one.
@@ -1248,6 +1273,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
             format!("kanban-lane-{i}-menu"),
             lane_actions(lane.title()),
             move |s: &mut State, _: &mut Tx| s.open_lane_menu(i),
+            s.compact(),
         ));
     let label = lane_label(lane.title(), &count, over, lane.done_word().is_some());
     let column = col().key(format!("kanban-lane-{i}"));
@@ -1397,6 +1423,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
 /// A collapsed lane: a narrow strip with the expand control, the card count
 /// and the title. Slice 6: it drags as its lane's header, and is outlined
 /// while a card dragged over it would drop at its end.
+#[allow(clippy::too_many_arguments)]
 fn collapsed_lane(
     k: &Kit,
     i: usize,
@@ -1405,6 +1432,7 @@ fn collapsed_lane(
     filtering: bool,
     drop: bool,
     dragged: bool,
+    compact: bool,
 ) -> El {
     let (count, over) = lane_load(lane);
     let count = if filtering {
@@ -1451,6 +1479,7 @@ fn collapsed_lane(
                 12.0,
                 expand_lane(lane.title()),
                 move |s: &mut State, _: &mut Tx| s.toggle_lane_collapsed(i),
+                compact,
             )
             .expanded(false),
         )
@@ -1557,8 +1586,9 @@ pub(crate) fn menu_button(
     key: String,
     label: impl Into<String>,
     action: impl Fn(&mut State, &mut Tx) + 'static,
+    compact: bool,
 ) -> El {
-    icon_button(k, key, &ic::OUTLINE_DOTS, 14.0, label, action)
+    icon_button(k, key, &ic::OUTLINE_DOTS, 14.0, label, action, compact)
 }
 
 /// The action a shared icon button runs on Space and Enter.
@@ -1574,13 +1604,17 @@ pub(crate) fn icon_button(
     size: f32,
     label: impl Into<String>,
     action: impl Fn(&mut State, &mut Tx) + 'static,
+    compact: bool,
 ) -> El {
     let label = label.into();
     let action: IconAction = std::rc::Rc::new(action);
     let enter = action.clone();
     el().key(key)
-        // WCAG 2.5.8: a target at least 24 × 24 points.
-        .size(24.0, 24.0)
+        // WCAG 2.5.8: a target at least 24 × 24 points; 48 on a phone.
+        .size(
+            if compact { 48.0 } else { 24.0 },
+            if compact { 48.0 } else { 24.0 },
+        )
         .radius(6.0)
         .center()
         .hover(k.c.hover)
@@ -1610,18 +1644,11 @@ pub(crate) fn icon_button(
 /// it so the same actions read the same in every layout. Slice 16: its
 /// accessible name is the card's text, its checked state says done, and it is
 /// a keyboard stop (Space presses it, Enter toggles it).
-pub(crate) fn card_checkbox(k: &Kit, i: usize, j: usize, done: bool, card: &str) -> El {
-    let name = if card.trim().is_empty() {
-        t(TextKey::KanbanCardFallback).to_owned()
-    } else {
-        card.trim().to_owned()
-    };
-    let mark = el()
-        .key(format!("kanban-card-{i}-{j}-mark"))
-        .size(14.0, 14.0)
-        // Level with the first line of text.
-        .mt(5.0)
-        .radius(4.0)
+fn card_mark_box(k: &Kit, done: bool, compact: bool) -> El {
+    let visual = if compact { 20.0 } else { 14.0 };
+    let mut box_ = el()
+        .size(visual, visual)
+        .radius(if compact { 5.0 } else { 4.0 })
         .center()
         .border(
             1.0,
@@ -1630,7 +1657,57 @@ pub(crate) fn card_checkbox(k: &Kit, i: usize, j: usize, done: bool, card: &str)
             } else {
                 k.c.border_base
             },
+        );
+    if done {
+        box_ =
+            box_.child(icon(&ic::CHECK, if compact { 14.0 } else { 10.0 }).color(k.c.text_accent));
+    }
+    box_
+}
+
+fn card_checkbox_key(s: &mut State, i: usize, j: usize, e: &KeyEvent) -> bool {
+    // A focused control presses on Space for free; Enter needs its own
+    // handler. An open picker or bar keeps Enter.
+    if e.key == Key::Enter && s.topmost_layer().is_none() {
+        s.toggle_card_done(i, j);
+        true
+    } else {
+        false
+    }
+}
+
+fn card_checkbox_press(s: &mut State, i: usize, j: usize, tx: &mut Tx) {
+    // Cmd/Ctrl-click archives; a plain click still toggles.
+    let mods = tx.mods();
+    if mods.cmd || mods.ctrl {
+        s.archive_card(i, j);
+    } else {
+        s.toggle_card_done(i, j);
+    }
+}
+
+pub(crate) fn card_checkbox(
+    k: &Kit,
+    i: usize,
+    j: usize,
+    done: bool,
+    card: &str,
+    compact: bool,
+) -> El {
+    let name = if card.trim().is_empty() {
+        t(TextKey::KanbanCardFallback).to_owned()
+    } else {
+        card.trim().to_owned()
+    };
+    el().key(format!("kanban-card-{i}-{j}-mark"))
+        .size(
+            if compact { 48.0 } else { 14.0 },
+            if compact { 48.0 } else { 14.0 },
         )
+        // Level with the first line of text on desktop; the phone target is
+        // tall enough to centre itself.
+        .mt(if compact { 0.0 } else { 5.0 })
+        .center()
         .cursor(rune::Cursor::Pointer)
         .role("checkbox")
         .checked(done)
@@ -1642,30 +1719,9 @@ pub(crate) fn card_checkbox(k: &Kit, i: usize, j: usize, done: bool, card: &str)
         })
         .focusable(true)
         .focus_ring(2.0, -1.0, k.c.text_accent)
-        .on_key(move |s: &mut State, e: &KeyEvent, _: &mut Tx| {
-            // A focused button presses on Space for free; Enter needs its own
-            // handler (slice 16). An open picker or bar keeps Enter.
-            if e.key == Key::Enter && s.topmost_layer().is_none() {
-                s.toggle_card_done(i, j);
-                true
-            } else {
-                false
-            }
-        })
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            // Slice 12: Cmd/Ctrl-click archives; a plain click still toggles.
-            let mods = tx.mods();
-            if mods.cmd || mods.ctrl {
-                s.archive_card(i, j);
-            } else {
-                s.toggle_card_done(i, j);
-            }
-        });
-    if done {
-        mark.child(icon(&ic::CHECK, 10.0).color(k.c.text_accent))
-    } else {
-        mark
-    }
+        .on_key(move |s: &mut State, e: &KeyEvent, _: &mut Tx| card_checkbox_key(s, i, j, e))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| card_checkbox_press(s, i, j, tx))
+        .child(card_mark_box(k, done, compact))
 }
 
 fn card_view(
@@ -1704,7 +1760,7 @@ fn card_view(
     // embed keeps the reader's filename placeholder.
     let source = card_markdown(&s.vault, when.note, &display_text);
     let first = display_text.lines().next().unwrap_or_default().to_owned();
-    let mark = card_checkbox(k, i, j, done, &first);
+    let mark = card_checkbox(k, i, j, done, &first, s.compact());
     let selected = s.kanban_selected == Some((i, j));
     let dragged = s.kanban_drag_in(i).1 == Some(j);
     let (matching, current) = s.kanban_find_mark(i, j);
@@ -1827,6 +1883,7 @@ fn card_view(
             move |s: &mut State, _: &mut Tx| {
                 s.open_card_menu(i, j);
             },
+            s.compact(),
         ))
 }
 
@@ -2195,13 +2252,16 @@ fn header_icon_button(
     glyph: &'static rune::Icon,
     label: &'static str,
     action: fn(&mut State),
+    phone: bool,
 ) -> El {
-    header_button_with(k, key, glyph, label, action, false)
+    let target = if phone { 48.0 } else { 28.0 };
+    header_button_with(k, key, glyph, label, action, false).size(target, target)
 }
 
 /// A header action, choosing the labelled or icon-only form for the width.
 fn page_button(
     compact: bool,
+    phone: bool,
     k: &Kit,
     key: &'static str,
     glyph: &'static rune::Icon,
@@ -2209,7 +2269,7 @@ fn page_button(
     action: fn(&mut State),
 ) -> El {
     if compact {
-        header_icon_button(k, key, glyph, label, action)
+        header_icon_button(k, key, glyph, label, action, phone)
     } else {
         header_button(k, key, glyph, label, action)
     }

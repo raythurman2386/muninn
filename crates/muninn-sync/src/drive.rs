@@ -96,7 +96,7 @@ struct StoreFolders {
     commits: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DriveEntryDoc {
     pub path: String,
     pub sha256: String,
@@ -104,13 +104,13 @@ pub struct DriveEntryDoc {
     pub blob_id: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DriveTombstoneDoc {
     pub path: String,
     pub base_sha256: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DriveCommitDoc {
     pub id: String,
     pub parents: Vec<String>,
@@ -201,6 +201,21 @@ pub struct DriveClient<'a, T> {
 
 impl<'a, T: HttpTransport> DriveClient<'a, T> {
     pub fn fetch(&self, scope: &DriveScope, token: &Secret) -> Result<DriveRemote, SyncError> {
+        self.fetch_with(scope, token, &BTreeSet::new(), &BTreeMap::new())
+    }
+
+    /// Fetch with two caches supplied by the host state: `known` hashes are
+    /// already in the local vault (do not download their blobs), and `commits`
+    /// maps an immutable commit id to an already-parsed manifest (do not
+    /// download and parse it again). A cache miss simply downloads as before;
+    /// neither cache affects the sync format.
+    pub fn fetch_with(
+        &self,
+        scope: &DriveScope,
+        token: &Secret,
+        known: &BTreeSet<ContentHash>,
+        commits_cache: &BTreeMap<String, DriveCommitDoc>,
+    ) -> Result<DriveRemote, SyncError> {
         scope.validate()?;
         let Some(folders) = self.store_folders(scope, token)? else {
             return Ok(DriveRemote {
@@ -237,6 +252,13 @@ impl<'a, T: HttpTransport> DriveClient<'a, T> {
                     path: file.name.clone(),
                     detail: "Drive shortcut inside the commit folder".to_owned(),
                 });
+            }
+            let id = file.name.strip_suffix(".json").unwrap_or(&file.name);
+            if let Some(doc) = commits_cache.get(id)
+                && doc.id == id
+            {
+                commits.insert(id.to_owned(), doc.clone());
+                continue;
             }
             let bytes = self.download(&file.id, token)?;
             let doc = parse_commit(&bytes)?;
@@ -280,6 +302,13 @@ impl<'a, T: HttpTransport> DriveClient<'a, T> {
             }
         }
         for sha in needed {
+            let hash = ContentHash::parse(&sha)?;
+            if known.contains(&hash) {
+                // The vault already has these exact bytes; the plan will not
+                // pull this blob. If a conflict copy later needs them,
+                // `remote_bytes_for` fetches that one by hash.
+                continue;
+            }
             let id = &blob_ids[&sha];
             let bytes = self.download(id, token)?;
             let actual = ContentHash::of(&bytes).to_hex();
@@ -288,7 +317,7 @@ impl<'a, T: HttpTransport> DriveClient<'a, T> {
                     detail: format!("drive blob {sha} does not match its bytes"),
                 });
             }
-            blobs.insert(ContentHash::parse(&sha)?, bytes);
+            blobs.insert(hash, bytes);
         }
         Ok(DriveRemote {
             commits,
@@ -982,6 +1011,10 @@ impl<'a, T: HttpTransport> DriveClient<'a, T> {
         Ok(())
     }
 
+    pub(crate) fn blob_by_id(&self, id: &str, token: &Secret) -> Result<Vec<u8>, SyncError> {
+        self.download(id, token)
+    }
+
     fn download(&self, id: &str, token: &Secret) -> Result<Vec<u8>, SyncError> {
         let response = self.send(self.api(
             "GET",
@@ -1263,15 +1296,15 @@ pub fn parse_commit_for_fuzzing(bytes: &[u8]) -> Result<(), SyncError> {
 /// Native only: the browser's GIS popup performs the PKCE exchange itself, so
 /// no verifier is built in the page.
 #[cfg(feature = "native")]
-pub fn new_pkce(redirect_uri: &str) -> PkceRequest {
-    let verifier = random_token(32);
+pub fn new_pkce(redirect_uri: &str) -> Result<PkceRequest, SyncError> {
+    let verifier = random_token(32)?;
     let digest = Sha256::digest(verifier.as_bytes());
-    PkceRequest {
+    Ok(PkceRequest {
         challenge: URL_SAFE_NO_PAD.encode(digest),
-        state: random_token(16),
+        state: random_token(16)?,
         verifier,
         redirect_uri: redirect_uri.to_owned(),
-    }
+    })
 }
 
 #[cfg(feature = "native")]
@@ -1330,10 +1363,12 @@ pub struct OAuthRedirect {
 /// Native only: `getrandom` has no browser source here, and the page never
 /// builds a verifier (Google Identity Services owns the browser exchange).
 #[cfg(feature = "native")]
-pub(crate) fn random_token(bytes: usize) -> String {
+pub(crate) fn random_token(bytes: usize) -> Result<String, SyncError> {
     let mut raw = vec![0u8; bytes];
-    getrandom::fill(&mut raw).expect("the OS random source is unavailable");
-    URL_SAFE_NO_PAD.encode(raw)
+    getrandom::fill(&mut raw).map_err(|error| SyncError::Credentials {
+        detail: format!("the OS random source is unavailable: {error}"),
+    })?;
+    Ok(URL_SAFE_NO_PAD.encode(raw))
 }
 
 fn form(pairs: &[(&str, &str)]) -> String {
@@ -1450,6 +1485,16 @@ mod tests {
             body: br#"{"access_token":"new-access","expires_in":3599,"scope":"https://www.googleapis.com/auth/drive.appdata"}"#
                 .to_vec(),
         }
+    }
+
+    #[test]
+    fn random_tokens_are_fresh_full_length_and_never_panic() {
+        let first = random_token(32).unwrap();
+        let second = random_token(32).unwrap();
+        assert_ne!(first, second);
+        let raw = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &first)
+            .unwrap();
+        assert_eq!(raw.len(), 32);
     }
 
     #[test]

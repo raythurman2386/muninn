@@ -56,6 +56,11 @@ pub enum Layer {
     RenameFolder,
     DeleteConfirm,
     MovePicker,
+    /// Phone-only: the note's links bottom sheet.
+    LinksSheet,
+    /// Phone-only: the notes drawer. Below every real modal, so Escape closes
+    /// a page or prompt first and the drawer only when nothing else is open.
+    PhoneDrawer,
 }
 
 /// The Settings page's tabs, in tab-bar order.
@@ -192,11 +197,10 @@ impl PaletteAction {
         PaletteAction::NewKanban,
     ];
 
-    /// The same list without native document import.
+    /// The same list without native document import or a folder to switch to.
     #[cfg(not(feature = "native"))]
-    pub const ALL: [PaletteAction; 10] = [
+    pub const ALL: [PaletteAction; 9] = [
         PaletteAction::OpenLocalGraph,
-        PaletteAction::SwitchVault,
         PaletteAction::OpenSettings,
         PaletteAction::NewNote,
         PaletteAction::TogglePreview,
@@ -657,6 +661,14 @@ impl State {
         if self.move_picker.is_some() {
             return Some(Layer::MovePicker);
         }
+        // Phone-only sheets are the lowest dismissible layers: every page,
+        // prompt and menu above takes Escape first.
+        if self.compact() && self.links_sheet {
+            return Some(Layer::LinksSheet);
+        }
+        if self.compact() && self.phone_drawer {
+            return Some(Layer::PhoneDrawer);
+        }
         None
     }
 
@@ -691,6 +703,8 @@ impl State {
             Layer::RenameFolder => self.cancel_rename_folder(),
             Layer::DeleteConfirm => self.cancel_delete(),
             Layer::MovePicker => self.cancel_move(),
+            Layer::LinksSheet => self.close_links_sheet(),
+            Layer::PhoneDrawer => self.toggle_phone_drawer(),
         }
     }
 }
@@ -722,6 +736,16 @@ mod tests {
                 "{action:?} has no section"
             );
         }
+    }
+
+    /// Only the desktop build has a folder to switch to; Android and web keep
+    /// one host-owned vault and must not offer the action at all.
+    #[test]
+    fn switch_vault_is_offered_only_with_a_folder_vault() {
+        assert_eq!(
+            PaletteAction::ALL.contains(&PaletteAction::SwitchVault),
+            cfg!(feature = "native")
+        );
     }
 
     /// The search still reaches every action through its own keyword, not just

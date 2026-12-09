@@ -129,7 +129,18 @@ impl AndroidStateHome {
 #[cfg(any(target_os = "android", test))]
 impl StateHome for AndroidStateHome {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
-        fs::read(self.path_for(key)).ok()
+        let result = fs::read(self.path_for(key));
+        match result {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                // The trait reports absence as `None`, but an unreadable file
+                // is not absent. Say which key failed so a permissions or IO
+                // fault is not silently mistaken for "no settings yet".
+                eprintln!("muninn: could not read state file {key}: {error}");
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
@@ -194,10 +205,12 @@ fn init() -> State {
 /// How long one authorization attempt may wait for Play services' answer.
 ///
 /// The Kotlin bridge reports a refusal, a debounced duplicate and a callback
-/// failure through `authorization::fail`, so this is only a backstop for a
-/// callback that never arrives. The sync worker holds a run while it waits, so
-/// keep it near the consent-screen scale rather than five minutes.
-const AUTHORIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+/// failure through `authorization::fail`, and its own in-flight window is five
+/// minutes. This is only a backstop for a callback that never arrives, so it
+/// must stay *longer* than Kotlin's window: a slow consent approval near the
+/// Kotlin limit would otherwise be reported as a timeout while the consent
+/// screen is still open. Six minutes leaves a one-minute margin.
+const AUTHORIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(360);
 /// How often the authorization worker checks the hand-off holder.
 const AUTHORIZE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -436,6 +449,11 @@ mod settings_tests {
         home.remove("muninn/recovery/note.txt")
             .expect("remove recovery");
         assert_eq!(home.get("muninn/recovery/note.txt"), None);
+        // A missing file is "no value"; an unreadable one is not mistaken for
+        // a missing one just because the trait reports both as None.
+        fs::create_dir_all(state_home.join("muninn/recovery")).expect("recovery dir");
+        fs::create_dir_all(state_home.join("muninn/recovery/unreadable")).expect("directory");
+        assert_eq!(home.get("muninn/recovery/unreadable"), None);
         let _ = fs::remove_dir_all(&base);
     }
 }

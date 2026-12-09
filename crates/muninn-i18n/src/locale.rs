@@ -9,15 +9,14 @@
 //!
 //! # Detection
 //!
-//! Rune at the pinned revision has no OS-locale accessor (`Cx` exposes dark
-//! mode and reduced motion but not locale), and `NSLocale` /
-//! `GetUserDefaultLocaleName` are not exposed either. Environment variables
-//! are therefore the source on every platform, in POSIX precedence order:
-//! `LC_ALL`, then `LC_MESSAGES`, then `LANG`. On macOS, where the Finder locale
-//! is not in the environment of an app launched from the Dock, and on Windows,
-//! where those variables are usually absent, detection falls back to English.
-//! That fallback is the same as `Lang::default()`, and an explicit setting
-//! always wins.
+//! The view root reads Rune's `Cx::locale()` / `Cx::system_languages()`, which
+//! the pinned revision exposes on native, web and Android, and caches the
+//! first answer in a `Cell`. This is what makes **System** work on a browser or
+//! phone whose process environment carries no locale. When Rune reports
+//! nothing, [`system_locale`] falls back to the POSIX environment in order:
+//! `LC_ALL`, then `LC_MESSAGES`, then `LANG`. If that is absent too (a macOS app
+//! launched from the Dock, or Windows), detection falls back to English, the
+//! same as `Lang::default()`. An explicit setting always wins.
 
 use std::env;
 
@@ -176,8 +175,8 @@ pub enum PluralCategory {
 /// The system locale from the process environment, or `None` for English.
 ///
 /// Reads `LC_ALL`, then `LC_MESSAGES`, then `LANG` through [`locale_from`].
-/// See the module docs for why the environment is the source on every
-/// platform.
+/// This is the fallback when Rune's `Cx::locale()`/`Cx::system_languages()`
+/// report nothing; see the module docs.
 #[must_use]
 pub fn system_locale() -> Option<LocaleTag> {
     locale_from(|name| env::var(name).ok())

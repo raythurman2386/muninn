@@ -148,6 +148,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsVaultsOpenAction => "Abrir bóveda",
         Key::SettingsVaultsNewAction => "Nueva bóveda",
+        Key::SettingsVaultsAndroidTitle => "Almacenamiento de la bóveda en Android",
+        Key::SettingsVaultsAndroidBody => {
+            "Tu bóveda pertenece a Muninn y es privada. No es una carpeta visible en la aplicación Archivos y se elimina al desinstalar la aplicación. Exportar en Ajustes crea una copia duradera."
+        }
+        Key::SettingsVaultsWebTitle => "Almacenamiento de la bóveda en este navegador",
+        Key::SettingsVaultsWebBody => {
+            "Tu bóveda vive en el almacenamiento privado de este navegador para este sitio. No es una carpeta de tu sistema operativo. Exportar en Ajustes crea una copia duradera."
+        }
         Key::SettingsEditorAutosaveTitle => "Retardo del guardado automático",
         Key::SettingsEditorAutosaveCaption => {
             "Segundos de inactividad antes de guardar la nota abierta."
@@ -543,6 +551,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardPageHint => {
             "Clic/arrastrar seleccionar · Del eliminar · ⌘Z deshacer · R D O A L P dibujar · H desplazar · ⌘L vincular nota · ⌘S guardar · 0 ajustar"
         }
+        Key::BoardPageHintCompact => "Arrastra para desplazar · doble toque para ajustar",
+        Key::BoardZoomIn => "Acercar",
+        Key::BoardZoomOut => "Alejar",
         Key::BoardPagePickerLabel => "Elegir un tablero",
         Key::BoardPagePickerHelp => "Abrir la lista de tableros",
         Key::BoardPagePickerMenu => "Tableros",
@@ -862,6 +873,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::TrayTooltip => "Muninn",
         Key::ErrorEnterVaultPath => "Introduce una ruta de carpeta de bóveda",
         Key::ErrorEnterNewVaultPath => "Introduce una ruta de carpeta para la bóveda nueva",
+        Key::ErrorVaultFolderUnsupported => {
+            "Esta versión guarda la bóveda en el almacenamiento de la aplicación; no hay ninguna carpeta que abrir."
+        }
         Key::ErrorSaveNoteBeforeSwitch => {
             "Guarda o resuelve la nota actual antes de cambiar de bóveda"
         }
@@ -1196,6 +1210,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebVaultNoLock => {
             "Solo lectura: este navegador no tiene Web Locks, así que otra pestaña podría sobrescribir esta."
+        }
+        Key::WebVaultCannotSave => {
+            "Este navegador no puede guardar cambios porque no tiene escritura de archivos OPFS. Abre Muninn en un navegador actual o usa la aplicación de escritorio."
         }
         Key::WebExportUnavailable => {
             "La exportación no está disponible hasta que se abra el almacenamiento del navegador."

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
+use muninn_i18n::{Key as TextKey, t};
 use muninn_ui::{Settings, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -150,4 +151,37 @@ fn tool_keys_cannot_start_a_drawing_on_phone() {
         before,
         "no draw by key"
     );
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .0
+}
+
+#[test]
+fn phone_hint_sits_above_the_zoom_controls() {
+    let (_vault, rt, _path) = runtime(390.0);
+    let hint = rect(&rt, "board-hint");
+    let controls = rect(&rt, "board-controls");
+    let bottom = hint[1] + hint[3];
+    assert!(
+        bottom <= controls[1] + 1.0,
+        "the hint must not paint over the controls: hint {hint:?} controls {controls:?}"
+    );
+}
+
+#[test]
+fn board_zoom_controls_have_distinct_names() {
+    let (_vault, rt, _path) = runtime(390.0);
+    let named = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .and_then(|e| e.label)
+            .unwrap_or_else(|| panic!("missing {key}"))
+    };
+    assert_eq!(named("board-zoom-in"), t(TextKey::BoardZoomIn));
+    assert_eq!(named("board-zoom-out"), t(TextKey::BoardZoomOut));
+    assert_ne!(t(TextKey::BoardZoomIn), t(TextKey::BoardZoomOut));
 }

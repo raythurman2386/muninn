@@ -1,7 +1,9 @@
-# Windows MSIX packaging (local prototype)
+# Windows MSIX packaging
 
-This directory is the first local slice of `docs/windows-distribution.md`. Nothing here
-publishes anything: it produces a package you can install on your own VM.
+This directory is the MSIX slice described in `docs/windows-distribution.md`. The unsigned Store
+package is built by `release.yml` and published with each stable release (the Store listing is
+live at <https://apps.microsoft.com/detail/9N74QH5Q77TR>); the scripts here also build a signed
+sideload package on your own VM.
 
 ## Files
 
@@ -51,7 +53,7 @@ identifier stay unchanged. You can reserve several names for one product and cho
 at publish time; unused reservations expire after three months. If you hold a trademark or the
 name is reserved by an unpublished app, Microsoft Store support can review a name request. Avoid
 version numbers, dates and unsupported special characters in the reserved name.
-Version comes from `Cargo.toml`: `0.12.3` becomes MSIX `0.12.3.0`. Prerelease versions should not
+Version comes from `Cargo.toml`: `0.16.1` becomes MSIX `0.16.1.0`. Prerelease versions should not
 be submitted to the Store.
 
 `-SkipPack` generates and validates the layout without WinApp CLI; useful for reviewing the
@@ -67,7 +69,7 @@ For a signed sideload copy (not for Store submission):
 winapp cert generate --publisher 'CN=1A4580DE-6AC7-4ECE-8697-A936E3899C50' --if-exists skip
 winapp cert install .\devcert.pfx
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msix.ps1 -Sign -Cert .\devcert.pfx
-Add-AppxPackage .\dist\Muninn-0.12.3.0-x64-signed.msix
+Add-AppxPackage .\dist\Muninn-0.16.1.0-x64-signed.msix
 Get-AppxPackage *Muninn* | Remove-AppxPackage
 ```
 
@@ -95,10 +97,12 @@ winget requires an MSIX to be CA-signed. That means a signing service or certifi
 budget decision) before a community-repository submission. The same layout can be repacked with
 `-Sign -Cert <pfx>` once that exists; no app-side changes are expected for that step.
 
-## Known follow-ups
+## Packaged behaviour and known follow-ups
 
 - `muninn-ui/src/autostart.rs` writes `HKCU\...\Run` with `current_exe()` for unpackaged builds.
-  Packaged builds detect identity via `crates/muninn-app/src/win_pkg.rs` and use the manifest
-  `windows.startupTask` path instead; the setting shows a "managed by Windows" hint (S2).
-- Self-update is already `Unsupported` on Windows; keep it that way in packaged builds.
-- Release CI, checksums, attestations and the compatibility contract come in S3 (not done yet).
+  Packaged builds detect identity via `crates/muninn-app/src/win_pkg.rs`; the registry path cannot
+  work under MSIX, so the Start-at-login switch is hidden instead of persisting a setting that
+  cannot take effect. The manifest's `windows.startupTask` is the packaged control.
+- Self-update is `Unsupported` on Windows; the Store or the user's installer owns updates.
+- Release CI, checksums, attestations and the compatibility contract are in `release.yml` and
+  `docs/compatibility.md`; the Store MSIX has shipped since v0.13.0.

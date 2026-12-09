@@ -10,7 +10,8 @@
 //! # Why a typed catalog
 //!
 //! Text is looked up by [`Key`], a `Copy` enum, not by a string id. Each
-//! language catalog is an exhaustive `match` (`en_us`, `es_es`, `fr_fr`), so
+//! language catalog is an exhaustive `match` (`en_us`, `es_es`, `fr_fr`,
+//! `de_de`, `pt_br`), so
 //! adding a key without text fails `cargo check`; a runtime string lookup
 //! would only fail when the message was drawn. Every function here returns
 //! `&'static str` or an owned `String`, so a migrated call site keeps today's
@@ -20,9 +21,9 @@
 //! # What is here
 //!
 //! - [`t`] / [`t_in`] resolve a key to text in the current [`Lang`]. English,
-//!   Spanish and French are shipped; [`Lang::Pseudo`] is a test-only catalog that
-//!   brackets the English so a render check can see which drawn strings came
-//!   from here.
+//!   Spanish, French, German and Brazilian Portuguese ship; [`Lang::Pseudo`]
+//!   is a test-only catalog that brackets the English so a render check can
+//!   see which drawn strings came from here.
 //! - [`LocaleTag`], [`LocaleTag::parse`], [`system_locale`] and [`locale_from`]
 //!   identify the OS locale; [`PluralCategory`] and [`LocaleTag::plural_category`]
 //!   carry the wave-1 plural rules. [`Lang::tag`], [`Lang::endonym`],

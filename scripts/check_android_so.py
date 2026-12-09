@@ -7,6 +7,8 @@ Checks that:
 2. Every `DT_NEEDED` shared library resolves in the Android NDK sysroot for the target clang.
 3. Every strong undefined dynamic symbol (`U`) is provided by those `DT_NEEDED` libraries
    (weak undefined symbols `w` are ignored because bionic resolves missing weak symbols to null).
+4. Every `PT_LOAD` program header is aligned to at least 16 KB (`0x4000`), which 16 KB-page
+   devices and `zipalign -P 16` require.
 
 Usage:
     python3 scripts/check_android_so.py \
@@ -28,6 +30,10 @@ import sys
 from typing import Callable, Iterable, Sequence
 
 NEEDED_RE = re.compile(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]")
+
+# Android 15+ devices may use 16 KB pages, and Google Play requires native
+# libraries to be linked with at least this segment alignment.
+MIN_LOAD_ALIGNMENT = 0x4000
 
 
 def strip_symbol_version(symbol: str) -> str:
@@ -82,6 +88,39 @@ def parse_nm_defined(nm_output: str) -> set[str]:
     return symbols
 
 
+def parse_load_alignments(readelf_output: str) -> list[int]:
+    """Return the `Align` column of every `PT_LOAD` line from `llvm-readelf -l`.
+
+    A program-header row is `Type Offset VirtAddr PhysAddr FileSiz MemSiz Flg
+    Align`; continuation rows (a long `Flg` such as `R E`) have no `LOAD` type
+    and are skipped.
+    """
+    alignments: list[int] = []
+    for line in readelf_output.splitlines():
+        parts = line.split()
+        if not parts or parts[0] != "LOAD":
+            continue
+        try:
+            alignments.append(int(parts[-1], 16))
+        except ValueError:
+            continue
+    return alignments
+
+
+def check_load_alignments(readelf_output: str, name: str) -> list[str]:
+    """Return errors for missing or under-aligned `PT_LOAD` program headers."""
+    alignments = parse_load_alignments(readelf_output)
+    if not alignments:
+        return [f"no PT_LOAD program headers found in {name}"]
+    return [
+        f"PT_LOAD alignment {alignment:#x} in {name} is below 16 KB "
+        f"({MIN_LOAD_ALIGNMENT:#x}); rebuild with NDK r28+ and "
+        f"-Wl,-z,max-page-size=16384"
+        for alignment in alignments
+        if alignment < MIN_LOAD_ALIGNMENT
+    ]
+
+
 def run_tool(cmd: Sequence[str]) -> str:
     proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -114,6 +153,10 @@ def verify_android_so(
     for req in require_symbols:
         if req not in defined_in_so:
             errors.append(f"required exported symbol missing from {so_path.name}: {req}")
+
+    errors.extend(
+        check_load_alignments(runner([readelf, "-l", str(so_path)]), so_path.name)
+    )
 
     undefined = parse_nm_undefined(runner([nm, "-D", "--undefined-only", str(so_path)]))
     # Defined symbols in the .so itself are already satisfied even if also referenced.

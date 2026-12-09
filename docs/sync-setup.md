@@ -25,6 +25,17 @@ never written to `settings.json`. Muninn sends it only with the bundled Google
 client id. A build without it, or a custom Google client id in Settings, fails
 closed before the browser opens and sends nothing.
 
+## Browser vault
+
+The browser build (`muninn-web`, `Dockerfile.web`) does **not** use the
+desktop flows on this page. GitHub sync there takes a personal access token,
+stored in the page's origin-private state home rather than settings, because
+GitHub's OAuth pages are browser-blocked and a loopback listener is not
+available. Google Drive uses Google Identity Services' web OAuth with a
+public Web-application client id and no client secret. The device-flow,
+loopback and OS-keychain steps below are the desktop app's. The web surfaces
+and the client-id registration are in `docs/web.md` sections 8b and 9.
+
 ## Google Drive
 
 The bundled client is a Desktop app client in project Muninn

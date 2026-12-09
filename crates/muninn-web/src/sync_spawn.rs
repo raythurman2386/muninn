@@ -36,7 +36,9 @@
 //!
 //! Every way a run can end restores the gate: a terminal event, a message the
 //! contract cannot parse, a worker `error` event ([`SyncSession::abort`]), a
-//! failed post after `Ready`, or a cancel before the handshake. The tests
+//! failed post after `Ready`, a cancel before the handshake, or the page's
+//! handshake watchdog when no `Ready` ever arrives ([`SyncSession::is_ready`]
+//! is what lets the watchdog tell a blocked boot from a slow one). The tests
 //! below pin each one.
 
 use crate::sync_protocol::{RunRequest, WorkerEvent, WorkerRequest};
@@ -206,6 +208,16 @@ impl<P: WorkerPort, G: RunGate> SyncSession<P, G> {
         self.running
     }
 
+    /// Whether the worker has sent its `Ready` handshake.
+    ///
+    /// The page's watchdog uses this to tell a slow boot from a blocked one:
+    /// a worker that never installs its handler must not hold the vault gate
+    /// closed forever.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.ready
+    }
+
     /// The worker says its handler is installed: post the held run exactly
     /// once.
     fn arrive(&mut self) {
@@ -357,6 +369,10 @@ mod tests {
             "an implementation that posted now would be dropped by the browser;              the session must not even attempt it"
         );
         assert!(session.is_running(), "the run is pending the handshake");
+        assert!(
+            !session.is_ready(),
+            "the page's watchdog must see a worker that has not handshaken"
+        );
         assert_eq!(*port.restores.borrow(), 0);
     }
 
@@ -381,6 +397,7 @@ mod tests {
             "Ready is the spawn API's handshake, not a run event for the caller"
         );
         assert!(session.is_running());
+        assert!(session.is_ready(), "the handshake is recorded");
         assert_eq!(*port.restores.borrow(), 0);
     }
 

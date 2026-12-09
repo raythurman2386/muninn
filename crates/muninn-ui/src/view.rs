@@ -36,6 +36,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
+    // Web and Android report the OS language here; the environment is only
+    // the fallback. Probe once, before the first string is drawn.
+    s.probe_system_locale(cx);
+    // 200% system text is honoured through the type scale, clamped so the
+    // chrome cannot overflow its own fixed targets.
+    let text_scale = cx.system_text_scale().clamp(1.0, 2.0);
+    s.system_text_scale.set(text_scale);
     let (window_width, window_height) = cx.window_size();
     // Pass-1 viewport from Rune, not the old post-draw report: the compact
     // breakpoint and width-gated rails must be right on the first frame.
@@ -47,7 +54,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         cx.hover_none() || cx.touch_controls(),
     );
     cx.reduced_motion(s.reduced_motion());
-    let k = crate::omarchy::resolve_kit(s, cx.system_dark());
+    let mut k = crate::omarchy::resolve_kit(s, cx.system_dark());
+    if text_scale > 1.001 {
+        scale_type(&mut k.ty, text_scale);
+    }
     // The FX compositor runs outside the view's borrow of `State`, so publish
     // the theme colours it paints with here, once per frame.
     s.fx_accent
@@ -107,6 +117,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.compact() && s.sidebar_visible() {
         base = base.child(phone_drawer(s, &k));
     }
+    // Phone: the Links rail has no width below 980 pt, so the same list is a
+    // bottom sheet opened from the top bar.
+    if s.compact() && s.links_sheet && s.selected.is_some() {
+        base = base.child(links_sheet(s, &k));
+    }
     // #135: a delete outside the graph burns the note's sidebar row instead.
     // The row rect is in window points (the sidebar is not inside the main
     // column), so the ghost rides above both columns at the root, whose origin
@@ -142,7 +157,36 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     base.children(layer)
 }
 
+/// Apply the OS text-size preference to every named type-role. Everything
+/// built from `k.ty` follows it; literal in-canvas text keeps its own size.
+fn scale_type(ty: &mut rune_kit::Type, factor: f32) {
+    fn scale(style: &mut TextStyle, factor: f32) {
+        style.size *= factor;
+        if style.line_height > 0.0 {
+            style.line_height *= factor;
+        }
+        style.tracking *= factor;
+    }
+    for style in [
+        &mut ty.ui,
+        &mut ty.ui_medium,
+        &mut ty.ui_compact,
+        &mut ty.small,
+        &mut ty.small_medium,
+        &mut ty.body,
+        &mut ty.body_medium,
+        &mut ty.text_small,
+        &mut ty.text_small_medium,
+        &mut ty.text_xsmall,
+        &mut ty.text_xsmall_medium,
+        &mut ty.mono,
+    ] {
+        scale(style, factor);
+    }
+}
+
 fn sidebar(s: &State, k: &Kit) -> El {
+    let c = s.compact();
     // #293: the folder headers drawn this frame are the drop targets for a
     // held note drag. Rebuilt with the list below, before any header binds its
     // rect, so a rect left by a folder the filter hid is never hit-tested.
@@ -161,18 +205,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
     let filtering = !s.search.text.trim().is_empty() || s.note_tag_filter.is_some();
     // Without a query, show every folder (including empty ones so they can
     // be targeted); with a query, only folders holding a match.
-    let groups: Vec<(String, Vec<usize>)> = if filtering {
-        s.vault.group_by_folder(&results)
-    } else {
-        s.vault
-            .folders()
-            .into_iter()
-            .map(|f| {
-                let ids = s.vault.notes_in_folder(&f);
-                (f, ids)
-            })
-            .collect::<Vec<_>>()
-    };
+    let groups = s.sidebar_groups(&results, filtering);
     // M2 A11Y-01: one Tab stop for the whole note list; Up/Down rove and
     // Enter/Space open the focused row, as in a macOS source list.
     let mut list = col()
@@ -289,9 +322,9 @@ fn sidebar(s: &State, k: &Kit) -> El {
     // native: import a document through Rune's desktop file dialog.
     #[cfg(feature = "native")]
     {
-        brand = brand.child(import_button(k));
+        brand = brand.child(import_button(k, c));
     }
-    brand = brand.child(help_button(k)).child(settings_button(k));
+    brand = brand.child(help_button(k, c)).child(settings_button(k, c));
     // Following the shared Omarchy palette hides the switcher: Omarchy is the
     // system theme, not a cycle stop. A diverged (pinned/system) or
     // non-Omarchy session keeps the button.
@@ -303,13 +336,13 @@ fn sidebar(s: &State, k: &Kit) -> El {
         } else {
             s.theme
         };
-        brand = brand.child(theme_button(k, shown));
+        brand = brand.child(theme_button(k, shown, c));
     }
 
     let search = row()
         .key("search-box")
         .label(t(TextKey::SidebarSearch))
-        .h(34.0)
+        .h(if c { 48.0 } else { 34.0 })
         .mx(12.0)
         .px(9.0)
         .gap(7.0)
@@ -370,7 +403,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
 
     let new_note = row()
         .key("new-note")
-        .h(34.0)
+        .h(if c { 48.0 } else { 34.0 })
         .mx(12.0)
         .mt(8.0)
         .px(10.0)
@@ -546,7 +579,7 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
     row()
         .key(format!("folder-header-{slug}"))
         .w_full()
-        .h(30.0)
+        .h(if s.compact() { 48.0 } else { 30.0 })
         .px(6.0)
         .gap(6.0)
         .radius(6.0)
@@ -581,8 +614,8 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
                 .font(k.ty.caption())
                 .color(k.c.text_faint),
         )
-        .child(folder_new_button(k, &slug, folder))
-        .child(folder_new_folder_button(k, &slug, folder))
+        .child(folder_new_button(k, &slug, folder, s.compact()))
+        .child(folder_new_folder_button(k, &slug, folder, s.compact()))
         .child(if s.compact() {
             sidebar_overflow_button(
                 k,
@@ -597,7 +630,7 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
         .drawn_rect_into(&s.folder_header_rect(folder))
 }
 
-fn folder_new_button(k: &Kit, slug: &str, folder: &str) -> El {
+fn folder_new_button(k: &Kit, slug: &str, folder: &str, compact: bool) -> El {
     let target = folder.to_owned();
     let place = if folder.is_empty() {
         t(TextKey::SidebarTheVaultRoot).to_owned()
@@ -605,7 +638,10 @@ fn folder_new_button(k: &Kit, slug: &str, folder: &str) -> El {
         folder.to_owned()
     };
     pressable(k, format!("folder-new-{slug}"))
-        .size(22.0, 22.0)
+        .size(
+            if compact { 48.0 } else { 22.0 },
+            if compact { 48.0 } else { 22.0 },
+        )
         .center()
         .child(icon(&ic::PLUS, 12.0).color(k.c.text_accent))
         .label(new_note_in(&place))
@@ -613,7 +649,7 @@ fn folder_new_button(k: &Kit, slug: &str, folder: &str) -> El {
         .on_press(move |s: &mut State| s.new_note_in(&target))
 }
 
-fn folder_new_folder_button(k: &Kit, slug: &str, folder: &str) -> El {
+fn folder_new_folder_button(k: &Kit, slug: &str, folder: &str, compact: bool) -> El {
     let target = folder.to_owned();
     let place = if folder.is_empty() {
         t(TextKey::SidebarTheVaultRoot).to_owned()
@@ -621,7 +657,10 @@ fn folder_new_folder_button(k: &Kit, slug: &str, folder: &str) -> El {
         folder.to_owned()
     };
     pressable(k, format!("folder-create-{slug}"))
-        .size(22.0, 22.0)
+        .size(
+            if compact { 48.0 } else { 22.0 },
+            if compact { 48.0 } else { 22.0 },
+        )
         .center()
         .child(icon(&ic::FOLDER_ADD_LEFT, 12.0).color(k.c.icon_muted))
         .label(new_folder_in(&place))
@@ -796,10 +835,13 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
         .drawn_rect_into(&s.note_row_rect(id))
 }
 
-fn theme_button(k: &Kit, mode: ThemeMode) -> El {
+fn theme_button(k: &Kit, mode: ThemeMode, compact: bool) -> El {
     let label = theme_label(mode.label());
     el().key("theme")
-        .size(28.0, 28.0)
+        .size(
+            if compact { 48.0 } else { 28.0 },
+            if compact { 48.0 } else { 28.0 },
+        )
         .radius(7.0)
         .center()
         .hover(k.c.hover)
@@ -820,9 +862,12 @@ fn theme_button(k: &Kit, mode: ThemeMode) -> El {
 /// same path the palette action and ⌘I take.
 /// native: document import.
 #[cfg(feature = "native")]
-fn import_button(k: &Kit) -> El {
+fn import_button(k: &Kit, compact: bool) -> El {
     pressable(k, "import-document".to_owned())
-        .size(26.0, 26.0)
+        .size(
+            if compact { 48.0 } else { 26.0 },
+            if compact { 48.0 } else { 26.0 },
+        )
         .center()
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
@@ -842,9 +887,12 @@ fn import_button(k: &Kit) -> El {
 }
 
 /// DES-01: the sidebar Help button, next to the theme toggle.
-fn help_button(k: &Kit) -> El {
+fn help_button(k: &Kit, compact: bool) -> El {
     pressable(k, "help-open".to_owned())
-        .size(28.0, 28.0)
+        .size(
+            if compact { 48.0 } else { 28.0 },
+            if compact { 48.0 } else { 28.0 },
+        )
         .center()
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
@@ -868,9 +916,12 @@ fn help_button(k: &Kit) -> El {
 
 /// v0.5: the sidebar Settings button, next to Help. At 28 pt it matches the
 /// `?` and theme buttons and stays reachable from the keyboard.
-fn settings_button(k: &Kit) -> El {
+fn settings_button(k: &Kit, compact: bool) -> El {
     pressable(k, "settings-open".to_owned())
-        .size(28.0, 28.0)
+        .size(
+            if compact { 48.0 } else { 28.0 },
+            if compact { 48.0 } else { 28.0 },
+        )
         .center()
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
@@ -1399,7 +1450,66 @@ pub(crate) fn settings_section(k: &Kit, title: &str, caption: Option<&str>, cont
         .child(control)
 }
 
-/// Vaults tab: the typed-path card and the recent-vault list.
+/// The Vaults tab's first card: the desktop path control natively, or the
+/// host-owned storage explanation on Android and web.
+fn vault_storage_section(s: &State, k: &Kit) -> El {
+    match vault_storage_copy(vault_storage()) {
+        Some((title, body)) => settings_card(k)
+            .key("settings-vault-storage")
+            .child(settings_heading(k, t(title), Some(t(body)))),
+        None => settings_section(
+            k,
+            t(TextKey::SettingsVaultsOpenTitle),
+            Some(t(TextKey::SettingsVaultsOpenCaption)),
+            vault_prompt_row(s, k),
+        ),
+    }
+}
+
+/// Where this build keeps the open vault, and therefore which storage card
+/// the Vaults tab draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VaultStorage {
+    /// Desktop: the user chooses any folder on the filesystem.
+    Folder,
+    /// Android: the app-private folder under the app's home.
+    AndroidPrivate,
+    /// Web: origin-private storage (OPFS) for this site.
+    WebPrivate,
+}
+
+/// The build's storage mode. `cfg!` is a compile-time constant, so the branch
+/// is fixed per target while the helper stays unit-testable for every mode.
+pub(crate) const fn vault_storage() -> VaultStorage {
+    vault_storage_for(cfg!(feature = "native"), cfg!(feature = "android-sync"))
+}
+
+const fn vault_storage_for(native: bool, android: bool) -> VaultStorage {
+    match (native, android) {
+        (true, _) => VaultStorage::Folder,
+        (false, true) => VaultStorage::AndroidPrivate,
+        (false, false) => VaultStorage::WebPrivate,
+    }
+}
+
+/// The storage card's title and body, or `None` when this build offers the
+/// desktop folder-path control instead.
+const fn vault_storage_copy(storage: VaultStorage) -> Option<(TextKey, TextKey)> {
+    match storage {
+        VaultStorage::Folder => None,
+        VaultStorage::AndroidPrivate => Some((
+            TextKey::SettingsVaultsAndroidTitle,
+            TextKey::SettingsVaultsAndroidBody,
+        )),
+        VaultStorage::WebPrivate => Some((
+            TextKey::SettingsVaultsWebTitle,
+            TextKey::SettingsVaultsWebBody,
+        )),
+    }
+}
+
+/// Vaults tab: the storage card (a typed path only natively) and the
+/// recent-vault list.
 fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     let mut recents = col().key("settings-recents").w_full().gap(2.0);
     if s.recent_vaults().is_empty() {
@@ -1438,22 +1548,21 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
         }
     }
 
-    col()
+    let mut tab = col()
         .key("settings-tab-vaults")
         .w_full()
         .gap(14.0)
-        .child(settings_section(
-            k,
-            t(TextKey::SettingsVaultsOpenTitle),
-            Some(t(TextKey::SettingsVaultsOpenCaption)),
-            vault_prompt_row(s, k),
-        ))
-        .child(settings_section(
+        .child(vault_storage_section(s, k));
+    // Host-owned vaults have no user-selected paths to revisit.
+    if cfg!(feature = "native") {
+        tab = tab.child(settings_section(
             k,
             t(TextKey::SettingsVaultsRecentTitle),
             Some(t(TextKey::SettingsVaultsRecentCaption)),
             recents,
-        ))
+        ));
+    }
+    tab
 }
 
 /// Editor tab: autosave delay and the default note template.
@@ -1820,7 +1929,7 @@ fn settings_startup_section(s: &State, k: &Kit) -> El {
     // native: Start Muninn at login (XDG autostart entry / Windows Run key).
     #[cfg(feature = "native")]
     let (login, login_status) = {
-        let autostart = crate::autostart_supported();
+        let autostart = s.autostart_available;
         let login = Switch::new(s.auto_start() && autostart)
             .label(t(TextKey::SettingsAppearanceLoginTitle))
             .disabled(!autostart)
@@ -3202,15 +3311,7 @@ fn phone_nav(s: &State, k: &Kit) -> El {
         .w_full()
         .gap(8.0)
         .center()
-        .fill(k.c.bg_deep)
-        .child(phone_nav_button(
-            k,
-            t(TextKey::PaletteSectionNotes),
-            &rune_kit::shell::SIDEBAR,
-            "phone-notes",
-            s.compact() && s.sidebar_visible(),
-            |s: &mut State| s.toggle_phone_drawer(),
-        ));
+        .fill(k.c.bg_deep);
     for (label, glyph, key, mode) in [
         (
             t(TextKey::ModeWrite),
@@ -3315,8 +3416,12 @@ fn phone_nav_button(
 fn phone_drawer(s: &State, k: &Kit) -> El {
     col()
         .key("phone-drawer")
+        // Take it out of the root row's flow: a flex sibling narrowed the
+        // main column from 390 to 53 and slid the page as it opened.
+        .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .raise()
         .fill(k.c.bg_base)
         .child(
             row()
@@ -3375,7 +3480,7 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
         .child(
             col()
                 .key("locked-note-card")
-                .w(460.0)
+                .w_full()
                 .max_w(460.0)
                 .min_w(0.0)
                 .gap(8.0)
@@ -3488,7 +3593,7 @@ fn main_body(s: &State, k: &Kit) -> El {
     // A tiled or narrow window keeps the page; the rail returns when there is
     // room. #112: Focus mode hides it at any width.
     if s.window_width.get() >= 980.0 && s.selected.is_some() && !s.focus_active() {
-        content = content.child(divider(k)).child(rail(s, k));
+        content = content.child(divider(k)).child(rail(s, k, RAIL));
     }
     content
 }
@@ -3819,7 +3924,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
         .map_or_else(String::new, |note| note.title.clone());
     let mut card = col()
         .key("lock-prompt")
-        .w(460.0)
+        .w_full()
         .max_w(460.0)
         .min_w(0.0)
         .gap(10.0)
@@ -5327,7 +5432,34 @@ fn topbar(s: &State, k: &Kit) -> El {
     if compact {
         // Title first (it grows), actions on the right: the desktop put these
         // behind chords and a sidebar, but a phone needs thumb-sized entries.
-        bar = bar.child(title_col).child(compact_icon_button(
+        bar = bar
+            .child(title_col)
+            // Notes moved off the six-destination bottom bar (a German or
+            // French label overflowed it) and into the top bar.
+            .child(compact_icon_button(
+                k,
+                "phone-notes",
+                t(TextKey::PaletteSectionNotes),
+                &rune_kit::shell::SIDEBAR,
+                |s: &mut State| s.toggle_phone_drawer(),
+            ));
+        if s.mode.is_note_mode()
+            && let Some(id) = note
+        {
+            let links = note_links(
+                s.vault.notes[id].links.len(),
+                s.vault.notes[id].backlinks.len(),
+            );
+            let label = format!("{} · {links}", t(TextKey::PreviewLinks));
+            bar = bar.child(compact_icon_button(
+                k,
+                "phone-links",
+                &label,
+                &ic::LINK,
+                |s: &mut State| s.toggle_links_sheet(),
+            ));
+        }
+        bar = bar.child(compact_icon_button(
             k,
             "phone-palette",
             t(TextKey::PaletteTitle),
@@ -5512,7 +5644,12 @@ fn history_button(
 }
 
 fn mode_switch(s: &State, k: &Kit) -> El {
+    // Between the phone breakpoint and ~900 pt the sidebar still leaves too
+    // little title-bar width for five labelled mode buttons (clipped at 600
+    // and in French at 840). Keep the accessible names and drop the words.
+    let icon_only = s.window_width.get() < 900.0;
     row()
+        .key("mode-switch")
         .h(32.0)
         .padding(3.0)
         .gap(2.0)
@@ -5526,6 +5663,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-editor",
             Mode::Editor,
             s.mode,
+            icon_only,
         ))
         .child(mode_button(
             k,
@@ -5534,6 +5672,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-preview",
             Mode::Preview,
             s.mode,
+            icon_only,
         ))
         .child(mode_button(
             k,
@@ -5542,6 +5681,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-graph",
             Mode::Graph,
             s.mode,
+            icon_only,
         ))
         .child(mode_button(
             k,
@@ -5550,6 +5690,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-board",
             Mode::Board,
             s.mode,
+            icon_only,
         ))
         .child(mode_button(
             k,
@@ -5558,6 +5699,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-kanban",
             Mode::Kanban,
             s.mode,
+            icon_only,
         ))
 }
 
@@ -5568,12 +5710,15 @@ fn mode_button(
     key: &str,
     mode: Mode,
     active: Mode,
+    icon_only: bool,
 ) -> El {
     let on = mode == active;
-    row()
+    let mut button = row()
         .key(key)
+        .label(label)
+        .role("button")
         .h(26.0)
-        .px(9.0)
+        .px(if icon_only { 6.0 } else { 9.0 })
         .gap(6.0)
         .radius(6.0)
         .center_y()
@@ -5582,12 +5727,15 @@ fn mode_button(
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
         .child(icon(glyph, 13.0).color(if on { k.c.text_accent } else { k.c.icon_muted }))
-        .child(text(label).font(k.ty.small_medium).color(if on {
+        .on_press(move |s: &mut State| s.set_mode(mode));
+    if !icon_only {
+        button = button.child(text(label).font(k.ty.small_medium).color(if on {
             k.c.text_base
         } else {
             k.c.text_muted
-        }))
-        .on_press(move |s: &mut State| s.set_mode(mode))
+        }));
+    }
+    button
 }
 
 /// EDT-01: the in-note find bar under the title bar.
@@ -6495,9 +6643,9 @@ fn status_button(k: &Kit, label: &str, key: &str, action: fn(&mut State) -> bool
         })
 }
 
-fn rail(s: &State, k: &Kit) -> El {
+fn rail(s: &State, k: &Kit, width: f32) -> El {
     let Some(id) = s.selected else {
-        return col().w(RAIL).h_full().fill(k.c.bg_deep);
+        return col().w(width).h_full().fill(k.c.bg_deep);
     };
     let note = &s.vault.notes[id];
     let outgoing_len = note.links.len();
@@ -6524,7 +6672,7 @@ fn rail(s: &State, k: &Kit) -> El {
     }
     col()
         .key("rail")
-        .w(RAIL)
+        .w(width)
         .h_full()
         .fill(k.c.bg_deep)
         .child(
@@ -6582,6 +6730,43 @@ fn rail(s: &State, k: &Kit) -> El {
                                 .color(k.c.text_faint),
                         ),
                 ),
+        )
+}
+
+/// Phone fallback for the Links rail: a bottom sheet over the note, with the
+/// same outgoing/backlink rows. It spans the window above the bottom bar.
+fn links_sheet(s: &State, k: &Kit) -> El {
+    col()
+        .key("links-sheet")
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .w_full()
+        .h(360.0)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_muted)
+        .radius(12.0)
+        .shadow(10.0, 28.0, k.alpha(k.c.black, 0.34))
+        .child(
+            row()
+                .h(48.0)
+                .px(15.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(t(TextKey::PreviewLinks))
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .grow(1.0),
+                )
+                .child(close_button(k, "links-sheet-close", |s: &mut State| {
+                    s.close_links_sheet();
+                })),
+        )
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(rail(s, k, s.window_width.get())),
         )
 }
 
@@ -7174,5 +7359,57 @@ mod android_sync_tab_tests {
             "the Android card never appears without its hooks"
         );
         remove_temp(&root);
+    }
+}
+
+#[cfg(test)]
+mod vault_storage_tests {
+    use super::{VaultStorage, vault_storage, vault_storage_copy, vault_storage_for};
+    use muninn_i18n::Key as TextKey;
+
+    #[test]
+    fn only_a_folder_vault_gets_the_path_card() {
+        assert_eq!(vault_storage_copy(VaultStorage::Folder), None);
+        assert_eq!(
+            vault_storage_copy(VaultStorage::AndroidPrivate),
+            Some((
+                TextKey::SettingsVaultsAndroidTitle,
+                TextKey::SettingsVaultsAndroidBody
+            ))
+        );
+        assert_eq!(
+            vault_storage_copy(VaultStorage::WebPrivate),
+            Some((
+                TextKey::SettingsVaultsWebTitle,
+                TextKey::SettingsVaultsWebBody
+            ))
+        );
+    }
+
+    #[test]
+    fn the_storage_mode_follows_the_build_features() {
+        assert_eq!(
+            vault_storage(),
+            vault_storage_for(cfg!(feature = "native"), cfg!(feature = "android-sync"))
+        );
+        if cfg!(feature = "native") {
+            assert_eq!(
+                vault_storage(),
+                VaultStorage::Folder,
+                "native builds keep the typed folder path"
+            );
+        } else if cfg!(feature = "android-sync") {
+            assert_eq!(
+                vault_storage(),
+                VaultStorage::AndroidPrivate,
+                "the phone build explains the app-private vault"
+            );
+        } else {
+            assert_eq!(
+                vault_storage(),
+                VaultStorage::WebPrivate,
+                "the browser build explains the site-private vault"
+            );
+        }
     }
 }

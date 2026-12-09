@@ -1,9 +1,10 @@
 # Windows distribution brainstorm: Store, winget and a clean installer
 
-Status: **decisions and VM checklist**, updated 2026-12-03. The Store package shipped in v0.13.0
-and the **listing is live** (<https://apps.microsoft.com/detail/9N74QH5Q77TR>); the remaining work
-below is the clean-VM verification matrix and the Store-CLI update decision (#349). Nothing has
-been submitted to winget-pkgs.
+Status: **decisions and VM checklist**, updated 2026-12-09 against v0.16.1. The Store package
+shipped in v0.13.0 and the **listing is live** (<https://apps.microsoft.com/detail/9N74QH5Q77TR>);
+the remaining work below is the clean-VM verification matrix and the Store-CLI update decision
+(#349). Nothing has been submitted to winget-pkgs. Release version/tag preflight is handled in
+PR1 (#402); this document does not change `release.yml`.
 
 ### Provisional decisions (2026-11-30)
 
@@ -25,14 +26,14 @@ been submitted to winget-pkgs.
 | Icon & version resource | `crates/muninn-app/build.rs` embeds `assets/muninn.ico` and version strings with `winresource`; `win_icon_tests.rs` guards `.rsrc` | Reuse the `.ico` and generate Store logo PNGs from `assets/logo.svg`; the exe is already shell-ready |
 | Runtime deps | Static CRT; `scripts/ci/check-pe-imports.py` fails the build on a VC++ redistributable import | MSIX/MSI can stay framework-free; no bootstrapper dependency |
 | Windows console smoke | `ci.yml` job `windows-console` | Extend with install/uninstall checks on the VM |
-| Release assets | zip (exe + docs + `assets/` + sample `vault/`), four tarballs, two `.deb`, two AppImages, `install.sh`, `checksums.txt` + cosign bundle, GitHub attestations | New artifacts must join checksums, attestation and the asset glob list in the same job; the installer only needs the exe (icon/version are embedded), so it can drop `assets/` and `vault/` |
+| Release assets | zip (exe + docs + `assets/` + sample `vault/`), three tarballs (Linux x86_64/aarch64 and macOS aarch64), two `.deb`, two AppImages, one unsigned Store MSIX, `install.sh`, `checksums.txt` + cosign bundle, GitHub attestations: 12 assets (13 with a signed MSIX) | New artifacts must join checksums, attestation and the asset glob list in the same job; the installer only needs the exe (icon/version are embedded), so it can drop `assets/` and `vault/` |
 | Release mutability | tagged releases are refreshed with `gh release upload --clobber` (tag ruleset, not immutable releases) | **winget wants a version-specific, immutable URL + hash.** Plan a versioned asset name that is never rewritten, or accept hash-mismatch churn |
-| Asset-name contract | `docs/compatibility.md` §6 names `muninn_<TAG>_windows_x86_64.zip`; §9 marks installer UX "not stable"; `CONTRIBUTING.md` §Release lists 12 assets | New stable asset names must be added to the compatibility contract and the release checklist; the site already shows a Windows aarch64 card that `release.yml` does not build |
+| Asset-name contract | `docs/compatibility.md` §6 names `muninn_<TAG>_windows_x86_64.zip`; §9 marks installer UX "not stable"; `CONTRIBUTING.md` §Release lists the published assets | New stable asset names must be added to the compatibility contract and the release checklist; the site defines an optional windows-aarch64 card, but `release.yml` publishes no ARM64 Windows asset, so the card stays empty |
 | Settings / instance state | `%LOCALAPPDATA%\muninn` and config dir; single instance via lock/info files + local TCP | Works under MSIX full-trust virtualization; test with a packaged identity |
 | Vault | `--vault` / `$MUNINN_VAULT` / "last vault" / `~/Muninn` | Keep `~/Muninn` outside the package: install files are read-only under `WindowsApps`, and uninstall must not delete notes |
 | Autostart | `muninn-ui/src/autostart.rs` writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` via `reg.exe`, pointing at `current_exe()` | **Breaks in MSIX**: registry writes are virtualized and the exe path under `WindowsApps` is not a valid Run target. Needs a packaged path (StartupTask) or feature gating |
 | Self-update | `muninn-ui/src/self_update.rs` returns `UpdateError::Unsupported` on Windows today; #254 was Unix-only | No Windows updater to disable yet. Keep it that way for packaged builds: the install dir is read-only and the Store owns updates |
-| Privacy/network | `PRIVACY.md`; notify-only update check; optional Google Drive sync. `MUNINN_GOOGLE_CLIENT_SECRET` is injected at build time in `release.yml`; CI has a `secret-canary` guard | Store needs a public privacy policy URL and IARC answers; give "Notes for certification" so testers can skip Google sign-in. Keep the canary guard when packaging changes |
+| Privacy/network | `PRIVACY.md`; notify-only update check; optional Google Drive sync. `MUNINN_GOOGLE_CLIENT_SECRET` is injected at build time in `release.yml`; CI defines a `secret canary (#238)` job | Store needs a public privacy policy URL and IARC answers; give "Notes for certification" so testers can skip Google sign-in. Keep the canary job when packaging changes, and treat it as a required check only after a repository admin adds it (it is not required by the workflow file alone; see `docs/release-admin.md`) |
 | Credentials | `keyring` v1 feature → Windows Credential Manager; `reqwest` uses rustls, no OpenSSL in the lockfile | No native crypto/OpenSSL toolchain needed in the packager; verify Credential Manager access works with package identity on the VM |
 | Build inputs | Rune and friends are pinned git dependencies at rev `f3e914e…`; 8 vendored crate patches | Packager CI needs network for the git fetch; cross-compiling or offline builds need a vendoring decision |
 | Crypto | per-note `MUNINN-NOTE-LOCK v2` (Argon2id + AES-256-GCM) | Store submission asks about cryptographic export classification; get an ECCN answer before submitting |
@@ -52,7 +53,7 @@ recorded in the issues rather than implied.
   D-U-N-S/business verification. Start this early: verification can take days.
 - Reserve the app name; `Identity/Name`, `Identity/Publisher`,
   `Properties/PublisherDisplayName` in `AppxManifest.xml` must match Partner Center exactly
-  (case-sensitive). Version must be four-part `Major.Minor.Build.Revision`, e.g. `0.12.3.0`.
+  (case-sensitive). Version must be four-part `Major.Minor.Build.Revision`, e.g. `0.16.1.0`.
 - **Store re-signs MSIX** after certification: no CA certificate, PFX, USB token or HSM needed.
   This is the cheapest route and the reason to prefer MSIX over submitting an EXE/MSI to the
   Store. The Store-managed update path then replaces our in-app updater for this channel.
@@ -75,7 +76,7 @@ recorded in the issues rather than implied.
 - Installers must be MSIX, APPX, MSI or EXE (scripts/zips-as-scripts are disallowed). Manifests
   are multi-file YAML: version, defaultLocale, installer (+ optional locales), under
   `manifests/<first letter>/<Publisher>/<Package>/<Version>/`, e.g.
-  `manifests/r/RaymondThurman/Muninn/0.12.3/...`. Use `wingetcreate new` and `winget validate`.
+  `manifests/r/RaymondThurman/Muninn/0.16.1/...`. Use `wingetcreate new` and `winget validate`.
 - **Silent install is mandatory**: MSI `/qn`, Inno `/VERYSILENT`, NSIS `/S`, MSIX has no UI.
 - **MSIX in winget must be CA-signed** (SignatureSha256 in the manifest). Unsigned EXE/MSI can
   technically be accepted, but Defender/PUA scans are strict and SmartScreen will warn; signing
@@ -124,7 +125,7 @@ Azure Artifact Signing (~$120/year) is kept in the table for that later decision
 
 1. **Package manifest + assets** — `packaging/windows/Package.appxmanifest` (or `winapp init`
    output) and generated Store logo PNGs from `assets/logo.svg`; manifest generated/versioned from
-   `Cargo.toml` (`0.12.3` → `0.12.3.0`). Keep Store and sideload slices identical except signature.
+   `Cargo.toml` (`0.16.1` → `0.16.1.0`). Keep Store and sideload slices identical except signature.
 2. **Packaged-runtime detection** — small helper using `GetCurrentPackageFullName` (via the
    existing `windows-sys` dependency or `windows` crate) so behavior can differ under identity.
 3. **Autostart** — in a packaged build, use the manifest `uap5:StartupTask` instead of the
@@ -173,14 +174,13 @@ Azure Artifact Signing (~$120/year) is kept in the table for that later decision
   came from the UI shortening temp-vault paths under `USERPROFILE` to `~/...`, while the tests
   expected the raw absolute path. `view::display_path` is now public and both tests use it.
   Full workspace `cargo test --locked --workspace --all-targets` and clippy are green.
-- **S3 CI — landed locally, not pushed:** `release.yml` now installs WinApp CLI on the Windows
-  job, generates Store assets, builds the unsigned Store MSIX, optionally builds a signed sideload
-  MSIX when `MUNINN_WINDOWS_PFX_BASE64` / `MUNINN_WINDOWS_PFX_PASSWORD` secrets exist, attests
+- **S3 CI: shipped:** `release.yml` installs WinApp CLI on the Windows job, generates Store
+  assets, builds the unsigned Store MSIX, optionally builds a signed sideload MSIX when
+  `MUNINN_WINDOWS_PFX_BASE64` / `MUNINN_WINDOWS_PFX_PASSWORD` secrets exist, attests
   `dist/*.msix`, and adds MSIX to artifacts, `checksums.txt` and the release asset glob.
-  The four Store identity values are repository secrets (`MUNINN_STORE_*`) set with `gh secret set`;
-  `build-msix.ps1 -ForStore` rejects the local-test defaults, so a missing secret fails the pack.
-  Verified the secret-only path locally by temporarily hiding the gitignored identity file. Still
-  requires a commit/push and a real tag run.
+  The four Store identity values are repository secrets (`MUNINN_STORE_*`) set with
+  `gh secret set`; `build-msix.ps1 -ForStore` rejects the local-test defaults, so a missing
+  secret fails the pack. This path has run on real release tags since v0.13.0, including v0.16.1.
 
 ### Verification gates
 
@@ -245,41 +245,22 @@ Still open:
 5. Should these decisions be recorded in #239/#252/#255, or kept local until the Store package
    has passed WACK on the VM?
 
-## 7. Release prep for v0.13.0
+## 7. Current release status (v0.16.1)
 
-Local branch: `windows/store-packaging` (created from `main` at `46cbe98`; no commit or push yet).
+The Windows packaging work is no longer a local branch or a pending slice. `v0.16.1` publishes
+the same asset set as the other stable tags: three tarballs (Linux x86_64/aarch64, macOS
+aarch64), the Windows x86_64 zip, two Linux `.deb` files, two AppImages, the unsigned Store MSIX,
+`install.sh`, `checksums.txt` and the cosign bundle: 12 assets, or 13 when the optional signed
+MSIX is built. The Store MSIX is `Muninn-0.16.1.0-x64-unsigned-store.msix`; the workflow builds
+and attests it on every stable tag and has done so since v0.13.0.
 
-Pattern from `release/0.12.3` (#344 → `v0.12.3`) and `post/0.12.3` (#345):
+**The Store listing is live:** <https://apps.microsoft.com/detail/9N74QH5Q77TR> shows **Muninn
+Notes**, with Store-managed updates and re-signing. The README, the site download page and the
+landing-page note carry the link. The Store submission itself stays manual and is not part of the
+workflow: see S4 above. Release version and tag preflight moved to PR1 (#402), so this document
+does not describe or edit `release.yml`.
 
-1. **Feature PR** on `windows/store-packaging`: all S1–S3 changes plus the three Windows test fixes.
-   Suggested split: one commit for packaging/autostart/CI, one for the test fixes.
-2. **Release commit in the same PR** (or a follow-up `release/0.13.0` branch): bump
-   `Cargo.toml` workspace version and seven path-dependency pins `0.12.3` → `0.13.0`, regenerate
-   `Cargo.lock` (ten package versions), and promote `CHANGELOG.md [Unreleased]` into a dated
-   `## [0.13.0]` section covering the MSIX/Store support, packaged autostart, CI packaging, and
-   the Windows test fixes.
-3. **Docs in the PR**: README install table (Windows Store + MSIX asset), `docs/compatibility.md`
-   §6 asset contract, §7 platform matrix and §9 "not stable" notes, `CONTRIBUTING.md` release
-   asset count (11 → 12, or 13 with the optional signed asset), and this document's decisions.
-4. **Green gate**: `cargo fmt`, `cargo test --workspace --all-targets`, `cargo clippy -D warnings`,
-   `cargo run -p xtask -- i18n-lint`, ripwire quality/edit-checks, and a tag-dry-run packing check.
-5. **Merge**, then push annotated tag `v0.13.0` from `main`. The workflow publishes the existing
-   11 assets **plus** `Muninn-0.13.0-x64-unsigned-store.msix` (and the signed variant when the PFX
-   secrets are set). Prerelease tags must not be used for the first Store submission.
-6. **Post-tag PR** (`post/0.13.0`, following #345): refresh `site/src/data/github-release-snapshot.json`
-   and the AUR recipe to 0.13.0. Add the Microsoft Store link to the download/marketing page in
-   that PR or once the listing is live:
-   `https://apps.microsoft.com/detail/9N74QH5Q77TR` (label it **Muninn Notes**, re-signing by the
-   Store, automatic updates; keep the zip for portable use).
-
-The Store submission itself stays manual and is not part of the workflow: see S4 above.
-
-**Status (2026-12-02):** PR #346 was merged and `v0.13.0` shipped 12 assets including
-`Muninn-0.13.0.0-x64-unsigned-store.msix`; the post-tag PR (#347) refreshed the site snapshot and AUR
-recipe. **The Store listing is live:** <https://apps.microsoft.com/detail/9N74QH5Q77TR> resolves and
-shows **Muninn Notes**, so the README row, the `/download/` callout and the landing-page note carry
-the link (the three edits deferred on 2026-11-30 when the URL still returned HTTP 410). Remaining:
-the clean-VM install/uninstall matrix and Store-managed updates, tracked in #349.
+Remaining: the clean-VM install/uninstall matrix and Store-managed update check, tracked in #349.
 
 ## 8. References
 

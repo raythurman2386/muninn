@@ -146,23 +146,10 @@ impl Note {
 /// dot, an empty name) would otherwise produce a mismatched id.
 #[must_use]
 pub(crate) fn sanitise_note_title(title: &str) -> String {
-    let mut title: String = title
-        .trim()
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    while title.ends_with('.') || title.ends_with(' ') {
-        title.pop();
-    }
-    if title.is_empty() {
+    let portable = crate::portable::sanitise_component(title);
+    if portable.is_empty() {
         "Untitled".to_owned()
     } else {
-        title
+        portable
     }
 }
