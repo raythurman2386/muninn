@@ -155,6 +155,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsVaultsOpenAction => "Ouvrir le coffre",
         Key::SettingsVaultsNewAction => "Nouveau coffre",
+        Key::SettingsVaultsAndroidTitle => "Stockage du coffre sur Android",
+        Key::SettingsVaultsAndroidBody => {
+            "Votre coffre est stocké dans l’espace privé de Muninn. Il n’apparaît pas comme un dossier dans l’application Fichiers et il est supprimé à la désinstallation. Exporter dans Réglages crée une copie durable."
+        }
+        Key::SettingsVaultsWebTitle => "Stockage du coffre dans ce navigateur",
+        Key::SettingsVaultsWebBody => {
+            "Votre coffre réside dans le stockage privé de ce navigateur pour ce site. Ce n’est pas un dossier de votre système d’exploitation. Exporter dans Réglages crée une copie durable."
+        }
         Key::SettingsEditorAutosaveTitle => "Délai de sauvegarde automatique",
         Key::SettingsEditorAutosaveCaption => {
             "Secondes d’inactivité avant l’enregistrement de la note ouverte."
@@ -880,6 +888,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::TrayTooltip => "Muninn",
         Key::ErrorEnterVaultPath => "Saisissez le chemin du dossier du coffre",
         Key::ErrorEnterNewVaultPath => "Saisissez le chemin d’un dossier pour le nouveau coffre",
+        Key::ErrorVaultFolderUnsupported => {
+            "Cette version garde le coffre dans le stockage de l’application. Aucun dossier n’est à ouvrir."
+        }
         Key::ErrorSaveNoteBeforeSwitch => {
             "Enregistrez ou résolvez la note actuelle avant de changer de coffre"
         }

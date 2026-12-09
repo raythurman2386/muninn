@@ -147,6 +147,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsPathHint => "Ordnerpfad einfügen; ~ wird zum Benutzerordner erweitert.",
         Key::SettingsVaultsOpenAction => "Tresor öffnen",
         Key::SettingsVaultsNewAction => "Neuer Tresor",
+        Key::SettingsVaultsAndroidTitle => "Tresorspeicher unter Android",
+        Key::SettingsVaultsAndroidBody => {
+            "Ihr Tresor gehört zu Muninn und bleibt privat. Er ist kein Ordner in der Dateien-App und wird beim Deinstallieren der App gelöscht. Exportieren in den Einstellungen erstellt eine dauerhafte Kopie."
+        }
+        Key::SettingsVaultsWebTitle => "Tresorspeicher in diesem Browser",
+        Key::SettingsVaultsWebBody => {
+            "Ihr Tresor liegt im privaten Speicher dieses Browsers für diese Website. Er ist kein Ordner in Ihrem Betriebssystem. Exportieren in den Einstellungen erstellt eine dauerhafte Kopie."
+        }
         Key::SettingsEditorAutosaveTitle => "Verzögerung beim automatischen Speichern",
         Key::SettingsEditorAutosaveCaption => {
             "Sekunden ohne Eingabe, bevor die geöffnete Notiz geschrieben wird."
@@ -872,6 +880,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::TrayTooltip => "Muninn",
         Key::ErrorEnterVaultPath => "Geben Sie einen Tresorordnerpfad ein",
         Key::ErrorEnterNewVaultPath => "Geben Sie einen Ordnerpfad für den neuen Tresor ein",
+        Key::ErrorVaultFolderUnsupported => {
+            "Diese Version speichert den Tresor im App-Speicher. Es gibt keinen Ordner zum Öffnen."
+        }
         Key::ErrorSaveNoteBeforeSwitch => {
             "Speichern oder klären Sie die aktuelle Notiz, bevor Sie den Tresor wechseln"
         }

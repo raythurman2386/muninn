@@ -22,7 +22,9 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   folder of `.md` files in this slice; export from Settings is the durable copy.
   The path comes from Android's `HOME` for the app; a future slice should ask
   the host for `getFilesDir()` through JNI to cover secondary users/work
-  profiles explicitly.
+  profiles explicitly. Settings › Vaults therefore shows a short storage note
+  instead of the desktop folder-path card: there is no folder to open or
+  create, and no path to type.
 - Google sign-in through Play services'
   `Identity.getAuthorizationClient(activity.applicationContext).authorize(...)`:
   Play services
@@ -426,6 +428,13 @@ The build script still looks for its APK below `target/<abi>/`; when
 There is no launch-intent shortcut any more: Connect is the entry point, and
 the authorization state is the evidence the bridge ran. Do not put a real
 account or token in a bug report.
+
+### Reporting a bug
+
+GitHub issues are the right channel for a bug that needs triage or a fix: the
+device and Android version, the app version or commit, what you expected, and
+a screenshot or `adb logcat` excerpt. A DM is fine for a quick question, but
+paste the report into an issue so the evidence is not lost.
 
 ### Device status (2026-12-07)
 

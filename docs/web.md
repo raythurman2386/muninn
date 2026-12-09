@@ -76,6 +76,12 @@ What stays **native-only, permanently** (the boundary, mostly from #238):
 - On web these are replaced by new, web-only code (OPFS, Web Locks, GIS) —
   never by sharing the native implementation.
 
+**Vault storage is not an OS folder.** The browser vault lives in this origin's
+OPFS, private to the site and this browser profile. Settings › Vaults shows
+that explanation instead of the desktop folder-path field, so there is no
+"Open vault" or "New vault" action to promise a folder the build cannot reach.
+Export and Import in Settings remain the durable copy.
+
 ## Target: feature parity (recorded 27 Nov 2026)
 
 The web build is a peer of the desktop app, not a viewer. By the end of the

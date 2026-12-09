@@ -148,6 +148,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsVaultsOpenAction => "Abrir cofre",
         Key::SettingsVaultsNewAction => "Novo cofre",
+        Key::SettingsVaultsAndroidTitle => "Armazenamento do cofre no Android",
+        Key::SettingsVaultsAndroidBody => {
+            "Seu cofre pertence ao Muninn e é privado. Ele não é uma pasta visível no aplicativo Arquivos e é excluído quando você desinstala o aplicativo. Exportar nas Configurações cria uma cópia durável."
+        }
+        Key::SettingsVaultsWebTitle => "Armazenamento do cofre neste navegador",
+        Key::SettingsVaultsWebBody => {
+            "Seu cofre fica no armazenamento privado deste navegador para este site. Ele não é uma pasta do seu sistema operacional. Exportar nas Configurações cria uma cópia durável."
+        }
         Key::SettingsEditorAutosaveTitle => "Atraso do salvamento automático",
         Key::SettingsEditorAutosaveCaption => {
             "Segundos de inatividade antes de salvar a nota aberta."
@@ -857,6 +865,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::TrayTooltip => "Muninn",
         Key::ErrorEnterVaultPath => "Digite um caminho de pasta do cofre",
         Key::ErrorEnterNewVaultPath => "Digite um caminho de pasta para o cofre novo",
+        Key::ErrorVaultFolderUnsupported => {
+            "Esta versão mantém o cofre no armazenamento do aplicativo; não há pasta para abrir."
+        }
         Key::ErrorSaveNoteBeforeSwitch => "Salve ou resolva a nota atual antes de trocar de cofre",
         Key::ErrorSaveBoardBeforeSwitch => "Salve o quadro atual antes de trocar de cofre",
         Key::ErrorSaveKanbanBeforeSwitch => "Salve o kanban atual antes de trocar de cofre",

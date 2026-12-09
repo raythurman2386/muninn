@@ -197,11 +197,10 @@ impl PaletteAction {
         PaletteAction::NewKanban,
     ];
 
-    /// The same list without native document import.
+    /// The same list without native document import or a folder to switch to.
     #[cfg(not(feature = "native"))]
-    pub const ALL: [PaletteAction; 10] = [
+    pub const ALL: [PaletteAction; 9] = [
         PaletteAction::OpenLocalGraph,
-        PaletteAction::SwitchVault,
         PaletteAction::OpenSettings,
         PaletteAction::NewNote,
         PaletteAction::TogglePreview,
@@ -737,6 +736,16 @@ mod tests {
                 "{action:?} has no section"
             );
         }
+    }
+
+    /// Only the desktop build has a folder to switch to; Android and web keep
+    /// one host-owned vault and must not offer the action at all.
+    #[test]
+    fn switch_vault_is_offered_only_with_a_folder_vault() {
+        assert_eq!(
+            PaletteAction::ALL.contains(&PaletteAction::SwitchVault),
+            cfg!(feature = "native")
+        );
     }
 
     /// The search still reaches every action through its own keyword, not just

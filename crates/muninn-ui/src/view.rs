@@ -1450,7 +1450,66 @@ pub(crate) fn settings_section(k: &Kit, title: &str, caption: Option<&str>, cont
         .child(control)
 }
 
-/// Vaults tab: the typed-path card and the recent-vault list.
+/// The Vaults tab's first card: the desktop path control natively, or the
+/// host-owned storage explanation on Android and web.
+fn vault_storage_section(s: &State, k: &Kit) -> El {
+    match vault_storage_copy(vault_storage()) {
+        Some((title, body)) => settings_card(k)
+            .key("settings-vault-storage")
+            .child(settings_heading(k, t(title), Some(t(body)))),
+        None => settings_section(
+            k,
+            t(TextKey::SettingsVaultsOpenTitle),
+            Some(t(TextKey::SettingsVaultsOpenCaption)),
+            vault_prompt_row(s, k),
+        ),
+    }
+}
+
+/// Where this build keeps the open vault, and therefore which storage card
+/// the Vaults tab draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VaultStorage {
+    /// Desktop: the user chooses any folder on the filesystem.
+    Folder,
+    /// Android: the app-private folder under the app's home.
+    AndroidPrivate,
+    /// Web: origin-private storage (OPFS) for this site.
+    WebPrivate,
+}
+
+/// The build's storage mode. `cfg!` is a compile-time constant, so the branch
+/// is fixed per target while the helper stays unit-testable for every mode.
+pub(crate) const fn vault_storage() -> VaultStorage {
+    vault_storage_for(cfg!(feature = "native"), cfg!(feature = "android-sync"))
+}
+
+const fn vault_storage_for(native: bool, android: bool) -> VaultStorage {
+    match (native, android) {
+        (true, _) => VaultStorage::Folder,
+        (false, true) => VaultStorage::AndroidPrivate,
+        (false, false) => VaultStorage::WebPrivate,
+    }
+}
+
+/// The storage card's title and body, or `None` when this build offers the
+/// desktop folder-path control instead.
+const fn vault_storage_copy(storage: VaultStorage) -> Option<(TextKey, TextKey)> {
+    match storage {
+        VaultStorage::Folder => None,
+        VaultStorage::AndroidPrivate => Some((
+            TextKey::SettingsVaultsAndroidTitle,
+            TextKey::SettingsVaultsAndroidBody,
+        )),
+        VaultStorage::WebPrivate => Some((
+            TextKey::SettingsVaultsWebTitle,
+            TextKey::SettingsVaultsWebBody,
+        )),
+    }
+}
+
+/// Vaults tab: the storage card (a typed path only natively) and the
+/// recent-vault list.
 fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     let mut recents = col().key("settings-recents").w_full().gap(2.0);
     if s.recent_vaults().is_empty() {
@@ -1489,22 +1548,21 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
         }
     }
 
-    col()
+    let mut tab = col()
         .key("settings-tab-vaults")
         .w_full()
         .gap(14.0)
-        .child(settings_section(
-            k,
-            t(TextKey::SettingsVaultsOpenTitle),
-            Some(t(TextKey::SettingsVaultsOpenCaption)),
-            vault_prompt_row(s, k),
-        ))
-        .child(settings_section(
+        .child(vault_storage_section(s, k));
+    // Host-owned vaults have no user-selected paths to revisit.
+    if cfg!(feature = "native") {
+        tab = tab.child(settings_section(
             k,
             t(TextKey::SettingsVaultsRecentTitle),
             Some(t(TextKey::SettingsVaultsRecentCaption)),
             recents,
-        ))
+        ));
+    }
+    tab
 }
 
 /// Editor tab: autosave delay and the default note template.
@@ -7301,5 +7359,57 @@ mod android_sync_tab_tests {
             "the Android card never appears without its hooks"
         );
         remove_temp(&root);
+    }
+}
+
+#[cfg(test)]
+mod vault_storage_tests {
+    use super::{VaultStorage, vault_storage, vault_storage_copy, vault_storage_for};
+    use muninn_i18n::Key as TextKey;
+
+    #[test]
+    fn only_a_folder_vault_gets_the_path_card() {
+        assert_eq!(vault_storage_copy(VaultStorage::Folder), None);
+        assert_eq!(
+            vault_storage_copy(VaultStorage::AndroidPrivate),
+            Some((
+                TextKey::SettingsVaultsAndroidTitle,
+                TextKey::SettingsVaultsAndroidBody
+            ))
+        );
+        assert_eq!(
+            vault_storage_copy(VaultStorage::WebPrivate),
+            Some((
+                TextKey::SettingsVaultsWebTitle,
+                TextKey::SettingsVaultsWebBody
+            ))
+        );
+    }
+
+    #[test]
+    fn the_storage_mode_follows_the_build_features() {
+        assert_eq!(
+            vault_storage(),
+            vault_storage_for(cfg!(feature = "native"), cfg!(feature = "android-sync"))
+        );
+        if cfg!(feature = "native") {
+            assert_eq!(
+                vault_storage(),
+                VaultStorage::Folder,
+                "native builds keep the typed folder path"
+            );
+        } else if cfg!(feature = "android-sync") {
+            assert_eq!(
+                vault_storage(),
+                VaultStorage::AndroidPrivate,
+                "the phone build explains the app-private vault"
+            );
+        } else {
+            assert_eq!(
+                vault_storage(),
+                VaultStorage::WebPrivate,
+                "the browser build explains the site-private vault"
+            );
+        }
     }
 }

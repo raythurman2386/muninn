@@ -30,8 +30,8 @@ use muninn_graph::{Camera as GraphCamera, Graph, WORLD, cards_fit};
 use muninn_i18n::{
     Key as TextKey, LocaleTag, attachment_not_in_vault, cannot_import, cannot_open_without_note,
     could_not_add_note_template, could_not_create_folder, could_not_create_note,
-    could_not_create_vault, could_not_delete_folder, could_not_delete_note, could_not_empty_trash,
-    could_not_import_into, could_not_move_note, could_not_open_file, could_not_open_vault,
+    could_not_delete_folder, could_not_delete_note, could_not_empty_trash, could_not_import_into,
+    could_not_move_note, could_not_open_file, could_not_open_vault,
     could_not_persist_kanban_recovery, could_not_persist_recovery, could_not_read_note_state,
     could_not_read_recovery, could_not_read_vault, could_not_recreate_note,
     could_not_recreate_note_folder, could_not_reload_note, could_not_rename_folder,
@@ -41,6 +41,9 @@ use muninn_i18n::{
     refused_unsupported_type, refusing_unsafe_recovery_path, renamed_links_failed, scan_cancelled,
     t,
 };
+// Native-only: creating a typed folder is a desktop path operation.
+#[cfg(feature = "native")]
+use muninn_i18n::could_not_create_vault;
 // Native-only: the desktop opener's failure wording.
 #[cfg(feature = "native")]
 use muninn_i18n::{not_a_file, path_gone};
@@ -2160,27 +2163,39 @@ impl State {
 
     /// Open a vault by a path typed by the user (`~` and `~/x` are expanded).
     pub fn open_vault(&mut self, raw: &str) -> bool {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            self.error = Some(t(TextKey::ErrorEnterVaultPath).to_owned());
-            return false;
-        }
-        self.switch_vault(expand_path(raw))
+        self.open_typed_vault(raw, TextKey::ErrorEnterVaultPath, false)
     }
 
     /// Create (when missing) and open a folder as a vault.
     pub fn create_vault(&mut self, raw: &str) -> bool {
+        self.open_typed_vault(raw, TextKey::ErrorEnterNewVaultPath, true)
+    }
+
+    /// The shared body of Open and New: trim, refuse an empty field, then
+    /// switch to the typed folder (natively, creating it first when asked).
+    fn open_typed_vault(&mut self, raw: &str, empty: TextKey, create: bool) -> bool {
         let raw = raw.trim();
         if raw.is_empty() {
-            self.error = Some(t(TextKey::ErrorEnterNewVaultPath).to_owned());
+            self.error = Some(t(empty).to_owned());
             return false;
         }
-        let path = expand_path(raw);
-        if let Err(e) = fs::create_dir_all(&path) {
-            self.error = Some(could_not_create_vault(e));
-            return false;
+        #[cfg(feature = "native")]
+        {
+            let path = expand_path(raw);
+            if create && let Err(e) = fs::create_dir_all(&path) {
+                self.error = Some(could_not_create_vault(e));
+                return false;
+            }
+            self.switch_vault(path)
         }
-        self.switch_vault(path)
+        // Android and web keep one host-owned vault: no typed folder can
+        // replace it, so a programmatic call must not switch to an OS folder.
+        #[cfg(not(feature = "native"))]
+        {
+            let _ = (expand_path(raw), create);
+            self.error = Some(t(TextKey::ErrorVaultFolderUnsupported).to_owned());
+            false
+        }
     }
 
     /// Replace the open vault, resetting the graph, history and recovery store.
@@ -2291,6 +2306,11 @@ impl State {
 
     /// Open the recent vault at `index` (as shown in Settings).
     pub fn open_recent_vault(&mut self, index: usize) -> bool {
+        // Only the desktop build lets a person choose an OS folder. Android
+        // and web vaults are host-owned; a stored path cannot be reopened.
+        if !cfg!(feature = "native") {
+            return false;
+        }
         let Some(path) = self.settings.recent_vaults.get(index).cloned() else {
             return false;
         };
@@ -2509,6 +2529,9 @@ impl State {
             PaletteAction::OpenLocalGraph => self.open_local_graph(),
             PaletteAction::SwitchVault => {
                 self.open_settings();
+                // Only the native build has a path field to focus; elsewhere
+                // the Vaults tab explains the host-owned vault instead.
+                #[cfg(feature = "native")]
                 self.begin_vault_prompt();
             }
             PaletteAction::OpenSettings => self.open_settings(),
