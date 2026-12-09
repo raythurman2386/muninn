@@ -18,10 +18,10 @@ real data, 0 broken links), drives the app, and encodes the results.
 | File | What it does |
 |---|---|
 | `capture.sh` | Fetch and verify the release, optional user-level runtime, then the three steps below |
-| `make_vault.py` | Tidepool vault: 15 notes, the *Launch Week* kanban, the *Launch Plan* board (`--paper white\|night`, `--fills pastel\|none`) |
+| `make_vault.py` | Tidepool vault: 16 notes, the *Launch Week* kanban, the *Launch Plan* board (`--paper white\|night`, `--fills pastel\|none`) |
 | `xdrive.py` | Private Xvfb, isolated env, XTEST pointer and keys, `ffmpeg x11grab` stills and lossless recordings |
 | `capture.py` | Scenes: `stills`, `board`, `kanban`, `graph`, `hero`, per theme (`--themes`, `--scenes`) |
-| `encode.py` | 1600/960 PNG, WebP, AVIF; H.264 MP4 and VP9 WebM loops with posters; hero drop-ins; GIFs; `manifest.json`; budgets |
+| `encode.py` | 1600/960 PNG, WebP, AVIF; H.264 MP4 and VP9 WebM loops with posters; hero drop-ins; the Kanban close-up at 1160/696; GIFs; `manifest.json`; budgets |
 | `contact_sheet.py` | One PNG of every still and three frames of every loop, for review |
 
 ## Isolation

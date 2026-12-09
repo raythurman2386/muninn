@@ -31,6 +31,7 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
         <ul class="feature-toc">
           <li><a href="#write">Write</a></li>
           <li><a href="#read">Read</a></li>
+          <li><a href="#rich-markdown">Diagrams and math</a></li>
           <li><a href="#graph">Graph</a></li>
           <li><a href="#local-graph">Local graph</a></li>
           <li><a href="#board">Board</a></li>
@@ -74,6 +75,23 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
           altLight="Muninn in Read mode, light theme: “Launch Checklist” with its checklists, note list, and links rail."
         />
         <figcaption>Read mode on Launch Checklist, with outgoing links and backlinks.</figcaption>
+      </figure>
+    </article>
+
+    <article class="feature-section still wrap wrap-wide" id="rich-markdown">
+      <div class="still-copy">
+        <h2>Diagrams and math</h2>
+        <p>A closed <code>```mermaid</code> fence draws a flowchart, sequence diagram, or state diagram in place of its source. Closed <code>```latex</code> and <code>```math</code> fences, inline <code>$...$</code>, and display <code>$$...$$</code> are typeset in Read mode. Prices such as <code>$5 and $6</code> stay plain text.</p>
+        <p>Rendering is local: no network request, nothing uploaded, and no account. The file stays plain Markdown in Write mode.</p>
+      </div>
+      <figure class="frame">
+        <ThemeStill
+          scene="rich-markdown"
+          {...still}
+          alt="Muninn in Read mode: the note “Rich Markdown” with a Mermaid flowchart from Draft through Review to Done, the equation E = mc², inline math, and a display integral."
+          altLight="Muninn in Read mode, light theme: “Rich Markdown” with its Mermaid flowchart, the equation E = mc², inline math, and a display integral."
+        />
+        <figcaption>Read mode on Rich Markdown: a Mermaid flowchart, LaTeX equations, and prices kept as text.</figcaption>
       </figure>
     </article>
 
