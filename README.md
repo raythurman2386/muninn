@@ -334,7 +334,9 @@ and where changes belong.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Third-party assets embedded through Rune (the
+KaTeX fonts and math sandbox) are covered by
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Privacy
 

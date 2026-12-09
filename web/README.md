@@ -75,10 +75,12 @@ wasm-bindgen's snippet folder names depend on the crate, not the contents, and
 both sides import `muninn_lock` from one. The page starts the worker on demand
 from the Sync surface (slice 8b); nothing runs it at boot.
 
-A CSP detail: a worker inherits the page's Content-Security-Policy, and
-`worker-src` falls back to `script-src`, so the generated `'self'
-'wasm-unsafe-eval'` list covers both `worker.js` and the worker's wasm
-instantiation.
+A CSP detail: a worker inherits the page's Content-Security-Policy, and the
+generated policy names `worker-src 'self' blob:`. `'self'` covers the sync
+worker's same-origin file, and `blob:` is required because Rune's math
+sandbox starts a dedicated worker from an inline Blob URL on the first
+equation. `script-src` keeps `'wasm-unsafe-eval'`, so both workers can
+instantiate their own wasm.
 
 ## Google Drive sign-in (slice 9)
 
@@ -117,9 +119,10 @@ check required; see `docs/release-admin.md`).
 - A per-build Content-Security-Policy. `web/nginx/csp-hash.py` hashes every
   inline script in the built `index.html` (the failure handler and the boot
   module); script-src is `'self' 'wasm-unsafe-eval'` plus those hashes, with
-  no `'unsafe-inline'`.
-  `worker-src` falls back to script-src, so `worker.js` and its wasm
-  initialisation are covered by the same `'self'` and `'wasm-unsafe-eval'`.
+  no `'unsafe-inline'`. `worker-src` is `'self' blob:`: `'self'` covers the
+  sync worker's same-origin file, and `blob:` admits Rune's math sandbox
+  worker, which the page starts from an inline Blob URL. `script-src`'s
+  `'wasm-unsafe-eval'` covers wasm instantiation in both.
 - `Cross-Origin-Opener-Policy: same-origin-allow-popups`,
   `Cross-Origin-Embedder-Policy: require-corp` and
   `Cross-Origin-Resource-Policy: same-origin`. This deliberately does **not**
