@@ -1457,6 +1457,9 @@ fn stage_binary(target: &Path, bytes: &[u8]) -> Result<PathBuf, UpdateError> {
         let _ = fs::remove_file(&staged);
         return Err(io_failure("stage the update", &staged, source));
     }
+    // The health check executes this file. On Linux a still-open writable
+    // handle makes exec fail with ETXTBSY, so close it explicitly here.
+    drop(file);
     Ok(staged)
 }
 
