@@ -290,11 +290,18 @@ pub fn start() {
         // Phones define their own floor; the desktop's 840 pt minimum would
         // letterbox a 360 dp viewport.
         min_size: None,
+        setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Muninn", (360.0, 800.0), init, view)
     };
     rune::App::new(spec).run();
+}
+
+/// Give the phone window's math client the runtime waker: a background
+/// render wakes it, and `poll` rebuilds the rows that waited on it.
+fn setup(s: &mut State, wake: rune::Waker) {
+    s.math.set_waker(wake);
 }
 
 rune::android_main!(start);

@@ -158,6 +158,7 @@ fn run_app() {
         families: FAMILIES,
         min_size: Some((840.0, 560.0)),
         scenes: scenes(),
+        setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Muninn", (1180.0, 780.0), init, view)
@@ -439,6 +440,13 @@ fn run_tray_action(handle: &rune::AppHandle<State>, action: TrayAction) {
             });
         }
     }
+}
+
+/// Give the window's math client the runtime waker: a render that finishes on
+/// the background worker wakes this window, and `poll` rebuilds the rows that
+/// waited on it.
+fn setup(s: &mut State, wake: rune::Waker) {
+    s.math.set_waker(wake);
 }
 
 /// Copy the vendored winit X11 fallback flag onto `State`, then run the UI
