@@ -72,6 +72,18 @@ object MuninnAuthorization {
     private var inFlightSince: Long = 0L
 
     /**
+     * One id per started attempt; a Task/consent callback that belongs to a
+     * superseded attempt must not fail the attempt the person is waiting on.
+     * Written only from the UI thread (see [authorize]).
+     */
+    @Volatile
+    private var attemptId: Long = 0L
+
+    /** The attempt whose consent screen is open, or 0 when none is. */
+    @Volatile
+    private var consentAttempt: Long = 0L
+
+    /**
      * Register the activity and hand Rust a handle to this bridge.
      *
      * Called once from [RuneActivity.onCreate], before Rune's native init, so
@@ -86,21 +98,35 @@ object MuninnAuthorization {
     }
 
     /**
+     * The registered activity, but only if it can still host a consent screen.
+     * Resolving it at use time (never capturing it in a Task listener) keeps a
+     * destroyed activity from being retained or asked to start an intent.
+     */
+    private fun liveActivity(): Activity? {
+        val activity = activityRef?.get() ?: return null
+        return activity.takeUnless { it.isFinishing || it.isDestroyed }
+    }
+
+    /**
      * Entry point Rust calls through JNI. The worker runs off the UI thread,
      * so move the actual request onto the activity's thread; Play services
      * returns silently when the grant is still valid or opens its consent
      * screen when it is not.
      */
     fun requestFromNative() {
-        // A deliberate new native request outranks a stale in-flight marker:
-        // Rust only calls this after `begin_attempt`, which is a fresh wait.
-        inFlightSince = 0L
-        val activity = activityRef?.get()
-        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        val activity = liveActivity()
+        if (activity == null) {
             fail("Google sign-in needs the app window; reopen Muninn and try again.")
             return
         }
-        activity.runOnUiThread { authorize(activity) }
+        activity.runOnUiThread {
+            // Reset on the UI thread, where authorize() sets and reads it, so a
+            // native request cannot race a callback clearing the same marker.
+            // A deliberate new native request outranks a stale in-flight marker:
+            // Rust only calls this after `begin_attempt`, which is a fresh wait.
+            inFlightSince = 0L
+            authorize(activity)
+        }
     }
 
     /** Ask Play services for a Drive app-data token, resolving consent if needed. */
@@ -108,11 +134,14 @@ object MuninnAuthorization {
         val now = SystemClock.elapsedRealtime()
         if (inFlightSince != 0L && now - inFlightSince < IN_FLIGHT_TIMEOUT_MILLIS) {
             // Never return silently: Rust owns a worker blocked on this
-            // attempt, and only fail() wakes it before the 90 s backstop.
+            // attempt, and only fail() wakes it before the backstop timeout.
             fail("Google sign-in is already in progress; finish it, or wait a moment and try again.")
             return
         }
         inFlightSince = now
+        // UI thread only, like the rest of authorize(). The listener below must
+        // not hold the Activity: resolve it again when the answer arrives.
+        val attempt = ++attemptId
 
         val request = try {
             AuthorizationRequest.builder()
@@ -133,13 +162,16 @@ object MuninnAuthorization {
             Identity.getAuthorizationClient(activity.applicationContext)
                 .authorize(request)
                 .addOnSuccessListener { result ->
+                    // A result from a superseded attempt has no waiter: the
+                    // newer request's own answer owns the bridge.
+                    if (attempt != attemptId) return@addOnSuccessListener
                     try {
-                        resolveOrDeliver(activity, result)
+                        resolveOrDeliver(result)
                     } catch (error: Throwable) {
-                        fail(describe(error))
+                        failIfCurrent(attempt, describe(error))
                     }
                 }
-                .addOnFailureListener { error -> fail(describe(error)) }
+                .addOnFailureListener { error -> failIfCurrent(attempt, describe(error)) }
         } catch (error: Throwable) {
             // Catch Throwable, not Exception: a missing optional Play services
             // class arrives as NoClassDefFoundError, and stage 9a's contract is
@@ -163,6 +195,13 @@ object MuninnAuthorization {
         data: Intent?,
     ): Boolean {
         if (requestCode != REQUEST_CODE) return false
+        // The consent screen belongs to the attempt that opened it; if a newer
+        // request superseded it, its own callback owns the state now.
+        val attempt = consentAttempt.also { consentAttempt = 0L }
+        if (attempt != 0L && attempt != attemptId) {
+            return true
+        }
+        val owner = if (attempt != 0L) attempt else attemptId
         if (data == null) {
             // A refusal with no Intent is the user backing out of the consent
             // screen. Anything that carries an Intent still goes through Play
@@ -170,9 +209,9 @@ object MuninnAuthorization {
             // UNREGISTERED_ON_API_CONSOLE), which must not be reported as a
             // cancel.
             if (resultCode != Activity.RESULT_OK) {
-                fail("Google sign-in was cancelled.")
+                failIfCurrent(owner, "Google sign-in was cancelled.")
             } else {
-                fail("Google sign-in returned no result; try again.")
+                failIfCurrent(owner, "Google sign-in returned no result; try again.")
             }
             return true
         }
@@ -184,19 +223,26 @@ object MuninnAuthorization {
             // non-ApiException. Keep it a cancel instead of the generic
             // describe() copy; ApiExceptions still name their real cause.
             if (resultCode != Activity.RESULT_OK && error !is ApiException) {
-                fail("Google sign-in was cancelled.")
+                failIfCurrent(owner, "Google sign-in was cancelled.")
             } else {
-                fail(describe(error))
+                failIfCurrent(owner, describe(error))
             }
             return true
         }
-        deliver(activity, result)
+        deliver(result)
         return true
     }
 
-    private fun resolveOrDeliver(activity: Activity, result: AuthorizationResult) {
+    private fun resolveOrDeliver(result: AuthorizationResult) {
+        // Resolve now, not when the request started: a rotation may have
+        // destroyed the activity that was registered at authorize() time.
+        val activity = liveActivity()
+        if (activity == null) {
+            fail("Google sign-in needs the app window; reopen Muninn and try again.")
+            return
+        }
         if (!result.hasResolution()) {
-            deliver(activity, result)
+            deliver(result)
             return
         }
         val pending = result.pendingIntent
@@ -206,6 +252,7 @@ object MuninnAuthorization {
         }
         try {
             @Suppress("DEPRECATION")
+            consentAttempt = attemptId
             activity.startIntentSenderForResult(
                 pending.intentSender,
                 REQUEST_CODE,
@@ -215,13 +262,15 @@ object MuninnAuthorization {
                 0,
             )
         } catch (_: IntentSender.SendIntentException) {
+            consentAttempt = 0L
             fail("Could not open the Google consent screen.")
         } catch (_: Throwable) {
+            consentAttempt = 0L
             fail("Could not open the Google consent screen.")
         }
     }
 
-    private fun deliver(activity: Activity, result: AuthorizationResult) {
+    private fun deliver(result: AuthorizationResult) {
         val token = result.accessToken
         if (token.isNullOrEmpty()) {
             fail("Google returned no access token.")
@@ -237,6 +286,12 @@ object MuninnAuthorization {
         if (!accepted) {
             fail("The app could not hold the Google token; try again.")
         }
+    }
+
+    /** Report a failure only when it belongs to the newest attempt. */
+    private fun failIfCurrent(attempt: Long, detail: String) {
+        if (attempt != attemptId) return
+        fail(detail)
     }
 
     private fun fail(detail: String) {

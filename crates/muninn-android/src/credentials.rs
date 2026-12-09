@@ -26,7 +26,7 @@
 //! Linux without an Android Keystore.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead as _, KeyInit as _, Payload};
@@ -56,6 +56,11 @@ const TAG_LEN: usize = 16;
 
 /// Data-key length in bytes.
 const KEY_LEN: usize = 32;
+
+/// A stored token set is a few kilobytes at most. Refuse anything larger
+/// before allocating, so a corrupt or hostile file cannot make the app read an
+/// unbounded blob into memory.
+const MAX_CREDENTIAL_BLOB: u64 = 64 * 1024;
 
 /// The Android-app-private credential store.
 ///
@@ -209,7 +214,7 @@ impl CredentialStore for LazyAndroidCredentialStore {
 
 impl CredentialStore for AndroidCredentialStore {
     fn get(&self, key: &CredentialKey) -> Result<Option<TokenSet>, SyncError> {
-        match missing_is_none(fs::read(self.path_for(&key.account())))? {
+        match read_credential(&self.path_for(&key.account()))? {
             Some(blob) => self.open(key, &blob).map(Some),
             None => Ok(None),
         }
@@ -231,14 +236,41 @@ impl CredentialStore for AndroidCredentialStore {
 }
 
 /// Treat a missing file as "no credential" and every other IO failure as the
-/// credential store refusing the request. Shared by `get` and `delete` so the
-/// idempotence rule is stated once.
+/// credential store refusing the request. Used by `delete`, where nothing is
+/// read back.
 fn missing_is_none<T>(result: io::Result<T>) -> Result<Option<T>, SyncError> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(credentials_error("could not access the stored credential")),
     }
+}
+
+/// Read one stored envelope, refusing an implausibly large file before
+/// allocating. The size is checked twice: `metadata` can be stale if the file
+/// grows between the two calls, so the read itself is capped too.
+fn read_credential(path: &Path) -> Result<Option<Vec<u8>>, SyncError> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(credentials_error("could not access the stored credential")),
+    };
+    let too_large = || credentials_error("stored credential is larger than any token set");
+    let length = file
+        .metadata()
+        .map_err(|_| credentials_error("could not inspect the stored credential"))?
+        .len();
+    if length > MAX_CREDENTIAL_BLOB {
+        return Err(too_large());
+    }
+    let mut blob = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+    file.take(MAX_CREDENTIAL_BLOB + 1)
+        .read_to_end(&mut blob)
+        .map_err(|_| credentials_error("could not read the stored credential"))?;
+    if blob.len() as u64 > MAX_CREDENTIAL_BLOB {
+        return Err(too_large());
+    }
+    Ok(Some(blob))
 }
 
 fn credentials_error(detail: impl Into<String>) -> SyncError {
@@ -294,6 +326,13 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    // Persist the rename, not just the bytes: without a directory sync a crash
+    // can leave the old file (or none) after the fsync'd write looked durable.
+    // Best-effort, because FUSE-backed app dirs may refuse directory fsync.
+    #[cfg(unix)]
+    if let Ok(directory) = fs::File::open(parent) {
+        let _ = directory.sync_all();
     }
     Ok(())
 }
@@ -404,6 +443,23 @@ mod tests {
             second.get(&key()),
             Err(SyncError::Credentials { .. })
         ));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_oversized_credential_file_is_refused() {
+        let home = temp_dir("oversized");
+        let store = AndroidCredentialStore::with_key(&home, [6; KEY_LEN]);
+        let key = key();
+        fs::create_dir_all(store.directory()).expect("credential dir");
+        fs::write(
+            store.path_for(&key.account()),
+            vec![0u8; usize::try_from(MAX_CREDENTIAL_BLOB).expect("fits") + 1],
+        )
+        .expect("plant oversized blob");
+        let error = store.get(&key).unwrap_err();
+        assert!(matches!(error, SyncError::Credentials { .. }));
+        assert!(error.to_string().contains("larger than any token set"));
         let _ = fs::remove_dir_all(&home);
     }
 

@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Build template, not the shipped manifest: scripts/android-build.sh rewrites
+     android:versionCode/android:versionName from the workspace Cargo.toml (or
+     MUNINN_ANDROID_VERSION) and merges the vendored AAR entries before aapt2
+     links the result. Keep the version values neutral so a stale template can
+     never ship; only the fields the script rewrites belong here. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.muninn.android"
-    android:versionCode="1"
-    android:versionName="0.14.0">
+    android:versionCode="0"
+    android:versionName="0.0.0">
 
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -16,6 +21,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/MuninnTheme"
         android:allowBackup="false"
+        android:extractNativeLibs="false"
         android:hasCode="true">
         <activity
             android:name="dev.rune.RuneActivity"

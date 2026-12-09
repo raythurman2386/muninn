@@ -564,8 +564,9 @@ fn keystore_key_and_authorization_bridge_are_installed_before_native_init() {
 }
 
 /// The Kotlin in-flight debounce must wake the Rust worker through `fail`;
-/// a silent return leaves `android_authorize_hook` blocked until its 90 s
-/// backstop. A deliberate `requestFromNative` also clears the marker.
+/// a silent return leaves `android_authorize_hook` blocked until its backstop
+/// expires. The backstop must be *longer* than Kotlin's five-minute window, or
+/// a slow consent approval is reported as a timeout while it is still open.
 #[test]
 fn kotlin_debounce_reports_a_failure_and_the_rust_timeout_is_a_backstop() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -583,16 +584,28 @@ fn kotlin_debounce_reports_a_failure_and_the_rust_timeout_is_a_backstop() {
     let native_entry = kotlin
         .find("fun requestFromNative()")
         .expect("requestFromNative");
-    let entry_body = &kotlin[native_entry..(native_entry + 400).min(kotlin.len())];
+    let entry_body = &kotlin[native_entry..(native_entry + 600).min(kotlin.len())];
     assert!(
-        entry_body.contains("inFlightSince = 0L"),
-        "a deliberate native request must reset the debounce marker"
+        entry_body.contains("runOnUiThread {") && entry_body.contains("inFlightSince = 0L"),
+        "a deliberate native request must reset the debounce marker on the UI thread"
+    );
+    assert!(
+        kotlin.contains("IN_FLIGHT_TIMEOUT_MILLIS: Long = 5L * 60L * 1000L"),
+        "Kotlin's in-flight window is five minutes"
+    );
+    assert!(
+        kotlin.contains("attemptId"),
+        "the bridge must track attempts so a stale callback cannot fail the newer one"
     );
 
     let lib = std::fs::read_to_string(manifest.join("src/lib.rs")).expect("lib.rs");
     assert!(
-        lib.contains("from_secs(90)"),
-        "AUTHORIZE_TIMEOUT stays a short backstop, not five minutes"
+        lib.contains("from_secs(360)"),
+        "the Rust backstop must exceed Kotlin's five-minute in-flight window"
+    );
+    assert!(
+        !lib.contains("from_secs(90)"),
+        "a 90 s backstop fires while a legitimate consent screen is still open"
     );
 }
 
@@ -605,6 +618,7 @@ fn apk_version_fields_track_the_workspace_version() {
         .arg(script)
         .arg("--print-version")
         .current_dir(&root)
+        .env_remove("MUNINN_ANDROID_VERSION")
         .output()
         .expect("run android-build.sh --print-version");
     assert!(
@@ -794,5 +808,392 @@ fn android_docs_keep_the_authorization_checklist_in_step() {
             !docs.contains(removed),
             "docs/android.md still carries stale copy ({removed})"
         );
+    }
+}
+
+/// Extract one top-level bash function from the build script so a test can run
+/// it in isolation with stubs. The script's functions are self-contained; the
+/// closing brace must be at column zero.
+fn extract_bash_function(script: &str, name: &str) -> String {
+    let header = format!("{name}() {{");
+    let start = script
+        .find(&header)
+        .unwrap_or_else(|| panic!("{name} not found in android-build.sh"));
+    let rest = &script[start..];
+    let end = rest
+        .find("\n}\n")
+        .unwrap_or_else(|| panic!("{name} has no closing brace"));
+    rest[..end + 3].to_owned()
+}
+
+/// `MUNINN_UPLOAD_STOREPASS` must actually reach `jarsigner`. Hardcoding
+/// `-storepass:file` made the documented override dead: the file kept a
+/// different password, or was missing, while the environment value was ignored.
+/// Also exercise the env branch offline: the keystore already exists, so the
+/// stub environment never invokes keytool.
+#[test]
+fn upload_password_env_override_reaches_jarsigner_and_is_kept_private() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = std::fs::read_to_string(root.join("scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+
+    for needle in [
+        "-storepass:env MUNINN_UPLOAD_STOREPASS",
+        "-keypass:env MUNINN_UPLOAD_STOREPASS",
+        "\"${JARSIGNER_PASS_ARGS[@]}\"",
+        "write_upload_pass_file",
+        "chmod 600 \"$UPLOAD_PASS_FILE\"",
+    ] {
+        assert!(
+            script.contains(needle),
+            "android-build.sh is missing the upload-password wiring for {needle}"
+        );
+    }
+    assert!(
+        !script.contains("jarsigner -keystore \"$UPLOAD_KEYSTORE\" -storepass:file"),
+        "a hardcoded -storepass:file makes MUNINN_UPLOAD_STOREPASS dead again"
+    );
+
+    let functions = format!(
+        "{}\n{}\n",
+        extract_bash_function(&script, "write_upload_pass_file"),
+        extract_bash_function(&script, "upload_keystore"),
+    );
+    let home = std::env::temp_dir().join(format!("muninn-upload-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // The default keystore path is $HOME/.android/muninn-upload.keystore; create
+    // it so upload_keystore() takes the existing-key branch and never runs
+    // keytool.
+    let android_dir = home.join(".android");
+    std::fs::create_dir_all(&android_dir).expect("temp home");
+    std::fs::write(android_dir.join("muninn-upload.keystore"), b"stub keystore")
+        .expect("stub keystore");
+
+    let harness = format!(
+        "set -euo pipefail\n{functions}\nupload_keystore\nprintf 'args=%s\\n' \"${{JARSIGNER_PASS_ARGS[*]}}\"\nprintf 'pass=%s\\n' \"$UPLOAD_PASS\"\n"
+    );
+    let output = Command::new("bash")
+        .arg("-c")
+        .arg(&harness)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("MUNINN_UPLOAD_STOREPASS", "env-only-secret")
+        .output()
+        .expect("run the upload-keystore helpers");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert!(
+        stdout.contains(
+            "args=-storepass:env MUNINN_UPLOAD_STOREPASS -keypass:env MUNINN_UPLOAD_STOREPASS"
+        ),
+        "jarsigner must read the password from the environment: {stdout}"
+    );
+
+    let pass_file = android_dir.join("muninn-upload.keystore.pass");
+    assert_eq!(
+        std::fs::read_to_string(&pass_file).expect("pass file"),
+        "env-only-secret\n",
+        "the 0600 pass file must mirror the environment value"
+    );
+    let mode = Command::new("python3")
+        .args([
+            "-c",
+            "import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))",
+        ])
+        .arg(&pass_file)
+        .output()
+        .expect("stat the pass file");
+    assert_eq!(
+        String::from_utf8_lossy(&mode.stdout).trim(),
+        "0o600",
+        "the pass file must stay owner-only"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A prerelease and its release share one integer versionCode, so a Play
+/// bundle cannot be built from both. The APK path may keep the prerelease name;
+/// `--bundle` must refuse it instead of shipping a duplicate code.
+#[test]
+fn bundle_refuses_a_prerelease_version_whose_code_collides() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = root.join("scripts/android-build.sh");
+
+    let bundle = Command::new("bash")
+        .arg(&script)
+        .args(["--bundle", "--print-version"])
+        .current_dir(&root)
+        .env("MUNINN_ANDROID_VERSION", "0.16.1-rc1")
+        .output()
+        .expect("run --bundle --print-version");
+    assert!(
+        !bundle.status.success(),
+        "a prerelease bundle must fail instead of reusing the release code"
+    );
+    let stderr = String::from_utf8_lossy(&bundle.stderr);
+    assert!(
+        stderr.contains("prerelease") && stderr.contains("0.16.1-rc1"),
+        "the refusal must name the version: {stderr}"
+    );
+
+    let apk = Command::new("bash")
+        .arg(&script)
+        .arg("--print-version")
+        .current_dir(&root)
+        .env("MUNINN_ANDROID_VERSION", "0.16.1-rc1")
+        .output()
+        .expect("run --print-version");
+    assert!(
+        apk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&apk.stderr)
+    );
+    let printed = String::from_utf8_lossy(&apk.stdout).to_string();
+    assert!(printed.contains("versionName=0.16.1-rc1"), "{printed}");
+    assert_eq!(
+        expected_version_code("0.16.1-rc1"),
+        expected_version_code("0.16.1"),
+        "the collision this test guards is real"
+    );
+}
+
+/// A deflated `lib/*.so` is invisible to `zipalign -P 16`: the alignment pass
+/// has nothing to move. The APK path must store the library and the manifest
+/// must disable extraction so the loader maps it from the APK.
+#[test]
+fn apk_stores_native_libraries_and_disables_extraction() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(crate_root.join("AndroidManifest.xml"))
+        .expect("AndroidManifest.xml");
+    assert!(
+        manifest.contains(r#"android:extractNativeLibs="false""#),
+        "the application must map native libraries from the APK, not extract them"
+    );
+    assert!(
+        !manifest.contains("android.intent.action.VIEW") && !manifest.contains("oauth2redirect"),
+        "the native-library change must not reintroduce the removed redirect"
+    );
+
+    let script = std::fs::read_to_string(crate_root.join("../../scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+    assert!(
+        script.contains("zip -q -X -0 \"$OUT/unaligned.apk\" \"lib/$abi/lib${LIB_STEM}.so\""),
+        "native libraries must be added with `zip -0` (stored), not deflated"
+    );
+    assert!(
+        !script.contains("zip -q -r \"$OUT/unaligned.apk\" classes.dex \"lib/"),
+        "classes and native libraries must not share one deflating zip call"
+    );
+
+    // When a local build exists, check the bytes rather than the script text.
+    let apk = crate_root
+        .join("../../target/android/muninn-android/arm64-v8a/muninn-android-arm64-v8a.apk");
+    if apk.is_file() {
+        let output = Command::new("unzip")
+            .arg("-v")
+            .arg(&apk)
+            .arg("lib/arm64-v8a/libmuninn_android.so")
+            .output()
+            .expect("inspect the built APK");
+        assert!(output.status.success(), "APK has no arm64 native library");
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let stored = listing.lines().any(|line| {
+            line.split_whitespace().nth(1) == Some("Stored")
+                && line.contains("lib/arm64-v8a/libmuninn_android.so")
+        });
+        assert!(
+            stored,
+            "the native library is not stored uncompressed in {}:\n{listing}",
+            apk.display()
+        );
+    }
+}
+
+/// The splash theme follows the device night mode, and the activity sets the
+/// system-bar icon appearance from the *app* theme. Without both, dark icons
+/// stay on Muninn's dark surface on a light device.
+#[test]
+fn night_splash_and_system_bar_appearance_follow_the_theme() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let day = std::fs::read_to_string(crate_root.join("res/values/styles.xml"))
+        .expect("res/values/styles.xml");
+    let night = std::fs::read_to_string(crate_root.join("res/values-night/styles.xml"))
+        .expect("res/values-night/styles.xml");
+    for (name, styles) in [("day", &day), ("night", &night)] {
+        assert!(
+            styles.contains("<style name=\"MuninnTheme\""),
+            "the {name} splash theme is missing"
+        );
+        assert!(
+            styles.contains("android:windowSplashScreenBackground"),
+            "the {name} splash keeps the system background"
+        );
+        assert!(
+            !styles.contains("<item name=\"android:windowActionBar\">true</item>"),
+            "the {name} theme must keep no action bar"
+        );
+    }
+    assert!(
+        night.contains("#161616") && day.contains("#ffffff"),
+        "the night splash must be the dark surface and the day splash the light one"
+    );
+
+    let activity =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
+            .expect("RuneActivity.kt");
+    for needle in [
+        "setSystemBarsAppearance(",
+        "WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS",
+        "WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS",
+        "View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR",
+        "applySystemBarAppearance(lastDark)",
+    ] {
+        assert!(
+            activity.contains(needle),
+            "RuneActivity.kt is missing the system-bar wiring for {needle}"
+        );
+    }
+}
+
+/// The Keystore wrapper must not throw a valid wrapping key away on a
+/// transient IO error, and a real discard must remove the ciphertext too.
+/// `runeView` is built in `onCreate`; lifecycle/delayed callbacks must tolerate
+/// it never existing and cancel the cover posts on destroy.
+#[test]
+fn keystore_discard_policy_and_runeview_lifecycle_guards() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let keystore =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/MuninnKeystore.kt"))
+            .expect("MuninnKeystore.kt");
+    for needle in [
+        "KeyPermanentlyInvalidatedException",
+        "AEADBadTagException",
+        "BadPaddingException",
+        "BlobVersionMismatch",
+        "isPermanentKeyFailure",
+        "CREDENTIAL_EXT = \".cred\"",
+        "dir.listFiles",
+    ] {
+        assert!(
+            keystore.contains(needle),
+            "MuninnKeystore.kt is missing the discard policy for {needle}"
+        );
+    }
+    assert!(
+        !keystore.contains("catch (_: IOException)"),
+        "an IOException must reach install(), which keeps the alias"
+    );
+    let discard = keystore
+        .find("private fun discard(dir: File) {")
+        .expect("discard()");
+    let discard_body = &keystore[discard..(discard + 700).min(keystore.len())];
+    assert!(
+        discard_body.contains(".cred") && discard_body.contains("deleteEntry(KEY_ALIAS)"),
+        "discard() must delete the account ciphertext and the alias"
+    );
+
+    let activity =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
+            .expect("RuneActivity.kt");
+    for needle in [
+        "::runeView.isInitialized",
+        "removeCallbacks(removeCoverAfterFrame)",
+        "removeCallbacks(removeCoverFallback)",
+        "coverContainer = null",
+    ] {
+        assert!(
+            activity.contains(needle),
+            "RuneActivity.kt is missing the lifecycle guard {needle}"
+        );
+    }
+    assert!(
+        activity.contains("runeViewOrNull()?.onResume()"),
+        "lifecycle callbacks must not dereference the lateinit view directly"
+    );
+}
+
+/// The NDK/build-tools guards must fail loudly rather than silently skip the
+/// 16 KB checks: an unreadable NDK revision is an error, build-tools older than
+/// 35 cannot `zipalign -P`, and `sort -V` must not promote a preview toolchain.
+#[test]
+fn release_toolchain_guards_fail_loudly() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = std::fs::read_to_string(root.join("scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+    let needles = [
+        "could not read the NDK revision",
+        "build-tools 35+ required for 'zipalign -P'",
+        "newest_stable",
+        "Pkg\\.Revision",
+        "SOURCE_DATE_EPOCH",
+        "zip -q -X",
+        "normalize_timestamps",
+    ];
+    let missing: Vec<&str> = needles
+        .into_iter()
+        .filter(|needle| !script.contains(needle))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "android-build.sh is missing release-path guards: {missing:?}"
+    );
+}
+
+/// `check_android_so.py` must reject a 4 KB `PT_LOAD` alignment even when the
+/// library otherwise passes symbol resolution, and accept 16 KB. The checker's
+/// pure logic runs with a fake tool runner, so no NDK is needed.
+#[test]
+fn check_android_so_requires_16kb_load_alignment() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checker = root.join("scripts/check_android_so.py");
+    let program = r#"
+import importlib.util
+import pathlib
+import sys
+
+spec = importlib.util.spec_from_file_location("check_android_so", sys.argv[1])
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+alignment = sys.argv[2]
+
+def runner(command):
+    if len(command) > 1 and command[1] == "-l":
+        return (
+            "  Type Offset VirtAddr PhysAddr FileSiz MemSiz Flg Align\n"
+            f"  LOAD 0x000000 0x000000 0x000000 0x000100 0x000100 R E {alignment}\n"
+        )
+    return ""
+
+errors, _, _ = checker.verify_android_so(
+    pathlib.Path("libmuninn_android.so"), "clang", "nm", "readelf", runner=runner
+)
+print("\n".join(errors))
+sys.exit(0 if not errors else 1)
+"#;
+    for (alignment, accepted) in [("0x4000", true), ("0x10000", true), ("0x1000", false)] {
+        let output = Command::new("python3")
+            .arg("-c")
+            .arg(program)
+            .arg(&checker)
+            .arg(alignment)
+            .output()
+            .expect("run the checker logic");
+        assert_eq!(
+            output.status.success(),
+            accepted,
+            "alignment {alignment}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        if !accepted {
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("below 16 KB"),
+                "the rejection must explain the 16 KB requirement"
+            );
+        }
     }
 }
