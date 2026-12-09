@@ -5,9 +5,10 @@ with nginx on port 80. It is the deployment artifact for `muninn-web`; the
 vault itself is still the static folder `scripts/web-build.sh` produces, and
 the image is a thin packaging of that folder.
 
-This slice ships the image, not a hosted service. Hosting is a separate
-decision tracked on #240; anyone can run the image on their own machine or
-server today.
+This slice ships the image. The public demo is deployed by GoForge from
+`main`; anyone can also run the image on their own machine or server. The
+browser surface is still experimental under `docs/compatibility.md` §9, and
+the deployment URL is not a compatibility promise.
 
 ## Build and run
 
@@ -88,8 +89,9 @@ The client id is a build input, not a secret. A build with no
 so and Connect sends nothing. The registration steps (a **Web application**
 OAuth client bound to this deployment's origins) are in
 `docs/web.md` at slice 9. Never set `MUNINN_GOOGLE_CLIENT_SECRET` for this
-image and never use the Desktop client id; the #238 canary enforces that the
-secret cannot reach a wasm artifact.
+image and never use the Desktop client id; the #238 canary job checks that
+the secret cannot reach a wasm artifact (a repository admin must make that
+check required; see `docs/release-admin.md`).
 
 ## What nginx sends
 
@@ -122,8 +124,10 @@ secret cannot reach a wasm artifact.
 - Health check: `GET /` must return 2xx (the image declares this as a
   `HEALTHCHECK`).
 
-No GitHub workflow builds or publishes this image; that is a release decision
-on #240, not part of slice 7.
+GoForge builds this Dockerfile from `main` and serves the demo. The repository
+CI job `Web bundle / image / smoke` builds the static bundle, checks the CSP
+hash, builds this image and HTTP-smokes it, but it does not push the image to a
+registry or attach it to a GitHub release.
 
 ## Checking the CSP without a browser
 

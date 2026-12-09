@@ -244,8 +244,15 @@ from that alone.
 
 Do not build against these before 1.0, and do not treat them as covered by the table:
 
-- **The experimental web/WASM target.** CI only checks `muninn-core` and `muninn-graph` on
-  `wasm32-unknown-unknown` (`.github/workflows/ci.yml`); there is no shipped web app.
+- **The experimental web/WASM target.** The browser vault is real and shipped: `Dockerfile.web`
+  builds `muninn-web` and `muninn-sync-worker` into the nginx image, and a demo deployment is
+  served from `main` through GoForge (the image is not a GitHub release asset). `cargo run -p
+  xtask -- wasm-check` compiles `muninn-core`, `muninn-graph`, `muninn-i18n`, `muninn-sync`'s web
+  surface, the gated `muninn-ui`, `muninn-web` (page and worker features) and
+  `muninn-sync-worker` for `wasm32-unknown-unknown`; CI's `wasm32 check (core, graph)` job name is
+  historical, and the CI web job builds and HTTP-smokes the image. Its browser APIs, storage
+  format and deployment URL are still **experimental**: they may change without the format or
+  CLI notice above.
 - **Internal crate APIs and private helpers.** Renameable Rust items, including `pub` items in
   `muninn-*`, are implementation details; only the file/CLI contracts above are stable.
 - **The exact Graph effect tuning and visual details.** Presets, intensity values, layout

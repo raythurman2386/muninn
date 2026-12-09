@@ -3,9 +3,19 @@ name: Release
 # Cut a release by pushing an annotated tag:
 #   git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
 # Tags containing a hyphen (v0.2.0-rc.1) are published as prereleases.
+#
+# A dispatch republishes assets for an existing tag (recovery only); it never
+# creates a tag and never changes what the tag means. Preflight gates both
+# triggers on the tagged commit having passed CI on main.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing annotated tag to publish (e.g. v0.16.1)"
+        required: true
+        type: string
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,8 +25,80 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: Release preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve the tagged commit
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          git fetch --force --tags origin
+          git fetch --force origin main:refs/remotes/origin/main
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          printf 'tag: %s\ncommit: %s\n' "$TAG" "$sha"
+          {
+            echo "sha=$sha"
+            echo "name=$TAG"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build libraries
+        run: |
+          sudo sh scripts/ci/apt-install.sh \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev \
+            libwayland-dev libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the tagged source
+        env:
+          SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          git checkout --detach "$SHA"
+          cargo build --locked -p muninn-app
+
+      - name: Tag, version, ancestry and CI gate
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+          SHA: ${{ steps.tag.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          bash scripts/ci/release-preflight.sh \
+            --tag "$TAG" \
+            --commit "$SHA" \
+            --main-ref refs/remotes/origin/main \
+            --binary target/debug/muninn
+
+          # The commit must have a successful CI run. `gh api` is used instead
+          # of `gh run list` so the query is scoped to ci.yml and the exact SHA.
+          success=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&per_page=100" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          printf 'successful CI runs for %s: %s\n' "$SHA" "$success"
+          [ "$success" -ge 1 ] || {
+            printf 'release: no successful CI run for %s; merge and let CI pass first\n' "$SHA" >&2
+            exit 1
+          }
+
   build:
     name: Build ${{ matrix.os }}/${{ matrix.arch }}
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     permissions:
       id-token: write
@@ -24,6 +106,9 @@ jobs:
       artifact-metadata: write
       contents: read
     env:
+      # Dispatch republishes an existing tag; a push release uses the pushed
+      # tag. Both flow through one name so no step has to branch on the event.
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       # Store identity from Partner Center, kept as repository secrets. The
       # local gitignored .huginn/msix-identity.json is not available in CI.
       MUNINN_STORE_IDENTITY_NAME: ${{ secrets.MUNINN_STORE_IDENTITY_NAME }}
@@ -42,13 +127,15 @@ jobs:
           - { runner: macos-latest, os: macos, arch: aarch64, archive: tar.gz }
           - { runner: windows-latest, os: windows, arch: x86_64, archive: zip }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install Linux system libraries
         if: matrix.os == 'linux'
@@ -72,7 +159,7 @@ jobs:
         if: matrix.os == 'windows'
         run: python scripts/ci/check-pe-imports.py target/release/muninn.exe
 
-      - uses: microsoft/setup-WinAppCli@v0.3
+      - uses: microsoft/setup-WinAppCli@9288bd0729bd3f71e2ed1b9eb247dc91470b824e # v0.3
         if: matrix.os == 'windows'
 
       - name: Build MSIX packages
@@ -100,7 +187,7 @@ jobs:
 
       - name: Install cargo-deb
         if: matrix.os == 'linux'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
         with:
           tool: cargo-deb
 
@@ -115,7 +202,7 @@ jobs:
       - name: Package
         shell: bash
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
           ARCHIVE: ${{ matrix.archive }}
@@ -136,7 +223,7 @@ jobs:
       - name: Build AppImage
         if: matrix.os == 'linux'
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
           ARCH: ${{ matrix.arch }}
         run: |
           sh scripts/build-appimage.sh \
@@ -148,7 +235,7 @@ jobs:
       - name: Check glibc floor (AppImage payload)
         if: matrix.os == 'linux'
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -eu
@@ -172,30 +259,30 @@ jobs:
           rm -rf squashfs-root
 
       - name: Attest archive
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: 'dist/*.${{ matrix.archive }}'
 
       - name: Attest .deb
         if: matrix.os == 'linux'
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: 'target/debian/*.deb'
 
       - name: Attest AppImage
         if: matrix.os == 'linux'
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: 'dist/*.AppImage'
 
       - name: Attest MSIX
         if: matrix.os == 'windows'
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: 'dist/*.msix'
 
       - name: Upload archive
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: muninn-${{ matrix.os }}-${{ matrix.arch }}
           path: |
@@ -213,11 +300,15 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Download archives
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
@@ -230,7 +321,7 @@ jobs:
         run: sha256sum *.tar.gz *.zip *.deb *.AppImage *.msix install.sh > checksums.txt
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign checksums
         run: cosign sign-blob --yes dist/checksums.txt --bundle dist/checksums.txt.sigstore.json
@@ -242,7 +333,7 @@ jobs:
       - name: Create or refresh release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: |
           set -eu
           # Unquoted on purpose: the shell must expand these globs to the full

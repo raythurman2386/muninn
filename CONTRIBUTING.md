@@ -16,8 +16,15 @@ are more valuable than a large refactor.
 4. Run the full check before opening a pull request:
 
    ```sh
+   rustup target add wasm32-unknown-unknown --toolchain 1.99.1
+   cargo install cargo-deny --version 0.22.0 --locked
    cargo run -p xtask -- check
    ```
+
+   `check` is fmt, clippy, workspace tests, layering, i18n copy, the full
+   `wasm-check`, `cargo deny`, the secret canary and the offline script
+   fixtures. It is the same set CI runs, not a subset. On Windows the POSIX-sh
+   fixtures are skipped with a note.
 
 ## Dependency policy (cargo-deny)
 
@@ -50,19 +57,23 @@ edit `deny.toml` and include a comment naming the owning crate, why the
 exception is needed and the condition for removing it. Never widen a rule to
 silence a new finding without that review.
 
-## WASM (core and graph only)
+## WASM (core, graph, browser UI and worker)
 
-`muninn-core` and `muninn-graph` are held to `wasm32-unknown-unknown` so a browser front end
-can reuse them later. The UI, app and sync crates are native-only for now (filesystem, clock,
-threads, blocking HTTP), so this guard covers only the portable two:
+`cargo run -p xtask -- wasm-check` is the compile guard for every crate that
+ships to the browser. It builds `muninn-core`, `muninn-graph` and
+`muninn-i18n` for `wasm32-unknown-unknown`; checks `muninn-sync` with no
+default features and again with its `web` surface; checks `muninn-ui` with its
+`native` features off; checks `muninn-web` as the page and with its `worker`
+feature; and checks `muninn-sync-worker`, the separate worker bundle. Every
+crate is checked and clippy'd with `-D warnings`.
 
 ```sh
 rustup target add wasm32-unknown-unknown --toolchain 1.99.1
 cargo run -p xtask -- wasm-check
 ```
 
-That runs `cargo check` and `cargo clippy -- -D warnings` for both crates on the wasm target.
-CI runs the same command in the `wasm32 check (core, graph)` job.
+CI calls the same task in the `wasm32 check (core, graph)` job. The job name is
+historical; the task is the authority on what it covers.
 
 ## Working on Rune itself
 
@@ -126,16 +137,23 @@ A release is cut from `main` by pushing an annotated `v*` tag; the `Release` wor
    in `Cargo.toml` (and its path-dependency pins) is bumped; the tag is annotated:
    `git tag -a vX.Y.Z -m "vX.Y.Z"`.
 2. **Tag and push.** `git push origin vX.Y.Z`. A tag containing a hyphen (`v0.9.3-rc.1`) is
-   published as a prerelease.
-3. **What is published.** The workflow attaches 12 assets to the release: the four archives
+   published as a prerelease. The `Release preflight` job then requires the tag to equal the
+   `Cargo.toml` version, the built binary to report that version, the commit to be an ancestor of
+   `origin/main`, and that commit to have a successful `CI` run. A tag that fails preflight
+   publishes nothing.
+3. **Republish after a failure.** Run the `Release` workflow with
+   `workflow_dispatch` and the existing tag. It republishes assets from that same tag; it never
+   creates or moves a tag. See [release-admin.md](docs/release-admin.md) for the settings a
+   repository admin owns.
+4. **What is published.** The workflow attaches 12 assets to the release: the four archives
    (`linux_x86_64`, `linux_aarch64`, `macos_aarch64`, `windows_x86_64`), the two Linux `.deb`
    packages, the two Linux AppImages, the unsigned Windows Store MSIX, `install.sh`,
    `checksums.txt` and `checksums.txt.sigstore.json`. A 13th signed MSIX asset is added when the
    code signing secrets are configured.
-4. **Reruns.** Re-running the workflow for an existing tag is safe and deliberate: `gh release view`
+5. **Reruns.** Re-running the workflow for an existing tag is safe and deliberate: `gh release view`
    finds the release and `gh release upload --clobber` replaces the full asset set in place. That
    recovery path needs **mutable releases**, which is why immutable releases stay off (below).
-5. **Recovery.** Never delete or move a published tag. If a release is wrong or incomplete, publish
+6. **Recovery.** Never delete or move a published tag. If a release is wrong or incomplete, publish
    the next patch tag with the fix; the bad tag stays as published and is superseded. A rerun
    repairs a failed upload; it does not change what an existing version means.
 
@@ -148,6 +166,13 @@ the owner applies it when this policy lands.
 published release, which would break the `--clobber` rerun path above and could leave a release
 published with a partial asset set and no repair path. Tag immutability, not release immutability,
 is the guarantee that matters: a published tag is never rewritten.
+
+**Secret canary and required checks.** The canary (`cargo run -p xtask -- secret-canary`, the
+`secret canary (#238)` CI job) is defined and runs on every push and pull request, but it is not
+yet a required status check. Repository settings, not this file, decide that; a repository admin
+must add it before it can block a merge. Do not describe it as required until that is done. The
+same applies to the tag ruleset and the merge queue. The full list of repository-side actions is
+in [docs/release-admin.md](docs/release-admin.md).
 
 ## Pull requests
 
