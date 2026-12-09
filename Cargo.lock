@@ -2465,7 +2465,7 @@ version = "0.16.2"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.3",
- "jni 0.22.4",
+ "jni 0.21.1",
  "muninn-core",
  "muninn-i18n",
  "muninn-sync",

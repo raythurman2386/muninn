@@ -27,7 +27,13 @@ rune.workspace = true
 # and its token-free failure report.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 getrandom = "0.4"
-jni = "0.22"
+# Pinned to 0.21: jni 0.22 is a breaking rewrite of the FFI surface (the
+# `JNIEnv` split into `Env`/`EnvUnowned`, generic `Global` refs, new error and
+# attachment policies) even though it ships as a minor release. Migrating the
+# Keystore key and access-token handshakes through that rewrite deserves its
+# own reviewed change; this bump is not security-driven. Dependabot ignores
+# jni major/minor updates, so patch fixes still arrive.
+jni = "0.21"
 sha2 = "0.11"
 zeroize = "1"
 
