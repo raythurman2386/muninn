@@ -804,6 +804,12 @@ fn scenes() -> &'static [Scene] {
     &[
         ("notes", |s| s.set_mode(Mode::Editor)),
         ("preview", |s| s.set_mode(Mode::Preview)),
+        ("docs-rich-markdown", |s| {
+            if let Some(id) = s.vault.resolve("Rich Markdown") {
+                s.load_note(id, false);
+            }
+            s.set_mode(Mode::Preview);
+        }),
         ("graph", |s| {
             s.scope = Scope::Global;
             s.set_mode(Mode::Graph);
