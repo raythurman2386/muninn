@@ -16,6 +16,7 @@ around.
 
 - [[Getting Started]] — the first note, links and modes
 - [[Markdown]] — blocks, code and task lists
+- [[Rich Markdown]] — Mermaid diagrams and typeset math
 - [[Wikilinks]] — links, aliases and headings
 - [[Backlinks]] — the other half of a link
 - [[Knowledge Graph]] and [[Local Graph]] — the whole map and one neighbourhood

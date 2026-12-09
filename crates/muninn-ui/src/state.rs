@@ -1056,6 +1056,9 @@ pub struct State {
     pub autostart_available: bool,
     /// The global show-Muninn shortcut ([`crate::global_shortcut`]).
     pub(crate) shortcut: crate::global_shortcut::ShortcutLink,
+    /// This window's share of Rune's background math renderer: its wake when
+    /// a render finishes, and the rows it waits on (`rune_kit::math::Client`).
+    pub math: rune_kit::math::Client,
 }
 
 impl State {
@@ -1426,6 +1429,7 @@ impl State {
             autostart: crate::autostart::AutostartLink::default(),
             autostart_available: false,
             shortcut: crate::global_shortcut::ShortcutLink::default(),
+            math: rune_kit::math::Client::default(),
         };
         // The document-read seam (`doc_sync::read_text`) resolves a path by its
         // vault's store. Register before the startup note load: a kanban note or

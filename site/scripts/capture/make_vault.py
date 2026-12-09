@@ -36,6 +36,7 @@ Lanternfly Studio's working notes for **Tidepool**, our calm habit tracker.
 - [[Beta Feedback]] - what testers are telling us
 - [[Pricing]] - plans and the free tier
 - [[Team]] - who owns what
+- [[Rich Markdown]] - diagrams, typeset math, and plain-dollar prices
 - Specs: [[Widgets]], [[Sync Engine]], [[Onboarding v2]], [[Paywall]]
 
 Latest meeting: [[2026-11-10 Weekly Sync]]
@@ -92,6 +93,29 @@ w("Pricing.md", """
 - Launch offer: 40% off the first year for the waitlist
 
 Decided at [[2026-11-10 Weekly Sync]].
+""")
+w("Rich Markdown.md", r"""
+# Rich Markdown
+
+One note, drawn in Read mode: a Mermaid flowchart and typeset math.
+
+```mermaid
+flowchart LR
+    Draft[Draft] --> Review{Review}
+    Review -->|ship| Done[Done]
+```
+
+```latex
+E = mc^2
+```
+
+Inline math: $e^{i\pi} + 1 = 0$ and $\varphi = \frac{1 + \sqrt{5}}{2}$.
+
+$$
+\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+$$
+
+Prices such as $5 and $6 stay plain text.
 """)
 w("Team.md", """
 # Team

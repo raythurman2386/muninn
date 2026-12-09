@@ -6027,21 +6027,31 @@ fn preview(s: &State, k: &Kit) -> El {
     // (link rewriting changes byte lengths), matching `Markdown::block_keys`.
     let block_keys = heading_keys(&source);
     let accent = k.c.text_accent;
-    // Palette identity in the memo version: a theme switch rebuilds the styled preview.
+    let key = format!("preview-{id}");
+    // Palette identity in the memo version: a theme switch rebuilds the styled
+    // preview. The math version moves only when a render this preview waited on
+    // finished, so a completed equation replaces its source without rebuilding
+    // rows that never asked the math cache.
     let body = rune::memo(
-        format!("preview-{id}"),
-        (source.clone(), crate::omarchy::kit_id(s, k.dark)),
+        key.clone(),
+        (
+            source.clone(),
+            crate::omarchy::kit_id(s, k.dark),
+            rune_kit::math::version(&key),
+        ),
         move || {
-            let style = MarkdownStyle::from_kit(k)
-                .body_font(k.ty.body.lh(25.0))
-                .link(accent)
-                .link_underline(k.alpha(accent, 0.35));
-            Markdown::new(&source)
-                .style(style)
-                .block_keys(block_keys)
-                .on_link_tx(|s: &mut State, url: &str, tx: &mut Tx| s.open_link(url, tx))
-                .link_style(missing_link_style(k))
-                .build(k)
+            rune_kit::math::collect(&key, || {
+                let style = MarkdownStyle::from_kit(k)
+                    .body_font(k.ty.body.lh(25.0))
+                    .link(accent)
+                    .link_underline(k.alpha(accent, 0.35));
+                Markdown::new(&source)
+                    .style(style)
+                    .block_keys(block_keys)
+                    .on_link_tx(|s: &mut State, url: &str, tx: &mut Tx| s.open_link(url, tx))
+                    .link_style(missing_link_style(k))
+                    .build(k)
+            })
         },
     );
     let scroller = col()

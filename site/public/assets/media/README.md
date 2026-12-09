@@ -1,9 +1,9 @@
 # Published W7 media
 
-Optimized stills and loops from the W6 v0.8.2 Tidepool captures
-(`/workspace/muninn-web-assets`, captured from the v0.8.2 linux x86_64
-release binary). PNG masters and GIFs are not in this tree: the site
-uses AVIF/WebP stills and WebM+MP4 loops with AVIF/WebP posters.
+Optimized stills and loops from the v0.16.2 Tidepool captures
+(`site/scripts/capture/`, captured from the v0.16.2 linux x86_64 release
+binary). PNG masters and GIFs are not in this tree: the site uses AVIF/WebP
+stills and WebM+MP4 loops with AVIF/WebP posters.
 
 ## Frame choices
 
@@ -21,5 +21,10 @@ uses AVIF/WebP stills and WebM+MP4 loops with AVIF/WebP posters.
   control, which has no room for its label at the 1200-px capture
   window and sits clipped against the right edge. Files are named
   `kanban-lanes-*` and `loop-kanban-lanes-*`.
+- **Rich Markdown.** `rich-markdown` is Read mode on a synthetic note
+  with a closed Mermaid flowchart, a closed LaTeX fence, inline math,
+  display math, and a plain-dollar price line. Math renders on a
+  background worker, so the capture waits for it before the still.
+  The page uses it in the “Diagrams and math” section.
 
 All stills and loops show the synthetic Tidepool vault, not real data.

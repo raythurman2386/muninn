@@ -940,7 +940,20 @@ fn run_verifier_with_timeout(program: &Path, args: &[&str], timeout: Duration) -
         .stderr(Stdio::piped());
     #[cfg(not(target_family = "wasm"))]
     muninn_core::apply_host_library_path(&mut command);
-    let spawned = command.spawn();
+    // On Linux exec can still fail with ETXTBSY briefly after a staged file's
+    // last writable handle closes (notably on overlay filesystems in CI). A
+    // short bounded retry makes the health check deterministic without ever
+    // masking a real verifier failure.
+    let mut spawned = command.spawn();
+    for _ in 0..5 {
+        match spawned {
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+                std::thread::sleep(Duration::from_millis(20));
+                spawned = command.spawn();
+            }
+            _ => break,
+        }
+    }
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => return (false, error.to_string()),

@@ -222,12 +222,20 @@ mod web {
             let spec = AppSpec::<State> {
                 fonts: FONTS,
                 families: FAMILIES,
+                setup: Some(setup),
                 poll: Some(poll_and_flush),
                 on_key: Some(muninn_ui::on_key),
                 ..AppSpec::new("Muninn", (1180.0, 780.0), init, view)
             };
             rune::run(spec);
         });
+    }
+
+    /// Hand the window's math client the runtime waker. The page's math
+    /// worker finishes off the UI thread and wakes this window; `poll` then
+    /// rebuilds the rows that waited on the render.
+    fn setup(state: &mut State, wake: rune::Waker) {
+        state.math.set_waker(wake);
     }
 
     /// The app's poll plus the vault's write-behind drain. Keeping the wrapper

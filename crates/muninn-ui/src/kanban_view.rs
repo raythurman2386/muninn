@@ -1056,8 +1056,9 @@ fn lanes(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
             let dates = dates.clone();
             let metadata_settings = metadata_settings.clone();
             let layout = layout.clone();
+            let key = format!("kanban-lane-{i}");
             rune::memo(
-                format!("kanban-lane-{i}"),
+                key.clone(),
                 (
                     rel,
                     kit,
@@ -1066,22 +1067,25 @@ fn lanes(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
                     card_key,
                     filter_hash,
                     find_hash,
+                    rune_kit::math::version(&key),
                 ),
                 move || {
                     // Parsed only when this memo is rebuilt, never on a hit.
-                    lane_column(
-                        s,
-                        k,
-                        i,
-                        lane,
-                        &DateContext {
-                            dates: &dates,
-                            today,
-                            note,
-                            metadata: &metadata_settings,
-                            layout: &layout,
-                        },
-                    )
+                    rune_kit::math::collect(&key, || {
+                        lane_column(
+                            s,
+                            k,
+                            i,
+                            lane,
+                            &DateContext {
+                                dates: &dates,
+                                today,
+                                note,
+                                metadata: &metadata_settings,
+                                layout: &layout,
+                            },
+                        )
+                    })
                 },
             )
         });

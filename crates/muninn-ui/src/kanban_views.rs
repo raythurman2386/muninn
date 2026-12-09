@@ -135,8 +135,9 @@ pub(crate) fn list(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
         }
         let selected = s.kanban_selected.filter(|(l, _)| *l == i).map(|(_, j)| j);
         let lane_ctx = ctx.clone();
+        let key = format!("kanban-list-lane-{i}");
         sections.push(rune::memo(
-            format!("kanban-list-lane-{i}"),
+            key.clone(),
             (
                 rel,
                 kit,
@@ -145,8 +146,9 @@ pub(crate) fn list(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
                 card_key,
                 filter_hash,
                 find_hash,
+                rune_kit::math::version(&key),
             ),
-            move || list_lane(s, k, &lane_ctx, i, lane),
+            move || rune_kit::math::collect(&key, || list_lane(s, k, &lane_ctx, i, lane)),
         ));
     }
     let content = if sections.is_empty() {
@@ -423,8 +425,9 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
         }
         let selected = s.kanban_selected.filter(|(l, _)| *l == i).map(|(_, j)| j);
         let lane_ctx = ctx.clone();
+        let key = format!("kanban-table-group-{i}");
         rows.push(rune::memo(
-            format!("kanban-table-group-{i}"),
+            key.clone(),
             (
                 rel,
                 kit,
@@ -433,8 +436,9 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
                 card_key,
                 filter_hash,
                 find_hash,
+                rune_kit::math::version(&key),
             ),
-            move || table_lane_group(s, k, &lane_ctx, i, lane),
+            move || rune_kit::math::collect(&key, || table_lane_group(s, k, &lane_ctx, i, lane)),
         ));
     }
     let content = if board.lanes().is_empty() {

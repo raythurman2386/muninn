@@ -32,6 +32,13 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return changed;
     }
     let mut changed = false;
+    // Math renders on a worker. The host's setup installed the waker that
+    // wakes this window, and `changed` is true only when a render actually
+    // finished since the last poll: then the rows that waited on it rebuild
+    // with the new `math::version` and the equation replaces its source.
+    if s.math.changed() {
+        changed = true;
+    }
     if maybe_notice_xkb_fallback(s) {
         changed = true;
     }
