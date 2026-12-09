@@ -87,6 +87,10 @@ pub struct StoreEntry {
     /// The final path segment as the store spells it.
     pub name: OsString,
     pub kind: EntryKind,
+    /// True when the entry itself is a symbolic link. The native store lists
+    /// links so the sync inventory can refuse them by name instead of silently
+    /// walking past them; the vault's scan and trash pass skip them.
+    pub symlink: bool,
 }
 
 /// The filesystem operations a vault performs.
@@ -245,12 +249,17 @@ impl VaultStore for FsStore {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            // A symbolic link is neither walked into nor counted: the existing
-            // callers used `file_type().is_dir()` / `is_file()`, which are both
-            // false for a link.
+            // A symbolic link is listed with its own flag, not followed. Its
+            // `kind` names what the link points at only for the caller's
+            // convenience; the inventory refuses it before using it. This is
+            // what lets the "a symlink fails the run" promise hold: dropping
+            // it here made the walk skip it without saying so.
+            let symlink = file_type.is_symlink();
             let kind = if file_type.is_dir() {
                 EntryKind::Dir
-            } else if file_type.is_file() {
+            } else if file_type.is_file() || symlink {
+                // A dangling link has no target type; the inventory sees the
+                // flag first, so File is a safe placeholder.
                 EntryKind::File
             } else {
                 continue;
@@ -259,6 +268,7 @@ impl VaultStore for FsStore {
                 path: entry.path(),
                 name: entry.file_name(),
                 kind,
+                symlink,
             });
         }
         Ok(entries)
@@ -761,6 +771,7 @@ impl VaultStore for MemoryStore {
                 path: self.root.join(display),
                 name: OsString::from(name),
                 kind: EntryKind::Dir,
+                symlink: false,
             });
         }
         for (child_key, file) in &entries.files {
@@ -775,6 +786,7 @@ impl VaultStore for MemoryStore {
                 path: self.root.join(&file.rel),
                 name: OsString::from(name),
                 kind: EntryKind::File,
+                symlink: false,
             });
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));

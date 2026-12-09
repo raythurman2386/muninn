@@ -180,12 +180,6 @@ pub fn run_sync_with_parts<T: HttpTransport, C: CredentialStore>(
     lease: &dyn SyncLease,
 ) -> Result<SyncReport, SyncError> {
     engine.cancel.check()?;
-    if let Some(journal) = Journal::load_from(home)?
-        && journal.needs_apply_resume()
-        && journal.operation_id == request.operation.as_str()
-    {
-        return resume_local(engine, request, vault, home, lease);
-    }
     let identity = inventory::vault_identity(vault)?;
     let _lease = lease.acquire(&identity)?;
     let inventory = inventory::inventory_with(vault, DEFAULT_LIMITS)?;
@@ -321,7 +315,7 @@ fn sync_round<T: HttpTransport, C: CredentialStore>(
     lease: &dyn SyncLease,
 ) -> Result<Round, SyncError> {
     let base = load_base(home, &request.binding, request.provider)?;
-    let fetched = fetch(engine, request, token, home)?;
+    let mut fetched = fetch(engine, request, token, inventory, home)?;
     let planned = plan(base.as_ref(), &inventory.snapshot, &fetched.snapshot);
     if let Some(report) = conflicts_or_desired(&planned, request, inventory, &fetched.snapshot)? {
         return Ok(Round::Done(report));
@@ -342,14 +336,13 @@ fn sync_round<T: HttpTransport, C: CredentialStore>(
     } else {
         (planned.desired.clone(), planned.tombstones.clone())
     };
-    let local_bytes = read_local_bytes(vault, &desired, &inventory.snapshot)?;
-    let remote_blobs = remote_bytes_for(engine, request, token, &fetched, &desired, inventory)?;
+    let local_bytes = read_local_bytes(vault, &desired, &inventory.snapshot, &fetched.snapshot)?;
+    let remote_blobs = remote_bytes_for(engine, token, &mut fetched, &desired, inventory)?;
     let head = match publish(
         engine,
         request,
         token,
         &fetched,
-        &remote_blobs,
         &desired,
         &tombstones,
         &local_bytes,
@@ -358,21 +351,39 @@ fn sync_round<T: HttpTransport, C: CredentialStore>(
         Err(error @ SyncError::ConflictRemote { .. }) => return Ok(Round::RemoteMoved(error)),
         Err(error) => return Err(error),
     };
+    // The cache is a fact about immutable manifests, so writing it before the
+    // local apply is safe: a failed apply only leaves a few entries that cost
+    // nothing. It includes the head this run just published.
+    match &fetched.anchor {
+        Anchor::GitHub { remote, .. } => save_sha_cache(home, remote, &local_bytes)?,
+        Anchor::Drive {
+            remote, parents, ..
+        } => save_drive_commits(
+            home,
+            remote,
+            &published_drive_commit(
+                request,
+                &desired,
+                &tombstones,
+                &head,
+                parents,
+                &remote.blob_ids,
+            ),
+        )?,
+        #[cfg(feature = "native")]
+        Anchor::Tailscale { .. } => {}
+    }
     apply_desired(
         request,
         inventory,
         &desired,
-        &remote_blobs,
-        &local_bytes,
+        remote_blobs,
         &head,
         vault,
         home,
         lease,
     )?;
     save_base(home, &request.binding, request.provider, &head, &desired)?;
-    if let Anchor::GitHub { remote, .. } = &fetched.anchor {
-        save_sha_cache(home, remote, &local_bytes)?;
-    }
     Journal::clear_from(home)?;
     Ok(Round::Done(SyncReport::Succeeded {
         head,
@@ -406,31 +417,92 @@ enum Anchor {
     },
 }
 
-/// Bytes for every file the apply step must write from the remote. GitHub
-/// reads skip blobs whose content is already known, so fetch any of those the
-/// plan now needs.
+/// Bytes for every file the apply step must write from the remote, plus any
+/// local bytes a publish still has to upload. GitHub reads skip blobs whose
+/// content is already known, so fetch any of those the plan now needs. Drive
+/// fetch also skips blobs whose hash is already local; this fills in the
+/// (usually conflict-copy) ones a plan still needs. The anchor's map is moved
+/// out, not cloned: the run holds one copy of each blob, not two.
 fn remote_bytes_for<T: HttpTransport, C: CredentialStore>(
     engine: &EngineParts<T, C>,
-    _request: &RunRequest,
     token: &TokenSet,
-    fetched: &Fetched,
+    fetched: &mut Fetched,
     desired: &Snapshot,
     inventory: &Inventory,
 ) -> Result<BTreeMap<ContentHash, Vec<u8>>, SyncError> {
-    let mut blobs = fetched.blobs.clone();
-    if let Anchor::GitHub { scope, remote } = &fetched.anchor {
-        let client = github_client(engine);
-        for (path, record) in &desired.files {
-            if inventory.snapshot.hash_of(path) == Some(record.hash)
-                || blobs.contains_key(&record.hash)
-            {
-                continue;
-            }
-            let bytes = client.blob_for_hash(scope, &token.access, remote, record.hash)?;
-            blobs.insert(record.hash, bytes);
+    let mut blobs = std::mem::take(&mut fetched.blobs);
+    match &fetched.anchor {
+        Anchor::GitHub { scope, remote } => {
+            fill_github_blobs(engine, token, scope, remote, desired, inventory, &mut blobs)?;
         }
+        Anchor::Drive { remote, .. } => {
+            fill_drive_blobs(engine, token, remote, desired, inventory, &mut blobs)?;
+        }
+        // The Tailscale fetch already hands over every head blob it needs.
+        #[cfg(feature = "native")]
+        Anchor::Tailscale { .. } => {}
     }
     Ok(blobs)
+}
+
+fn needs_blob(
+    path: &RelPath,
+    record: &FileRecord,
+    inventory: &Inventory,
+    blobs: &BTreeMap<ContentHash, Vec<u8>>,
+) -> bool {
+    inventory.snapshot.hash_of(path) != Some(record.hash) && !blobs.contains_key(&record.hash)
+}
+
+fn fill_github_blobs<T: HttpTransport, C: CredentialStore>(
+    engine: &EngineParts<T, C>,
+    token: &TokenSet,
+    scope: &GitHubScope,
+    remote: &crate::github::GitHubRemote,
+    desired: &Snapshot,
+    inventory: &Inventory,
+    blobs: &mut BTreeMap<ContentHash, Vec<u8>>,
+) -> Result<(), SyncError> {
+    let client = github_client(engine);
+    for (path, record) in &desired.files {
+        if !needs_blob(path, record, inventory, blobs) {
+            continue;
+        }
+        let bytes = client.blob_for_hash(scope, &token.access, remote, record.hash)?;
+        blobs.insert(record.hash, bytes);
+    }
+    Ok(())
+}
+
+fn fill_drive_blobs<T: HttpTransport, C: CredentialStore>(
+    engine: &EngineParts<T, C>,
+    token: &TokenSet,
+    remote: &drive::DriveRemote,
+    desired: &Snapshot,
+    inventory: &Inventory,
+    blobs: &mut BTreeMap<ContentHash, Vec<u8>>,
+) -> Result<(), SyncError> {
+    let client = drive_client(engine);
+    for (path, record) in &desired.files {
+        if !needs_blob(path, record, inventory, blobs) {
+            continue;
+        }
+        let hex = record.hash.to_hex();
+        let id = remote
+            .blob_ids
+            .get(&hex)
+            .ok_or_else(|| SyncError::Protocol {
+                detail: format!("Drive has no blob {hex} for {path}"),
+            })?;
+        let bytes = client.blob_by_id(id, &token.access)?;
+        if ContentHash::of(&bytes) != record.hash {
+            return Err(SyncError::Protocol {
+                detail: format!("drive blob {hex} does not match its bytes"),
+            });
+        }
+        blobs.insert(record.hash, bytes);
+    }
+    Ok(())
 }
 
 /// One choice per conflict: the explicit one if the request names it, else
@@ -472,119 +544,99 @@ fn conflicts_or_desired(
     Ok(None)
 }
 
-fn resume_local<T: HttpTransport, C: CredentialStore>(
-    _engine: &EngineParts<T, C>,
-    request: &RunRequest,
-    vault: &dyn VaultStore,
-    home: &dyn StateHome,
-    lease: &dyn SyncLease,
-) -> Result<SyncReport, SyncError> {
-    let identity = inventory::vault_identity(vault)?;
-    let _lease = lease.acquire(&identity)?;
-    let prepared = load_prepared(home)?;
-    let outcome = apply_plan_with(
-        vault,
-        home,
-        &ApplyRequest {
-            root: request.root.clone(),
-            state_dir: request.state_dir.clone(),
-            journal: Journal::load_from(home)?.unwrap_or(prepared.journal),
-            writes: prepared.writes,
-            deletes: prepared.deletes,
-            protected: request.protected.clone(),
-            fault_after_checkpoint: None,
-            fault_after_files: None,
-        },
-    )?;
-    if outcome != ApplyOutcome::Applied {
-        return Err(SyncError::InjectedFault {
-            at: "resume".to_owned(),
-        });
-    }
-    save_base(
-        home,
-        &request.binding,
-        request.provider,
-        &prepared.head,
-        &prepared.desired,
-    )?;
-    Journal::clear_from(home)?;
-    Ok(SyncReport::Succeeded {
-        head: prepared.head,
-        exclusions: Vec::new(),
-        conflict_copies: Vec::new(),
-    })
-}
-
-struct Prepared {
-    journal: Journal,
-    writes: Vec<ApplyWrite>,
-    deletes: Vec<ApplyDelete>,
-    head: String,
-    desired: Snapshot,
-}
-
 fn fetch<T: HttpTransport, C: CredentialStore>(
+    engine: &EngineParts<T, C>,
+    request: &RunRequest,
+    token: &TokenSet,
+    inventory: &Inventory,
+    home: &dyn StateHome,
+) -> Result<Fetched, SyncError> {
+    match request.provider {
+        ProviderKind::GitHub => fetch_github(engine, request, token, home),
+        ProviderKind::GoogleDrive => fetch_drive(engine, request, token, inventory, home),
+        #[cfg(feature = "native")]
+        ProviderKind::Tailscale => fetch_tailnet(engine, request, token),
+        #[cfg(not(feature = "native"))]
+        ProviderKind::Tailscale => Err(unsupported_provider(request.provider)),
+    }
+}
+
+fn fetch_github<T: HttpTransport, C: CredentialStore>(
     engine: &EngineParts<T, C>,
     request: &RunRequest,
     token: &TokenSet,
     home: &dyn StateHome,
 ) -> Result<Fetched, SyncError> {
-    match request.provider {
-        ProviderKind::GitHub => {
-            let scope = request.github.clone().ok_or_else(|| SyncError::Config {
-                detail: "GitHub scope is missing".to_owned(),
-            })?;
-            let client = github_client(engine);
-            let known = load_sha_cache(home);
-            let remote = client.fetch_cached(&scope, &token.access, &known)?;
-            Ok(Fetched {
-                conflict_copies: Vec::new(),
-                snapshot: remote.snapshot.clone(),
-                blobs: remote.blobs.clone(),
-                anchor: Anchor::GitHub { scope, remote },
-            })
-        }
-        ProviderKind::GoogleDrive => {
-            let scope = request.drive.clone().ok_or_else(|| SyncError::Config {
-                detail: "Drive folder is missing".to_owned(),
-            })?;
-            let client = drive_client(engine);
-            let remote = client.fetch(&scope, &token.access)?;
-            // Heads that disagree merge with conflict copies, so the store
-            // never stays stuck on them.
-            let merged = drive::merge_heads(&remote)?;
-            Ok(Fetched {
-                conflict_copies: merged.conflict_copies,
-                snapshot: merged.snapshot,
-                blobs: remote.blobs.clone(),
-                anchor: Anchor::Drive {
-                    scope,
-                    parents: merged.parents,
-                    remote,
-                },
-            })
-        }
-        #[cfg(feature = "native")]
-        ProviderKind::Tailscale => {
-            let scope = tailnet_scope(request)?;
-            let remote = with_tailnet_store(engine, &scope, token, tailnet::fetch)?;
-            let merged = drive::merge_heads(&remote)?;
-            // The heads this run planned against. Publish names exactly these
-            // as parents, so the host refuses the commit if it moved.
-            Ok(Fetched {
-                conflict_copies: merged.conflict_copies,
-                snapshot: merged.snapshot,
-                blobs: remote.blobs,
-                anchor: Anchor::Tailscale {
-                    scope,
-                    parents: merged.parents,
-                },
-            })
-        }
-        #[cfg(not(feature = "native"))]
-        ProviderKind::Tailscale => Err(unsupported_provider(request.provider)),
-    }
+    let scope = request.github.clone().ok_or_else(|| SyncError::Config {
+        detail: "GitHub scope is missing".to_owned(),
+    })?;
+    let client = github_client(engine);
+    let remote = client.fetch_cached(&scope, &token.access, &load_sha_cache(home))?;
+    Ok(Fetched {
+        conflict_copies: Vec::new(),
+        snapshot: remote.snapshot.clone(),
+        blobs: remote.blobs.clone(),
+        anchor: Anchor::GitHub { scope, remote },
+    })
+}
+
+fn fetch_drive<T: HttpTransport, C: CredentialStore>(
+    engine: &EngineParts<T, C>,
+    request: &RunRequest,
+    token: &TokenSet,
+    inventory: &Inventory,
+    home: &dyn StateHome,
+) -> Result<Fetched, SyncError> {
+    let scope = request.drive.clone().ok_or_else(|| SyncError::Config {
+        detail: "Drive folder is missing".to_owned(),
+    })?;
+    let known: BTreeSet<ContentHash> = inventory
+        .snapshot
+        .files
+        .values()
+        .map(|record| record.hash)
+        .collect();
+    let remote = drive_client(engine).fetch_with(
+        &scope,
+        &token.access,
+        &known,
+        &load_drive_commits(home),
+    )?;
+    // Heads that disagree merge with conflict copies, so the store never stays
+    // stuck on them.
+    let merged = drive::merge_heads(&remote)?;
+    Ok(Fetched {
+        conflict_copies: merged.conflict_copies,
+        snapshot: merged.snapshot,
+        blobs: remote.blobs.clone(),
+        anchor: Anchor::Drive {
+            scope,
+            parents: merged.parents,
+            remote,
+        },
+    })
+}
+
+#[cfg(feature = "native")]
+fn fetch_tailnet<T: HttpTransport, C: CredentialStore>(
+    engine: &EngineParts<T, C>,
+    request: &RunRequest,
+    token: &TokenSet,
+) -> Result<Fetched, SyncError> {
+    let scope = tailnet_scope(request)?;
+    let remote = with_tailnet_store(engine, &scope, token, tailnet::fetch)?;
+    let merged = drive::merge_heads(&remote)?;
+    // The heads this run planned against. Publish names exactly these as
+    // parents, so the host refuses the commit if it moved.
+    Ok(Fetched {
+        conflict_copies: merged.conflict_copies,
+        snapshot: merged.snapshot,
+        blobs: remote.blobs,
+        anchor: Anchor::Tailscale {
+            scope,
+            parents: merged.parents,
+        },
+    })
 }
 
 #[cfg(feature = "native")]
@@ -627,7 +679,6 @@ fn publish<T: HttpTransport, C: CredentialStore>(
     request: &RunRequest,
     token: &TokenSet,
     fetched: &Fetched,
-    _remote_blobs: &BTreeMap<ContentHash, Vec<u8>>,
     desired: &Snapshot,
     tombstones: &[Tombstone],
     local_bytes: &BTreeMap<RelPath, Vec<u8>>,
@@ -692,8 +743,7 @@ fn apply_desired(
     request: &RunRequest,
     inventory: &Inventory,
     desired: &Snapshot,
-    remote_blobs: &BTreeMap<ContentHash, Vec<u8>>,
-    local_bytes: &BTreeMap<RelPath, Vec<u8>>,
+    remote_blobs: BTreeMap<ContentHash, Vec<u8>>,
     head: &str,
     vault: &dyn VaultStore,
     home: &dyn StateHome,
@@ -706,10 +756,13 @@ fn apply_desired(
         if current == Some(record.hash) {
             continue;
         }
-        let bytes = local_bytes
-            .get(path)
+        // Local bytes are never a write source here: a path whose local hash
+        // already equals the desired hash was skipped above. Anything written
+        // is a pull. Several paths can share one content hash, so borrow the
+        // blob instead of removing it on the first path that needs it.
+        let bytes = remote_blobs
+            .get(&record.hash)
             .cloned()
-            .or_else(|| remote_blobs.get(&record.hash).cloned())
             .ok_or_else(|| SyncError::Protocol {
                 detail: format!("no bytes to write for {path}"),
             })?;
@@ -769,20 +822,40 @@ fn apply_desired(
             at: "apply".to_owned(),
         });
     }
+    clear_run_artifacts(home)?;
     Ok(())
+}
+
+/// Remove the bytes a run staged and the preimages it checkpointed once its
+/// apply succeeded. A no-op run still clears artifacts a crashed earlier run
+/// left behind. Removal is idempotent at the [`StateHome`] seam.
+fn clear_run_artifacts(home: &dyn StateHome) -> Result<(), SyncError> {
+    for prefix in ["staged/", "checkpoints/"] {
+        for key in home.list(prefix) {
+            home.remove(&key).map_err(SyncError::io)?;
+        }
+    }
+    home.remove(state_home::PREPARED).map_err(SyncError::io)
 }
 
 fn read_local_bytes(
     store: &dyn VaultStore,
     desired: &Snapshot,
     local: &Snapshot,
+    remote: &Snapshot,
 ) -> Result<BTreeMap<RelPath, Vec<u8>>, SyncError> {
+    // Only bytes the remote does not already hold have to be uploaded. A
+    // no-op plan (desired == local == remote) reads nothing; a pushed edit
+    // reads that file once; a rename reuses the remote blob under the new path.
+    let remote_hashes: BTreeSet<ContentHash> =
+        remote.files.values().map(|record| record.hash).collect();
     let mut out = BTreeMap::new();
     for (path, record) in &desired.files {
-        if local.hash_of(path) == Some(record.hash) {
-            let bytes = inventory::read_tracked_file(store, path, DEFAULT_LIMITS.max_file_bytes)?;
-            out.insert(path.clone(), bytes);
+        if local.hash_of(path) != Some(record.hash) || remote_hashes.contains(&record.hash) {
+            continue;
         }
+        let bytes = inventory::read_tracked_file(store, path, DEFAULT_LIMITS.max_file_bytes)?;
+        out.insert(path.clone(), bytes);
     }
     Ok(out)
 }
@@ -1011,8 +1084,103 @@ fn save_sha_cache(
             serde_json::Value::String(ContentHash::of(bytes).to_hex()),
         );
     }
-    let json = serde_json::json!({ "schema": SCHEMA_VERSION, "entries": entries });
-    home.put(state_home::SHA_CACHE, json.to_string().as_bytes())
+    put_state_json(home, state_home::SHA_CACHE, "entries", entries)
+}
+
+/// Parsed Drive commit manifests keyed by immutable id. A corrupt or
+/// old-schema cache is ignored: every entry is re-downloaded instead.
+fn load_drive_commits(home: &dyn StateHome) -> BTreeMap<String, crate::drive::DriveCommitDoc> {
+    #[derive(serde::Deserialize)]
+    struct Cache {
+        schema: u32,
+        commits: BTreeMap<String, crate::drive::DriveCommitDoc>,
+    }
+    let Some(bytes) = home.get(state_home::DRIVE_COMMITS) else {
+        return BTreeMap::new();
+    };
+    let Ok(cache) = serde_json::from_slice::<Cache>(&bytes) else {
+        return BTreeMap::new();
+    };
+    if cache.schema != SCHEMA_VERSION {
+        return BTreeMap::new();
+    }
+    cache.commits
+}
+
+/// The manifest this run published, for the commit cache. Blob ids are the
+/// remote's own file ids where it already listed one; the cache only feeds the
+/// merge (path, hash, size), never a blob download by id.
+fn published_drive_commit(
+    request: &RunRequest,
+    desired: &Snapshot,
+    tombstones: &[Tombstone],
+    head: &str,
+    parents: &[String],
+    blob_ids: &BTreeMap<String, String>,
+) -> crate::drive::DriveCommitDoc {
+    crate::drive::DriveCommitDoc {
+        id: head.to_owned(),
+        parents: parents.to_vec(),
+        operation_id: request.operation.as_str().to_owned(),
+        entries: desired
+            .files
+            .iter()
+            .map(|(path, record)| {
+                let sha = record.hash.to_hex();
+                crate::drive::DriveEntryDoc {
+                    path: path.to_string(),
+                    sha256: sha.clone(),
+                    size: record.size,
+                    blob_id: blob_ids.get(&sha).cloned().unwrap_or_default(),
+                }
+            })
+            .collect(),
+        tombstones: tombstones
+            .iter()
+            .map(|tomb| crate::drive::DriveTombstoneDoc {
+                path: tomb.path.to_string(),
+                base_sha256: tomb.base_hash.to_hex(),
+            })
+            .collect(),
+    }
+}
+
+/// Replace the cache with exactly the commits the store lists, plus the head
+/// just published (which the next listing will include). Manifests are
+/// immutable, so a hit saves a download and its parse; a miss is only slower.
+fn save_drive_commits(
+    home: &dyn StateHome,
+    remote: &crate::drive::DriveRemote,
+    head: &crate::drive::DriveCommitDoc,
+) -> Result<(), SyncError> {
+    let mut commits = serde_json::Map::new();
+    for (id, doc) in &remote.commits {
+        commits.insert(
+            id.clone(),
+            serde_json::to_value(doc).map_err(|error| SyncError::Journal {
+                detail: error.to_string(),
+            })?,
+        );
+    }
+    if !remote.commits.contains_key(&head.id) {
+        commits.insert(
+            head.id.clone(),
+            serde_json::to_value(head).map_err(|error| SyncError::Journal {
+                detail: error.to_string(),
+            })?,
+        );
+    }
+    put_state_json(home, state_home::DRIVE_COMMITS, "commits", commits)
+}
+
+fn put_state_json(
+    home: &dyn StateHome,
+    key: &str,
+    field: &str,
+    entries: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), SyncError> {
+    let json = serde_json::json!({ "schema": SCHEMA_VERSION, field: entries });
+    home.put(key, json.to_string().as_bytes())
         .map_err(SyncError::io)
 }
 
@@ -1062,102 +1230,6 @@ fn store_prepared(
         .map_err(SyncError::io)
 }
 
-fn load_prepared(home: &dyn StateHome) -> Result<Prepared, SyncError> {
-    let bytes = home
-        .get(state_home::PREPARED)
-        .ok_or_else(|| SyncError::Journal {
-            detail: "prepared apply state is missing".to_owned(),
-        })?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| SyncError::Journal {
-        detail: "prepared apply state is corrupt".to_owned(),
-    })?;
-    let json: serde_json::Value = serde_json::from_str(text).map_err(|_| SyncError::Journal {
-        detail: "prepared apply state is corrupt".to_owned(),
-    })?;
-    let mut writes = Vec::new();
-    for item in json
-        .get("writes")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-    {
-        let path = RelPath::parse(
-            item.get("path")
-                .and_then(|value| value.as_str())
-                .unwrap_or(""),
-        )?;
-        let file = item
-            .get("file")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let bytes = home
-            .get(file)
-            .ok_or_else(|| SyncError::io(format!("staged bytes for {path} are missing")))?;
-        let before = item
-            .get("before")
-            .and_then(|value| value.as_str())
-            .map(ContentHash::parse)
-            .transpose()?;
-        writes.push(ApplyWrite {
-            path,
-            before,
-            after: ContentHash::of(&bytes),
-            bytes,
-        });
-    }
-    let mut deletes = Vec::new();
-    for item in json
-        .get("deletes")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-    {
-        deletes.push(ApplyDelete {
-            path: RelPath::parse(
-                item.get("path")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or(""),
-            )?,
-            before: ContentHash::parse(
-                item.get("before")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or(""),
-            )?,
-        });
-    }
-    let mut desired = Snapshot::default();
-    for (path, hash) in json
-        .get("entries")
-        .and_then(|value| value.as_object())
-        .into_iter()
-        .flatten()
-    {
-        let rel = RelPath::parse(path)?;
-        desired.files.insert(
-            rel.clone(),
-            FileRecord {
-                hash: ContentHash::parse(hash.as_str().unwrap_or(""))?,
-                size: 0,
-                kind: FileKind::of_name(rel.file_name()),
-            },
-        );
-    }
-    let journal = Journal::load_from(home)?.ok_or_else(|| SyncError::Journal {
-        detail: "journal disappeared before resume".to_owned(),
-    })?;
-    Ok(Prepared {
-        journal,
-        writes,
-        deletes,
-        head: json
-            .get("head")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .to_owned(),
-        desired,
-    })
-}
-
 #[cfg(feature = "native")]
 pub fn disconnect<C: CredentialStore>(store: &C, key: &CredentialKey) -> Result<(), SyncError> {
     store.delete(key)
@@ -1169,4 +1241,135 @@ pub fn disconnect<C: CredentialStore>(store: &C, key: &CredentialKey) -> Result<
 #[cfg(feature = "native")]
 pub fn production_sleeper() -> Box<dyn Sleeper> {
     Box::new(crate::http::RealSleeper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use muninn_core::{MemoryStore, StoreEntry, StoreMeta};
+
+    /// Delegates to a memory store and counts the vault bytes it hands back.
+    struct CountingStore {
+        inner: MemoryStore,
+        reads: AtomicUsize,
+    }
+
+    impl CountingStore {
+        fn new() -> Self {
+            Self {
+                inner: MemoryStore::new("/Muninn sample"),
+                reads: AtomicUsize::new(0),
+            }
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+
+    impl VaultStore for CountingStore {
+        fn root(&self) -> &std::path::Path {
+            self.inner.root()
+        }
+        fn read_to_string(&self, path: &std::path::Path) -> std::io::Result<String> {
+            self.inner.read_to_string(path)
+        }
+        fn read_bytes(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            VaultStore::read_bytes(&self.inner, path)
+        }
+        fn write_atomic(&self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.inner.write_atomic(path, bytes)
+        }
+        fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+            self.inner.remove_file(path)
+        }
+        fn create_dir(&self, path: &std::path::Path) -> std::io::Result<()> {
+            self.inner.create_dir(path)
+        }
+        fn create_dir_all(&self, path: &std::path::Path) -> std::io::Result<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn remove_dir(&self, path: &std::path::Path) -> std::io::Result<()> {
+            self.inner.remove_dir(path)
+        }
+        fn remove_dir_all(&self, path: &std::path::Path) -> std::io::Result<()> {
+            self.inner.remove_dir_all(path)
+        }
+        fn read_dir(&self, path: &std::path::Path) -> std::io::Result<Vec<StoreEntry>> {
+            self.inner.read_dir(path)
+        }
+        fn metadata(&self, path: &std::path::Path) -> std::io::Result<StoreMeta> {
+            self.inner.metadata(path)
+        }
+        fn symlink_metadata(&self, path: &std::path::Path) -> std::io::Result<StoreMeta> {
+            self.inner.symlink_metadata(path)
+        }
+        fn same_file(&self, a: &std::path::Path, b: &std::path::Path) -> bool {
+            self.inner.same_file(a, b)
+        }
+        fn canonicalize(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+            self.inner.canonicalize(path)
+        }
+    }
+
+    #[test]
+    fn a_no_op_plan_reads_no_local_bytes() {
+        let store = CountingStore::new();
+        store.inner.put_file("a.md", b"same");
+        store.inner.put_file("notes/b.md", b"nested");
+        let mut local = Snapshot::default();
+        for (path, bytes) in [("a.md", &b"same"[..]), ("notes/b.md", &b"nested"[..])] {
+            let rel = RelPath::parse(path).unwrap();
+            local.files.insert(
+                rel.clone(),
+                FileRecord {
+                    hash: ContentHash::of(bytes),
+                    size: bytes.len() as u64,
+                    kind: FileKind::of_name(rel.file_name()),
+                },
+            );
+        }
+        let bytes = read_local_bytes(&store, &local, &local, &local).unwrap();
+        assert!(bytes.is_empty());
+        assert_eq!(store.reads(), 0, "a no-op sync must not read file bytes");
+    }
+
+    #[test]
+    fn only_a_path_the_remote_lacks_is_read() {
+        let store = CountingStore::new();
+        store.inner.put_file("a.md", b"same");
+        store.inner.put_file("new.md", b"only here");
+        let mut local = Snapshot::default();
+        for (path, bytes) in [("a.md", &b"same"[..]), ("new.md", &b"only here"[..])] {
+            let rel = RelPath::parse(path).unwrap();
+            local.files.insert(
+                rel.clone(),
+                FileRecord {
+                    hash: ContentHash::of(bytes),
+                    size: bytes.len() as u64,
+                    kind: FileKind::of_name(rel.file_name()),
+                },
+            );
+        }
+        let mut remote = Snapshot::default();
+        let rel = RelPath::parse("a.md").unwrap();
+        remote.files.insert(
+            rel.clone(),
+            FileRecord {
+                hash: ContentHash::of(b"same"),
+                size: 4,
+                kind: FileKind::of_name(rel.file_name()),
+            },
+        );
+        let bytes = read_local_bytes(&store, &local, &local, &remote).unwrap();
+        assert_eq!(bytes.len(), 1);
+        assert_eq!(bytes[&RelPath::parse("new.md").unwrap()], b"only here");
+        assert_eq!(store.reads(), 1);
+    }
 }

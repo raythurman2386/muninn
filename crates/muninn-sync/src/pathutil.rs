@@ -57,7 +57,10 @@ impl RelativePath {
     }
 
     /// Case-folded NFC key for collision checks. Rust's `to_lowercase` is the
-    /// Unicode lowercase mapping, which is what we compare across devices.
+    /// Unicode *lowercase mapping*, not full case folding: it catches the
+    /// ordinary per-character case pairs two devices disagree on, but not every
+    /// multi-character fold (for example ß). That is enough for the collision
+    /// guard; it is not a general case-insensitive comparison.
     #[must_use]
     pub fn fold_key(&self) -> String {
         self.0.to_lowercase()
@@ -130,23 +133,14 @@ fn validate(raw: &str) -> Result<(), SyncError> {
         validate_component(raw, part)?;
     }
     // `Path` components catch any remaining `.` / `..` / prefix the string
-    // scan missed, including redundant separators.
+    // scan missed, including redundant separators. A normal component needs no
+    // further check; anything else is not a portable relative path.
     let path = Path::new(raw);
     for component in path.components() {
-        match component {
-            Component::Normal(name) => {
-                let text = name.to_string_lossy();
-                if text != *parts.iter().find(|part| *part == &text).unwrap_or(&"") {
-                    // Fall through to the explicit checks below when the
-                    // component simply matches. A mismatch means the OS parser
-                    // rewrote the path.
-                }
-            }
-            _ => {
-                return Err(SyncError::Path {
-                    detail: format!("{raw} is not a portable relative path"),
-                });
-            }
+        if !matches!(component, Component::Normal(_)) {
+            return Err(SyncError::Path {
+                detail: format!("{raw} is not a portable relative path"),
+            });
         }
     }
     if path.components().count() != parts.len() {
@@ -158,60 +152,27 @@ fn validate(raw: &str) -> Result<(), SyncError> {
 }
 
 fn validate_component(full: &str, part: &str) -> Result<(), SyncError> {
-    if part.is_empty() || part == "." || part == ".." {
-        return Err(SyncError::Path {
-            detail: format!("{full} contains an empty, '.' or '..' segment"),
-        });
-    }
-    if part.ends_with(' ') || part.ends_with('.') {
-        return Err(SyncError::Path {
-            detail: format!("{full} has a segment ending in a space or dot"),
-        });
-    }
-    if part.contains(':')
-        || part.contains('*')
-        || part.contains('?')
-        || part.contains('"')
-        || part.contains('<')
-        || part.contains('>')
-        || part.contains('|')
-    {
-        return Err(SyncError::Path {
-            detail: format!("{full} contains a character that is not portable"),
-        });
-    }
-    let stem = part.split('.').next().unwrap_or(part);
-    let reserved = matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    );
-    if reserved {
-        return Err(SyncError::Path {
-            detail: format!("{full} uses a reserved device name"),
-        });
-    }
-    Ok(())
+    let Some(error) = muninn_core::portable::component_error(part) else {
+        return Ok(());
+    };
+    let detail = match error {
+        muninn_core::portable::NameError::Segment => {
+            format!("{full} contains an empty, '.' or '..' segment")
+        }
+        muninn_core::portable::NameError::TrailingDotOrSpace => {
+            format!("{full} has a segment ending in a space or dot")
+        }
+        muninn_core::portable::NameError::ForbiddenCharacter => {
+            format!("{full} contains a character that is not portable")
+        }
+        muninn_core::portable::NameError::ControlCharacter => {
+            format!("{full} contains a control character")
+        }
+        muninn_core::portable::NameError::ReservedDeviceName => {
+            format!("{full} uses a reserved device name")
+        }
+    };
+    Err(SyncError::Path { detail })
 }
 
 #[cfg(test)]

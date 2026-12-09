@@ -36,7 +36,7 @@ on #240.
 | `muninn-i18n` | **clean**, zero dependencies and pure data, enforced by `xtask wasm-check` in CI |
 | `muninn-import` | one dependency (`anydoc`); needs a check, likely gateable |
 | `muninn-ui` | ~21 of ~52 modules touch fs / clock / threads (see the boundary) |
-| `muninn-sync` | hard-native: blocking `reqwest`, `keyring`, loopback auth, Tailnet host |
+| `muninn-sync` | the default `native` feature is hard-native (blocking `reqwest`, `keyring`, loopback auth, Tailnet host); the `web` feature compiles the engine, GitHub/Drive clients, credential contract and state keys for wasm32 |
 
 `muninn-core` has ~137 filesystem call sites and five clock reads
 (`SystemTime`/`Instant`). All of them sit behind `Vault::load` /

@@ -81,7 +81,7 @@ impl CredentialStore for MemoryCredentialStore {
         self.entries
             .lock()
             .expect("credential lock")
-            .insert(key.account(), token.to_store_json());
+            .insert(key.account(), token.to_store_json().to_string());
         Ok(())
     }
 

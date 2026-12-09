@@ -220,7 +220,7 @@ fn switching_scope_glides_to_the_new_fit() {
     let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("a usable viewport");
     let from = (rt.state.cam.pan(), rt.state.cam.zoom());
     assert!(
-        (from.0[0] - want.pan[0]).abs() > 1.0 || (from.1 - want.zoom).abs() > 0.01,
+        (from.0[0] - want.pan()[0]).abs() > 1.0 || (from.1 - want.zoom()).abs() > 0.01,
         "Global and Local fit differently in this vault"
     );
 
@@ -238,7 +238,7 @@ fn switching_scope_glides_to_the_new_fit() {
     let first = (rt.state.cam.pan(), rt.state.cam.zoom());
     assert_ne!(first, from, "the scope switch must start moving the camera");
     assert!(
-        (first.0[0] - want.pan[0]).abs() > 1.0 || (first.1 - want.zoom).abs() > 0.01,
+        (first.0[0] - want.pan()[0]).abs() > 1.0 || (first.1 - want.zoom()).abs() > 0.01,
         "the scope switch must not land the camera in one frame"
     );
 
@@ -256,12 +256,12 @@ fn switching_scope_glides_to_the_new_fit() {
     let bounds = rt.state.graph.bounds(&local).expect("local bounds");
     let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("a usable viewport");
     assert!(
-        (rt.state.cam.pan()[0] - want.pan[0]).abs() < 1.0
-            && (rt.state.cam.pan()[1] - want.pan[1]).abs() < 1.0
-            && (rt.state.cam.zoom() - want.zoom).abs() < 0.005,
+        (rt.state.cam.pan()[0] - want.pan()[0]).abs() < 1.0
+            && (rt.state.cam.pan()[1] - want.pan()[1]).abs() < 1.0
+            && (rt.state.cam.zoom() - want.zoom()).abs() < 0.005,
         "the camera must ease into the Local fit: {:?} vs {:?}",
         (rt.state.cam.pan(), rt.state.cam.zoom()),
-        (want.pan, want.zoom)
+        (want.pan(), want.zoom())
     );
     assert!(!rt.state.camera_gliding());
 }

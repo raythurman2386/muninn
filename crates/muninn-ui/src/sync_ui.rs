@@ -706,7 +706,13 @@ impl State {
         }
         let binding_id = BindingId::fresh();
         let key = if hosting {
-            muninn_sync::new_shared_key()
+            match muninn_sync::new_shared_key() {
+                Ok(key) => key,
+                Err(error) => {
+                    self.sync_ui.status = sync_error_text(&error);
+                    return;
+                }
+            }
         } else {
             Secret::new(self.sync_ui.tailnet_key.text.trim())
         };
@@ -835,7 +841,13 @@ impl State {
             }
         };
         let token = TokenSet {
-            access: muninn_sync::new_shared_key(),
+            access: match muninn_sync::new_shared_key() {
+                Ok(key) => key,
+                Err(error) => {
+                    self.sync_ui.status = sync_error_text(&error);
+                    return;
+                }
+            },
             refresh: None,
             expires_unix_ms: None,
             account: String::new(),
@@ -981,19 +993,39 @@ impl State {
 
     pub fn poll_sync(&mut self) -> bool {
         let mut pending = Vec::new();
+        let mut disconnected = false;
         if let Some(inbox) = self.sync_ui.inbox.as_ref() {
-            while let Ok(message) = inbox.try_recv() {
-                pending.push(message);
+            loop {
+                match inbox.try_recv() {
+                    Ok(message) => pending.push(message),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
             }
         } else {
             return false;
         }
         if pending.is_empty() {
-            return false;
+            if !disconnected {
+                return false;
+            }
+            // The worker vanished without a message (a panic or a killed
+            // thread). Free the slot and leave the UI idle instead of looking
+            // "running" forever; Sync now starts a fresh run.
+            self.sync_ui.inbox = None;
+            self.sync_ui.phase = SyncPhase::Idle;
+            self.sync_ui.status = t(TextKey::SyncWebErrorWorker).to_owned();
+            return true;
         }
         for message in pending {
             match message {
                 SyncMessage::Finished(result) => {
+                    // The finished message is terminal; drop the receiver so a
+                    // later disconnect is not mistaken for a second failure.
+                    self.sync_ui.inbox = None;
                     self.sync_ui.phase = SyncPhase::Idle;
                     self.finish_sync(result);
                 }
@@ -1118,6 +1150,25 @@ mod tests {
         Key as TextKey, connected_as, last_sync, sign_in_failed, t, tailnet_hosting,
     };
     use std::fs;
+
+    /// A worker that panics or is killed closes its channel without a
+    /// `Finished` message. `poll_sync` must leave the phase Idle (so Sync Now
+    /// is usable again) and say the worker stopped, not look "running" forever.
+    #[test]
+    fn a_disconnected_sync_worker_returns_the_ui_to_idle() {
+        let (mut state, root) = temp_state("sync-disconnect");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        state.sync_ui.inbox = Some(receiver);
+        state.sync_ui.phase = super::SyncPhase::Running;
+        drop(sender);
+
+        assert!(state.poll_sync(), "the disconnect is a change to report");
+        assert_eq!(state.sync_ui.phase, super::SyncPhase::Idle);
+        assert!(state.sync_ui.inbox.is_none(), "the slot is freed");
+        assert_eq!(state.sync_ui.status, t(TextKey::SyncWebErrorWorker));
+        assert!(!state.poll_sync(), "nothing more to poll");
+        remove_temp(&root);
+    }
 
     /// Leaving the Sync tab drops typing focus from every sync field and
     /// hides a revealed host key, as leaving the Vaults tab does for the
@@ -1803,7 +1854,7 @@ mod tests {
                     binding: muninn_sync::BindingId::parse(&host.binding_id).unwrap(),
                 },
                 &muninn_sync::TokenSet {
-                    access: muninn_sync::new_shared_key(),
+                    access: muninn_sync::new_shared_key().unwrap(),
                     refresh: None,
                     expires_unix_ms: None,
                     account: String::new(),

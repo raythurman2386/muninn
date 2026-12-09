@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::SyncError;
 
@@ -90,17 +90,21 @@ impl fmt::Debug for TokenSet {
 
 impl TokenSet {
     /// JSON for the credential store. Callers must not write this string to
-    /// settings, the vault, or a log.
+    /// settings, the vault, or a log. The returned buffer is wiped on drop;
+    /// a caller that must hand an owned `String` to a store keeps that copy's
+    /// lifetime its own responsibility.
     #[must_use]
-    pub fn to_store_json(&self) -> String {
+    pub fn to_store_json(&self) -> Zeroizing<String> {
         let refresh = self.refresh.as_ref().map(Secret::expose);
-        serde_json::json!({
-            "access_token": self.access.expose(),
-            "refresh_token": refresh,
-            "expires_unix_ms": self.expires_unix_ms,
-            "account": self.account,
-        })
-        .to_string()
+        Zeroizing::new(
+            serde_json::json!({
+                "access_token": self.access.expose(),
+                "refresh_token": refresh,
+                "expires_unix_ms": self.expires_unix_ms,
+                "account": self.account,
+            })
+            .to_string(),
+        )
     }
 
     pub fn from_store_json(text: &str) -> Result<Self, SyncError> {

@@ -38,16 +38,16 @@
 //!   worker is terminated mid-run, the state written by *that run* is lost
 //!   (the previous flush's files remain). Native's journal-before-apply
 //!   barrier is therefore weaker here; a later slice can narrow the window by
-//!   pre-opening handles for the four fixed keys (`base.json`, `journal.json`,
-//!   `prepared.json`, `github-blob-cache.json`), whose names are known when the
-//!   home opens.
+//!   pre-opening handles for the five fixed keys (`base.json`, `journal.json`,
+//!   `prepared.json`, `github-blob-cache.json`, `drive-commits.json`), whose
+//!   names are known when the home opens.
 //! - this is not a filesystem transaction and does not make the vault apply
 //!   atomic. The vault's own store owns that problem.
 //!
 //! Nothing else may touch this directory. It is host state (base, journal,
-//! prepared list, sha cache, staged bytes, checkpoints), not a vault folder,
-//! and it sits beside `muninn-vault/` and `muninn-state/` rather than inside
-//! either.
+//! prepared list, sha and commit caches, staged bytes, checkpoints), not a vault
+//! folder, and it sits beside `muninn-vault/` and `muninn-state/` rather than
+//! inside either.
 
 use std::sync::Arc;
 

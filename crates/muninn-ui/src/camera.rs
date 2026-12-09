@@ -31,12 +31,12 @@ impl Camera {
 
     #[must_use]
     pub fn pan(&self) -> [f32; 2] {
-        self.inner.pan
+        self.inner.pan()
     }
 
     #[must_use]
     pub fn zoom(&self) -> f32 {
-        self.inner.zoom
+        self.inner.zoom()
     }
 
     /// The pure camera, for a glide's start or target.
@@ -76,8 +76,8 @@ impl Camera {
     }
 
     fn sync(&mut self) {
-        self.live_pan.set(self.inner.pan);
-        self.live_zoom.set(self.inner.zoom);
+        self.live_pan.set(self.inner.pan());
+        self.live_zoom.set(self.inner.zoom());
     }
 }
 
@@ -151,16 +151,16 @@ impl CameraGlide {
             return (self.to, true);
         }
         let t = elapsed as f32;
-        let (x, _) = self.spring.sample(self.from.pan[0], 0.0, self.to.pan[0], t);
-        let (y, _) = self.spring.sample(self.from.pan[1], 0.0, self.to.pan[1], t);
-        let (zoom, _) = self.spring.sample(self.from.zoom, 0.0, self.to.zoom, t);
-        (
-            GraphCamera {
-                pan: [x, y],
-                zoom: zoom.clamp(0.18, 2.4),
-            },
-            false,
-        )
+        let (x, _) = self
+            .spring
+            .sample(self.from.pan()[0], 0.0, self.to.pan()[0], t);
+        let (y, _) = self
+            .spring
+            .sample(self.from.pan()[1], 0.0, self.to.pan()[1], t);
+        let (zoom, _) = self.spring.sample(self.from.zoom(), 0.0, self.to.zoom(), t);
+        let mut camera = GraphCamera::new();
+        camera.set([x, y], zoom);
+        (camera, false)
     }
 }
 
@@ -179,20 +179,20 @@ mod tests {
         let (first, done) = glide.sample(10.0 + 1.0 / 60.0);
         assert!(!done);
         assert!(
-            first.pan[0] > 0.0 && first.pan[0] < 400.0,
+            first.pan()[0] > 0.0 && first.pan()[0] < 400.0,
             "{:?}",
-            first.pan
+            first.pan()
         );
-        assert!(first.zoom > 1.0 && first.zoom < 1.6, "{}", first.zoom);
+        assert!(first.zoom() > 1.0 && first.zoom() < 1.6, "{}", first.zoom());
 
         let (middle, done) = glide.sample(10.0 + 0.2);
         assert!(!done);
-        assert!(middle.pan[0] > first.pan[0], "{:?}", middle.pan);
+        assert!(middle.pan()[0] > first.pan()[0], "{:?}", middle.pan());
 
         let (landed, done) = glide.sample(10.0 + CameraGlide::DURATION);
         assert!(done);
-        assert_eq!(landed.pan, [400.0, 220.0]);
-        assert_eq!(landed.zoom, 1.6);
+        assert_eq!(landed.pan(), [400.0, 220.0]);
+        assert_eq!(landed.zoom(), 1.6);
     }
 
     #[test]
@@ -204,8 +204,8 @@ mod tests {
         let two = CameraGlide::new(from, to, 0.0);
         for frame in 1..=30 {
             let t = f64::from(frame) / 60.0;
-            assert_eq!(one.sample(t).0.pan, two.sample(t).0.pan);
-            assert_eq!(one.sample(t).0.zoom, two.sample(t).0.zoom);
+            assert_eq!(one.sample(t).0.pan(), two.sample(t).0.pan());
+            assert_eq!(one.sample(t).0.zoom(), two.sample(t).0.zoom());
         }
     }
 }

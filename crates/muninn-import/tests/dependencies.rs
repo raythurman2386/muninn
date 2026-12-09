@@ -24,13 +24,24 @@ const HTTP_CLIENTS: &[&str] = &[
 
 fn metadata() -> String {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = Command::new(cargo)
-        // No `--offline`: metadata resolves every platform's dependencies, and
-        // CI's cache may not hold a Windows-only crate on Linux (#189 CI).
-        .args(["metadata", "--format-version", "1", "--locked"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("run cargo metadata");
+    let args = ["metadata", "--format-version", "1", "--locked"];
+    let run = |offline: bool| {
+        let mut command = Command::new(&cargo);
+        command.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
+        if offline {
+            command.arg("--offline");
+        }
+        command.output().expect("run cargo metadata")
+    };
+    // Prefer the local cache: metadata needs every platform's dependency, and
+    // a warm cache resolves it without touching the network. Fall back only
+    // when a Windows-only crate is missing here (#189 CI).
+    let offline = run(true);
+    let output = if offline.status.success() {
+        offline
+    } else {
+        run(false)
+    };
     assert!(
         output.status.success(),
         "cargo metadata failed: {}",

@@ -660,6 +660,49 @@ fn drive_pagination_concurrent_heads_and_traversal() {
     assert!(matches!(error, SyncError::Path { .. }), "{error}");
 }
 
+/// A second no-op run downloads neither the blobs the vault already holds nor
+/// the commit manifests the state home already parsed. This is the O(history ×
+/// vault) → O(changes) half of the Drive cost.
+#[test]
+fn drive_no_op_run_reuses_local_blobs_and_parsed_commits() {
+    let drive = Arc::new(Mutex::new(DriveStore::default()));
+    let server = drive_server(Arc::clone(&drive));
+    let (credentials, binding) = connected(ProviderKind::GoogleDrive);
+    let engine = github_engine(&server, &credentials);
+    let run = |vault: &TestVault, operation: &str| {
+        succeeded(
+            run_sync(
+                &engine,
+                &vault.request(ProviderKind::GoogleDrive, &binding, operation),
+            )
+            .unwrap(),
+        );
+    };
+
+    let first = TestVault::new("drive-cache-a");
+    std::fs::write(first.root.join("a.md"), "hello").unwrap();
+    run(&first, "d21e000000000001");
+
+    let second = TestVault::new("drive-cache-b");
+    run(&second, "d21e000000000002");
+    assert_eq!(second.read("a.md").as_deref(), Some("hello"));
+    {
+        let mut drive = drive.lock().unwrap();
+        drive.blob_downloads = 0;
+        drive.commit_downloads = 0;
+    }
+    run(&second, "d21e000000000003");
+    let drive = drive.lock().unwrap();
+    assert_eq!(
+        drive.blob_downloads, 0,
+        "the local vault already has the blob"
+    );
+    assert_eq!(
+        drive.commit_downloads, 0,
+        "the parsed commit manifest came from the state cache"
+    );
+}
+
 fn drive_engine<'a>(
     server: &ScriptedServer,
     credentials: &'a MemoryCredentialStore,
@@ -1042,7 +1085,7 @@ fn drive_writer_that_lands_during_blob_upload_is_merged_not_forked() {
 
 #[test]
 fn drive_oauth_state_and_scope_are_checked() {
-    let pkce = drive::new_pkce("http://127.0.0.1:9/callback");
+    let pkce = drive::new_pkce("http://127.0.0.1:9/callback").unwrap();
     let ok = drive::parse_oauth_redirect(
         &format!("code=abc&state={}&scope={}", pkce.state, drive::DRIVE_SCOPE),
         &pkce.state,
@@ -1329,11 +1372,13 @@ fn the_engine_runs_against_a_memory_vault_and_memory_state() {
     assert!(!pulled.exists(&pulled.root().join(".secret")));
 }
 
-/// A published run whose apply never started resumes entirely in memory: the
-/// engine reads the journal and prepared list from the state home, writes the
-/// staged bytes into the memory vault, and takes the lease again.
+/// A crashed run's journal and staged bytes are not resumed on the next run.
+/// The next Sync Now inventories the vault and plans from the remote again;
+/// the stale artifacts are cleared after that apply succeeds. (`resume_apply`
+/// remains available to direct callers, but no host reaches the engine's old
+/// operation-id resume path.)
 #[test]
-fn a_memory_run_resumes_a_published_apply_without_a_filesystem() {
+fn a_stale_published_journal_is_replanned_not_resumed() {
     let server = git_server(Arc::new(Mutex::new(git_store())));
     let (credentials, binding) = connected(ProviderKind::GitHub);
     let engine = github_engine(&server, &credentials);
@@ -1349,7 +1394,7 @@ fn a_memory_run_resumes_a_published_apply_without_a_filesystem() {
         "run_id": "abcde00000000020",
         "operation_id": operation.as_str(),
         "binding_id": binding.as_str(),
-        "vault_identity": "unused-on-resume",
+        "vault_identity": "stale",
         "provider": "github",
         "phase": "published",
         "remote_head": "head",
@@ -1389,14 +1434,118 @@ fn a_memory_run_resumes_a_published_apply_without_a_filesystem() {
     let report =
         crate::engine::run_sync_with_parts(&engine, &request, &vault, &home, &lease).unwrap();
     assert!(matches!(report, SyncReport::Succeeded { .. }));
-    assert_eq!(vault.read_bytes("a.md"), Some(bytes));
     assert_eq!(
-        lease.acquisitions.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the resume takes the lease too"
+        vault.read_bytes("a.md"),
+        None,
+        "the stale staged bytes are not written by the next run"
     );
     assert!(home.get("journal.json").is_none(), "the journal is cleared");
+    assert!(
+        home.get("staged/a.md").is_none(),
+        "staged bytes are cleared after the successful apply"
+    );
+    assert!(home.get("prepared.json").is_none());
     assert!(home.get("base.json").is_some(), "the base is saved");
+}
+
+/// A pull writes staged bytes and a checkpoint preimage, then removes both once
+/// the apply succeeds; only the journal, base and caches remain.
+#[test]
+fn a_successful_pull_cleans_staged_bytes_and_checkpoints() {
+    let server = git_server(Arc::new(Mutex::new(git_store())));
+    let (credentials, binding) = connected(ProviderKind::GitHub);
+    let engine = github_engine(&server, &credentials);
+
+    let writer = muninn_core::MemoryStore::new("/Writer");
+    let writer_home = muninn_core::MemoryStateHome::new();
+    let reader = muninn_core::MemoryStore::new("/Reader");
+    let reader_home = muninn_core::MemoryStateHome::new();
+    let lease = Arc::new(CountingLease::default());
+    let run = |vault: &dyn muninn_core::VaultStore,
+               home: &muninn_core::MemoryStateHome,
+               operation: &str| {
+        let request = RunRequest {
+            root: std::path::PathBuf::from(vault.root()),
+            state_dir: std::path::PathBuf::new(),
+            binding: binding.clone(),
+            provider: ProviderKind::GitHub,
+            github: Some(scope()),
+            drive: None,
+            tailnet: None,
+            operation: OperationId::parse(operation).unwrap(),
+            protected: Default::default(),
+            resolutions: Vec::new(),
+            default_resolution: None,
+        };
+        crate::engine::run_sync_with_parts(&engine, &request, vault, home, &lease).unwrap()
+    };
+
+    writer.put_file("a.md", b"one");
+    succeeded(run(&writer, &writer_home, "c1ea000000000001"));
+    succeeded(run(&reader, &reader_home, "c1ea000000000002"));
+    assert_eq!(reader.read_bytes("a.md"), Some(b"one".to_vec()));
+
+    writer.put_file("a.md", b"two");
+    succeeded(run(&writer, &writer_home, "c1ea000000000003"));
+    succeeded(run(&reader, &reader_home, "c1ea000000000004"));
+    assert_eq!(reader.read_bytes("a.md"), Some(b"two".to_vec()));
+
+    for home in [&writer_home, &reader_home] {
+        assert!(home.list("staged/").is_empty(), "staged bytes are cleaned");
+        assert!(
+            home.list("checkpoints/").is_empty(),
+            "checkpoint preimages are cleaned"
+        );
+        assert!(home.get("prepared.json").is_none());
+        assert!(home.get("journal.json").is_none());
+        assert!(home.get("base.json").is_some());
+    }
+}
+
+/// Two paths with identical bytes share one content hash. A pull must write
+/// both; consuming the blob on the first path used to fail the whole run.
+#[test]
+fn a_pull_writes_every_path_that_shares_a_content_hash() {
+    let server = git_server(Arc::new(Mutex::new(git_store())));
+    let (credentials, binding) = connected(ProviderKind::GitHub);
+    let engine = github_engine(&server, &credentials);
+
+    let writer = muninn_core::MemoryStore::new("/Writer");
+    let writer_home = muninn_core::MemoryStateHome::new();
+    let reader = muninn_core::MemoryStore::new("/Reader");
+    let reader_home = muninn_core::MemoryStateHome::new();
+    let lease = Arc::new(CountingLease::default());
+    let run = |vault: &dyn muninn_core::VaultStore,
+               home: &muninn_core::MemoryStateHome,
+               operation: &str| {
+        let request = RunRequest {
+            root: std::path::PathBuf::from(vault.root()),
+            state_dir: std::path::PathBuf::new(),
+            binding: binding.clone(),
+            provider: ProviderKind::GitHub,
+            github: Some(scope()),
+            drive: None,
+            tailnet: None,
+            operation: OperationId::parse(operation).unwrap(),
+            protected: Default::default(),
+            resolutions: Vec::new(),
+            default_resolution: None,
+        };
+        crate::engine::run_sync_with_parts(&engine, &request, vault, home, &lease).unwrap()
+    };
+
+    writer.put_file("empty-a.md", b"");
+    writer.put_file("empty-b.md", b"");
+    writer.put_file("copy-a.md", b"same bytes");
+    writer.put_file("copy-b.md", b"same bytes");
+    succeeded(run(&writer, &writer_home, "c1ea000000000011"));
+    succeeded(run(&reader, &reader_home, "c1ea000000000012"));
+
+    for path in ["empty-a.md", "empty-b.md", "copy-a.md", "copy-b.md"] {
+        assert!(reader.read_bytes(path).is_some(), "{path} was pulled");
+    }
+    assert_eq!(reader.read_bytes("empty-a.md"), Some(Vec::new()));
+    assert_eq!(reader.read_bytes("copy-b.md"), Some(b"same bytes".to_vec()));
 }
 
 fn github_engine<'a>(
@@ -1659,6 +1808,8 @@ struct DriveStore {
     /// Land `pending` while the next blob upload completes.
     race_at_blob_upload: bool,
     commit_lists: u32,
+    blob_downloads: u32,
+    commit_downloads: u32,
     /// Status and body for a POST /token refresh.
     token_reply: Option<(u16, Value)>,
     refreshes: u32,
@@ -1707,13 +1858,23 @@ fn drive_server(store: Arc<Mutex<DriveStore>>) -> ScriptedServer {
         }
         if request.method == "GET" && request.path.contains("alt=media") {
             let id = request.path.split('/').nth(4).unwrap_or("").split('?').next().unwrap_or("");
-            let Some(file) = drive.files.iter().find(|file| file.id == id) else {
+            let found = drive
+                .files
+                .iter()
+                .find(|file| file.id == id)
+                .map(|file| (file.role.clone(), file.bytes.clone()));
+            let Some((role, bytes)) = found else {
                 return json_reply(404, json!({"error": {"message": "not found"}}));
             };
+            match role.as_deref() {
+                Some("blob") => drive.blob_downloads += 1,
+                Some("commit") => drive.commit_downloads += 1,
+                _ => {}
+            }
             return ScriptedReply::Response {
                 status: 200,
                 headers: vec![("content-type".to_owned(), "application/octet-stream".to_owned())],
-                body: file.bytes.clone(),
+                body: bytes,
             };
         }
         if request.method == "GET" && request.path.contains("/drive/v3/files?") {
@@ -2190,7 +2351,7 @@ fn drive_store_lives_in_app_data_and_store_names_do_not_mix() {
     assert!(roots.iter().any(|root| root.name == "muninn-sync-Notes"));
     drop(store);
 
-    let pkce = drive::new_pkce("http://127.0.0.1:9/callback");
+    let pkce = drive::new_pkce("http://127.0.0.1:9/callback").unwrap();
     let url = client
         .authorization_url("client.apps.googleusercontent.com", &pkce)
         .unwrap();

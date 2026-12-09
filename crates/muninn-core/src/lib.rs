@@ -21,6 +21,7 @@ mod host_process;
 mod kanban;
 mod note;
 mod note_lock;
+pub mod portable;
 mod preview;
 mod search;
 mod state_home;

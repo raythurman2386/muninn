@@ -19,6 +19,10 @@ needs a device or a further slice. It is a status document, not a promise.
 | #394 | `feat/android-authorization-client` | Stage 9a: Play services `AuthorizationClient` bridge and a zeroizing token holder |
 | #395 | `feat/android-drive-access-token` | Stage 9b (stacked on #394): access-token-only Connect and renewal, redirect path removed, authorization states rendered, docs settled |
 
+The research/shell stack merged as #366; the Drive stages merged as #395, with
+the sign-in-error and release follow-ups landed as #398 and #399. The PR column
+keeps the original branch numbers so the individual slices remain traceable.
+
 ## Comfort criteria (from `04-mobile-ux-requirements.md`)
 
 | ID | Criterion | Status |

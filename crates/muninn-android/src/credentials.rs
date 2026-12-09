@@ -130,7 +130,7 @@ impl AndroidCredentialStore {
     }
 
     fn seal(&self, key: &CredentialKey, token: &TokenSet) -> Result<Vec<u8>, SyncError> {
-        let plaintext = Zeroizing::new(token.to_store_json());
+        let plaintext = token.to_store_json();
         let mut nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce)
             .map_err(|_| credentials_error("the OS random source is unavailable"))?;

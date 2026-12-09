@@ -1316,29 +1316,29 @@ impl Vault {
     /// folder that resolves outside the vault (a symlink) is refused.
     pub(crate) fn new_file_dir(&self, folder: &str) -> io::Result<PathBuf> {
         let dir = folder_dir(&self.root, folder);
+        self.require_inside(&dir)?;
+        self.store.create_dir_all(&dir)?;
+        // And again once it exists, in case a part changed in between.
+        self.require_inside(&dir)?;
+        Ok(dir)
+    }
+
+    /// Refuse a path whose deepest existing ancestor resolves outside the
+    /// vault. A link out of the vault must not get folders created on the far
+    /// side, and a folder or rename must not read or write through it.
+    fn require_inside(&self, path: &Path) -> io::Result<()> {
         let root = self.store.canonicalize(&self.root)?;
-        let outside = || {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                muninn_i18n::outside_vault(dir.display()),
-            )
-        };
-        // Check containment before making any folder: the deepest part of
-        // `dir` that exists must resolve inside the vault, or a link out of
-        // it would get new folders created on the far side.
-        let existing = dir
+        let existing = path
             .ancestors()
             .find(|ancestor| self.store.exists(ancestor))
             .unwrap_or(&self.root);
         if !self.store.canonicalize(existing)?.starts_with(&root) {
-            return Err(outside());
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                muninn_i18n::outside_vault(path.display()),
+            ));
         }
-        self.store.create_dir_all(&dir)?;
-        // And again once it exists, in case a part changed in between.
-        if !self.store.canonicalize(&dir)?.starts_with(&root) {
-            return Err(outside());
-        }
-        Ok(dir)
+        Ok(())
     }
 
     /// Board rename: rename the board at `path` to `new_name` in its own
@@ -1799,7 +1799,11 @@ impl Vault {
             ));
         }
         let parent_dir = folder_dir(&self.root, parent);
+        // Same containment rule as a new note or board: never create through a
+        // link that escapes the vault, and re-check after every folder made.
+        self.require_inside(&parent_dir)?;
         self.store.create_dir_all(&parent_dir)?;
+        self.require_inside(&parent_dir)?;
         let dir = parent_dir.join(name.clone());
         if self.store.exists(&dir) {
             return Err(io::Error::new(
@@ -1843,6 +1847,11 @@ impl Vault {
         let (parent, _old) = folder.rsplit_once('/').unwrap_or(("", folder));
         let source = folder_dir(&self.root, folder);
         let parent_dir = folder_dir(&self.root, parent);
+        // Both ends are checked before the move: the source itself must resolve
+        // inside the vault (a folder link out of it is refused), and the target
+        // parent must too, or the rename would land outside.
+        self.require_inside(&source)?;
+        self.require_inside(&parent_dir)?;
         let target = parent_dir.join(name);
         if target == source {
             return Ok(target);
@@ -2182,6 +2191,12 @@ pub(crate) fn walk(
         if entry.name.to_string_lossy().starts_with('.') {
             continue;
         }
+        // The native store now lists links (so sync can refuse them); the
+        // vault scan and trash budget keep their historical posture and skip
+        // them rather than reading through a name that may leave the vault.
+        if entry.symlink {
+            continue;
+        }
         if entry.kind == crate::store::EntryKind::Dir {
             if let Ok(rel) = entry.path.strip_prefix(root) {
                 dirs.push(rel.to_string_lossy().replace('\\', "/"));
@@ -2206,6 +2221,9 @@ fn trash_usage(store: &dyn VaultStore, dir: &Path) -> (usize, u64) {
     let mut files = 0;
     let mut bytes = 0;
     for entry in entries {
+        if entry.symlink {
+            continue;
+        }
         if entry.kind == crate::store::EntryKind::Dir {
             let (nested_files, nested_bytes) = trash_usage(store, &entry.path);
             files += nested_files;
@@ -2271,13 +2289,18 @@ pub fn board_name(input: &str) -> io::Result<String> {
     if name.ends_with('.') {
         return invalid(muninn_i18n::t(muninn_i18n::Key::CoreBoardNameTrailingDot));
     }
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
+    if crate::portable::reserved_device_name(name) {
         return invalid(muninn_i18n::t(muninn_i18n::Key::CoreBoardNameReserved));
+    }
+    if let Some(reason) = crate::portable::component_error(name) {
+        // The checks above keep their existing, more specific copy; this is the
+        // shared table's backstop for a rule added there later.
+        return invalid(match reason {
+            crate::portable::NameError::ReservedDeviceName => {
+                muninn_i18n::t(muninn_i18n::Key::CoreBoardNameReserved)
+            }
+            _ => muninn_i18n::t(muninn_i18n::Key::CoreBoardNameForbidden),
+        });
     }
     Ok(name.to_owned())
 }
@@ -2285,21 +2308,8 @@ pub fn board_name(input: &str) -> io::Result<String> {
 /// Sanitise a single folder segment: like a title, but an empty result stays
 /// empty so callers can reject it instead of silently inventing a name.
 fn sanitise_folder_name(name: &str) -> String {
-    let mut name: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    while name.ends_with('.') || name.ends_with(' ') {
-        name.pop();
-    }
-    if name == "." || name == ".." || name.starts_with('.') {
+    let name = crate::portable::sanitise_component(name);
+    if name.starts_with('.') {
         return String::new();
     }
     name
@@ -2897,6 +2907,59 @@ mod tests {
         assert!(v.delete_folder("projects/alpha").is_err());
         assert!(v.delete_folder("").is_err());
         assert!(v.rename_folder("", "x").is_err());
+    }
+
+    #[test]
+    fn note_and_folder_names_are_rewritten_into_the_portable_table() {
+        let tmp = TempVault::new(&[]);
+        let mut v = tmp.load();
+        // CON is a Windows device name; NFD café must be written as NFC; a
+        // control character must not reach the filesystem. These used to be
+        // accepted by the sanitizer and then rejected by the sync inventory
+        // for the whole vault.
+        let cases = [
+            ("CON", "CON-"),
+            ("cafe\u{0301}", "café"),
+            ("tab\there", "tab-here"),
+        ];
+        for (input, stem) in cases {
+            assert!(
+                v.create_note(input)
+                    .unwrap()
+                    .ends_with(format!("{stem}.md")),
+                "note {input:?}"
+            );
+            assert!(
+                v.create_folder("", input).unwrap().ends_with(stem),
+                "folder {input:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_create_and_rename_refuse_a_link_out_of_the_vault() {
+        let tmp = TempVault::new(&[]);
+        let outside = TempVault::new(&[]);
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("Link")).unwrap();
+        let mut v = tmp.load();
+        let err = v.create_folder("Link", "New").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            fs::read_dir(outside.path()).unwrap().next().is_none(),
+            "nothing written outside"
+        );
+
+        // Renaming the link itself, or a folder reached through it, is refused.
+        for (folder, new_name) in [("Link", "Moved"), ("Link/Child", "Moved")] {
+            let err = v.rename_folder(folder, new_name).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{folder} -> {new_name}"
+            );
+        }
+        assert!(!outside.path().join("Moved").exists());
     }
 }
 

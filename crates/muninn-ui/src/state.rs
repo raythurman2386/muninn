@@ -4177,12 +4177,12 @@ impl State {
     /// which lets `refit` follow a settling layout without restarting.
     fn ease_camera_to(&mut self, target: GraphCamera) {
         let current = self.cam.inner();
-        let still = (current.pan[0] - target.pan[0]).abs() < 0.5
-            && (current.pan[1] - target.pan[1]).abs() < 0.5
-            && (current.zoom - target.zoom).abs() < 0.005;
+        let still = (current.pan()[0] - target.pan()[0]).abs() < 0.5
+            && (current.pan()[1] - target.pan()[1]).abs() < 0.5
+            && (current.zoom() - target.zoom()).abs() < 0.005;
         if self.reduced_motion() || self.mode != Mode::Graph || still {
             self.camera_glide = None;
-            self.cam.set(target.pan, target.zoom);
+            self.cam.set(target.pan(), target.zoom());
         } else if let Some(glide) = &mut self.camera_glide {
             glide.retarget(target);
         } else {
@@ -4206,13 +4206,13 @@ impl State {
             let target = glide.target();
             self.camera_glide = None;
             let before = (self.cam.pan(), self.cam.zoom());
-            self.cam.set(target.pan, target.zoom);
+            self.cam.set(target.pan(), target.zoom());
             let after = (self.cam.pan(), self.cam.zoom());
             return camera_moved(before, after);
         }
         let (next, done) = glide.advance(self.now);
         let before = (self.cam.pan(), self.cam.zoom());
-        self.cam.set(next.pan, next.zoom);
+        self.cam.set(next.pan(), next.zoom());
         if done {
             self.camera_glide = None;
         } else {
@@ -7845,9 +7845,9 @@ fn camera_moved(before: ([f32; 2], f32), after: ([f32; 2], f32)) -> bool {
 
 /// Whether two poses are the same within sub-pixel travel tolerance.
 fn same_camera(a: GraphCamera, b: GraphCamera) -> bool {
-    (a.pan[0] - b.pan[0]).abs() < 0.01
-        && (a.pan[1] - b.pan[1]).abs() < 0.01
-        && (a.zoom - b.zoom).abs() < 0.0001
+    (a.pan()[0] - b.pan()[0]).abs() < 0.01
+        && (a.pan()[1] - b.pan()[1]).abs() < 0.01
+        && (a.zoom() - b.zoom()).abs() < 0.0001
 }
 
 /// DES-03: whether `MUNINN_REDUCED_MOTION` asks for the reduced-motion mode.

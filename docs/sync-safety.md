@@ -5,15 +5,20 @@
 - The first bind cannot delete. Later deletes require a complete base snapshot
   and a complete remote listing.
 - Before a local file is replaced, its previous bytes are copied to the sync
-  checkpoint directory outside the vault. The note trash budget does not prune
-  those copies.
+  checkpoint directory outside the vault. Staged bytes, checkpoints and the
+  prepared list are run state: a successful apply removes all three, so they
+  never accumulate. A crashed run leaves them for the next run, which plans
+  again from the vault and the remote.
 - Each file is written to a temporary sibling, fsynced, and renamed. On Unix the
   rename replaces the destination. On Windows the previous file is moved aside
-  first; the journal can finish that sequence after a crash.
+  first; a crash mid-sequence is repaired by the next run's plan, not by
+  resuming the old journal. `apply_plan`/`resume_apply` remain available to
+  direct callers, but the app's next Sync Now does not resume an old operation.
 - A dirty editor buffer blocks Sync Now. Autosave and the metadata watcher do
   not run while a sync is applying, so they do not observe half a batch.
-- Paths are opened without following symlinks. A symlink inside the synced
-  tree fails the run.
+- Paths are opened without following symlinks. The native store lists a symlink
+  so the inventory refuses it by name; a symlink anywhere in the synced tree
+  fails the run instead of being silently skipped.
 - Remote concurrency: every publish names exactly the remote state its plan
   read. GitHub ref updates send `force: false` with that commit as parent; a
   422 is replanned from a fresh read, never re-parented. Drive commits are

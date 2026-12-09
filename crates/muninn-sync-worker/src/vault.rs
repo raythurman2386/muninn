@@ -571,6 +571,7 @@ impl VaultStore for WorkerVaultStore {
                     path: self.root.join(dir),
                     name: name.into(),
                     kind: EntryKind::Dir,
+                    symlink: false,
                 });
             }
         }
@@ -580,6 +581,7 @@ impl VaultStore for WorkerVaultStore {
                     path: self.root.join(key),
                     name: name.into(),
                     kind: EntryKind::File,
+                    symlink: false,
                 });
             }
         }

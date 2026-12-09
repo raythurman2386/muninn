@@ -10,7 +10,8 @@
 //! # Why a typed catalog
 //!
 //! Text is looked up by [`Key`], a `Copy` enum, not by a string id. Each
-//! language catalog is an exhaustive `match` (`en_us`, `es_es`, `fr_fr`), so
+//! language catalog is an exhaustive `match` (`en_us`, `es_es`, `fr_fr`,
+//! `de_de`, `pt_br`), so
 //! adding a key without text fails `cargo check`; a runtime string lookup
 //! would only fail when the message was drawn. Every function here returns
 //! `&'static str` or an owned `String`, so a migrated call site keeps today's
