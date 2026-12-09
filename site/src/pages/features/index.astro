@@ -1,6 +1,6 @@
 ---
-// /features/: one section per mode, plus sync, tray, and accessibility.
-// Board and Kanban link out to their deep pages for the loops.
+// /features/: one section per mode, plus document import, locked notes, sync,
+// tray, and accessibility. Board and Kanban link out to their deep pages.
 import Base from '../../layouts/Base.astro';
 import Header from '../../components/Header.astro';
 import Footer from '../../components/Footer.astro';
@@ -14,9 +14,9 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
 ---
 <Base
   title="Features — Muninn"
-  description="Muninn’s modes: Write, Read, Graph, Board, and Kanban, plus a per-note password lock, optional sync, a tray icon, and reduced motion. Every note is a file in a folder you choose."
+  description="Muninn’s modes: Write, Read, Graph, Board, and Kanban, plus document import, a per-note password lock, optional sync, a tray icon, and reduced motion. Every note is a file in a folder you choose."
   ogTitle="Features — Muninn"
-  ogDescription="Notes, Board, Kanban, the knowledge graph, and per-note locks."
+  ogDescription="Notes, Board, Kanban, the knowledge graph, document import, and per-note locks."
   ogImage={OG.features.image}
   ogImageAlt={OG.features.alt}
 >
@@ -26,7 +26,7 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
   <main id="main" class="features-page">
     <div class="wrap">
       <h1>Features</h1>
-      <p class="lede">Five modes on the same vault, plus a per-note password lock. Write, Read, and Graph for a note, Board for an <code>.excalidraw</code> whiteboard, and Kanban for a kanban note. Sync, the tray, and reduced motion stay out of the way until you want them.</p>
+      <p class="lede">Five modes on the same vault, plus document import and a per-note password lock. Write, Read, and Graph for a note, Board for an <code>.excalidraw</code> whiteboard, and Kanban for a kanban note. Sync, the tray, and reduced motion stay out of the way until you want them.</p>
       <nav aria-label="On this page">
         <ul class="feature-toc">
           <li><a href="#write">Write</a></li>
@@ -35,6 +35,7 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
           <li><a href="#local-graph">Local graph</a></li>
           <li><a href="#board">Board</a></li>
           <li><a href="#kanban">Kanban</a></li>
+          <li><a href="#import">Document import</a></li>
           <li><a href="#locked-notes">Locked notes</a></li>
           <li><a href="#sync">Sync</a></li>
           <li><a href="#tray">Tray</a></li>
@@ -151,6 +152,14 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
       </figure>
     </article>
 
+    <article class="feature-section wrap" id="import">
+      <div class="feature-prose">
+        <h2>Document import</h2>
+        <p>Turn a Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, or text-based PDF file into a new Markdown note in the current folder. Use the sidebar’s import icon, <kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd>, <strong>Import document</strong> in the command palette, or drop the file on the window.</p>
+        <p>The converted images and the original document stay beside the note. Conversion runs on your machine: nothing is uploaded, there is no account, and there is no OCR, so a scanned PDF reports the pages that need text recognition. Document import is desktop-only.</p>
+      </div>
+    </article>
+
     <article class="feature-section wrap" id="locked-notes">
       <div class="feature-prose">
         <h2>Locked notes</h2>
@@ -164,7 +173,7 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
     <article class="feature-section wrap" id="sync">
       <div class="feature-prose">
         <h2>Sync</h2>
-        <p>Off until you connect Google Drive, a GitHub repository, or a device on your Tailscale network. There is no Muninn account. See <a href="/privacy/">Privacy</a> for what that means.</p>
+        <p>Off until you connect Google Drive, a GitHub repository, or a device on your Tailscale network. The desktop app offers all three; the browser build syncs through Google Drive or a GitHub personal access token. There is no Muninn account. See <a href="/privacy/">Privacy</a> for what that means.</p>
       </div>
     </article>
 
