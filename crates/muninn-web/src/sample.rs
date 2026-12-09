@@ -4,7 +4,7 @@
 //! reads the browser vault from OPFS. The list is also the fallback when OPFS
 //! cannot be mounted at all, so the demo still renders read-only.
 //!
-//! The sample is the repository's `vault/` folder verbatim (17 Markdown notes
+//! The sample is the repository's `vault/` folder verbatim (18 Markdown notes
 //! plus one `.excalidraw`). `Vault::from_sources` indexes `.md` notes and
 //! seeds every non-note source into its memory store (slice 6a), so Board
 //! mode lists the embedded board. In slice 6b the board is read through the
@@ -78,6 +78,10 @@ pub const SAMPLE_SOURCES: &[NoteSource<'static>] = &[
         bytes: include_bytes!("../../../vault/Reading List.md"),
     },
     NoteSource {
+        rel: "Rich Markdown.md",
+        bytes: include_bytes!("../../../vault/Rich Markdown.md"),
+    },
+    NoteSource {
         rel: "Scratchpad.md",
         bytes: include_bytes!("../../../vault/Scratchpad.md"),
     },
@@ -110,7 +114,7 @@ mod tests {
     fn the_sample_vault_indexes_and_its_links_resolve() {
         let vault = Vault::from_sources(SAMPLE_ROOT, SAMPLE_SOURCES);
         assert_eq!(vault.root, std::path::Path::new(SAMPLE_ROOT));
-        assert_eq!(vault.notes.len(), 17);
+        assert_eq!(vault.notes.len(), 18);
         assert_eq!(vault.skipped_count(), 0);
         // Every note lives at the root, so the folder list is just the root.
         assert_eq!(vault.dirs, [String::new()]);
