@@ -1092,6 +1092,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::WebVaultNoLock => {
             "Read-only: this browser has no Web Locks, so a second tab could write over this one."
         }
+        Key::WebVaultCannotSave => {
+            "This browser cannot save edits because it has no OPFS writable-file support. Open Muninn in a current browser or use the desktop app."
+        }
         Key::WebExportUnavailable => "Export is unavailable until browser storage opens.",
         Key::WebExportFailed => "The vault could not be exported.",
         Key::WebExportDone => "Vault export downloaded.",

@@ -27,6 +27,7 @@ function kindLabel(kind: string, name: string): string {
   if (kind === 'deb') return 'Download .deb';
   if (name.endsWith('.zip')) return 'Download .zip';
   if (name.endsWith('.tar.gz') || name.endsWith('.tgz')) return 'Download .tar.gz';
+  if (name.toLowerCase().endsWith('.msix')) return 'Download .msix';
   if (name.toLowerCase().endsWith('.appimage')) return 'Download AppImage';
   return 'Download';
 }
@@ -62,7 +63,8 @@ function kindLabel(kind: string, name: string): string {
           On a system that is too old, or on any other platform, <a href={SOURCE_URL}>build from source</a>.
         </p>
         <p class="callout">
-          <strong>These builds are not signed by Apple, Microsoft, or a Linux distribution.</strong>{' '}macOS Gatekeeper and Windows SmartScreen may warn on the first open.
+          <strong>These direct downloads are not signed by Apple, Microsoft, or a Linux distribution.</strong>{' '}macOS Gatekeeper and Windows SmartScreen may warn on the first open.
+          The Microsoft Store install above is the signed, auto-updating option.
           The <code>checksums.txt</code> file is signed with Sigstore (cosign) by the Muninn release workflow; the commands below check that signature.
         </p>
       </div>

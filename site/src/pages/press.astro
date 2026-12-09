@@ -12,6 +12,18 @@ import '../styles/pages.css';
 const latest = await getEntry('releases', 'latest');
 if (!latest) throw new Error('The releases loader did not produce a latest entry.');
 const versionLabel = latest.data.tag;
+// The platform matrix follows the assets in the current release, so a new or
+// removed architecture is reflected here without a hand edit.
+const platformSummary = (() => {
+  const groups = new Map<string, string[]>();
+  for (const card of latest.data.cards) {
+    const label = (card.archLabel || card.arch).replace(/\s+only$/i, '');
+    const labels = groups.get(card.title) ?? [];
+    if (label && !labels.includes(label)) labels.push(label);
+    groups.set(card.title, labels);
+  }
+  return [...groups].map(([title, labels]) => `${title} (${labels.join(' and ')})`).join(', ');
+})();
 const releaseUrl = latest.data.htmlUrl;
 const sourceUrl = 'https://github.com/raythurman2386/muninn';
 const licenseUrl = 'https://github.com/raythurman2386/muninn/blob/main/LICENSE';
@@ -77,7 +89,7 @@ const shots = [
         <dt>License</dt>
         <dd><a href={licenseUrl}>MIT</a></dd>
         <dt>Platforms</dt>
-        <dd>Linux (x86_64 and arm64), macOS (Apple Silicon), Windows (x86_64)</dd>
+        <dd>{platformSummary}</dd>
         <dt>Latest version</dt>
         <dd><a href={releaseUrl}>{versionLabel}</a></dd>
         <dt>Source</dt>

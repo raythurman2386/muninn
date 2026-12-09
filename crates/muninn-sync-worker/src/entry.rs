@@ -248,7 +248,7 @@ async fn execute(request: &RunRequest, cancel: &CancelToken) -> WorkerEvent {
     // which never reached the vault would mislead the next run.
     let vault_flush = disk.flush(&vault).await;
     let state_flush = match &vault_flush {
-        Ok(()) => home.flush().await,
+        Ok(()) => SyncStateHome::flush(&home).await,
         Err(_) => Ok(()),
     };
     drop(lock);

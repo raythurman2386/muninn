@@ -47,7 +47,7 @@ sudo docker exec -u builder muninn-aur-test bash -lc \
   'cd /home/builder/aur && makepkg -si --noconfirm'
 
 # The installed binary must report the packaged version.
-sudo docker exec muninn-aur-test bash -lc 'muninn --version'   # => muninn 0.15.0
+sudo docker exec muninn-aur-test bash -lc 'muninn --version'   # => muninn 0.16.1
 
 # Removal must leave a user config/vault untouched.
 sudo docker exec muninn-aur-test bash -lc 'pacman -R --noconfirm muninn-bin'

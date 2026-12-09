@@ -905,6 +905,7 @@ keys! {
     WebReadOnlySample => "web.read_only_sample",
     WebVaultReadOnly => "web.vault_read_only",
     WebVaultNoLock => "web.vault_no_lock",
+    WebVaultCannotSave => "web.vault_cannot_save",
     WebExportUnavailable => "web.export_unavailable",
     WebExportFailed => "web.export_failed",
     WebExportDone => "web.export_done",

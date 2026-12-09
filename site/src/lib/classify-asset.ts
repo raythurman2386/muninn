@@ -16,7 +16,13 @@ export function classifyAsset(name: string): { kind: AssetKind; cardId: string |
   let os: OsFamily | null = null;
   let arch: string | null = null;
 
-  if (/(^|[_-])(amd64)([_-]|\.|$)/.test(lower) || /x86_64/.test(lower)) arch = 'x86_64';
+  // Windows Store packages spell the architecture `x64`, not `x86_64`.
+  if (
+    /(^|[_-])(amd64)([_-]|\.|$)/.test(lower) ||
+    /x86_64/.test(lower) ||
+    /(^|[_-])x64([_-]|\.|$)/.test(lower)
+  )
+    arch = 'x86_64';
   else if (/(^|[_-])(arm64|aarch64)([_-]|\.|$)/.test(lower)) arch = 'aarch64';
 
   // Every AppImage is for Linux; the catalog asks that the file name not
@@ -25,7 +31,13 @@ export function classifyAsset(name: string): { kind: AssetKind; cardId: string |
   if (deb || appimage) os = 'linux';
   else if (/_linux_/.test(lower) || lower.includes('linux')) os = 'linux';
   else if (/_macos_/.test(lower) || /_darwin_/.test(lower) || lower.includes('macos')) os = 'macos';
-  else if (/_windows_/.test(lower) || /_win(64|32)?_/.test(lower) || lower.includes('windows')) os = 'windows';
+  else if (
+    /_windows_/.test(lower) ||
+    /_win(64|32)?_/.test(lower) ||
+    lower.includes('windows') ||
+    lower.endsWith('.msix')
+  )
+    os = 'windows';
 
   if (!os || !arch) {
     const kind: AssetKind = deb ? 'deb' : archive ? 'archive' : 'other';

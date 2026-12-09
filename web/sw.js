@@ -5,16 +5,12 @@
 // name, so an old shell is discarded when the bundle changes.
 //
 // __BUILD_VERSION__ is replaced by scripts/web-build.sh with a hash of the
-// built app_bg.wasm. The source file is never served directly.
+// built shell, and the SHELL placeholder below with the files that build
+// actually wrote (the page glue and wasm, the sync worker, snippets, fonts
+// and icons). The source file is never served directly.
 const VERSION = "__BUILD_VERSION__";
 const CACHE = "muninn-shell-" + VERSION;
-const SHELL = [
-  "./",
-  "./index.html",
-  "./manifest.webmanifest",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png"
-];
+const SHELL = __SHELL_ASSETS__;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

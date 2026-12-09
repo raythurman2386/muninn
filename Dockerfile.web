@@ -35,6 +35,10 @@ ENV CARGO_TERM_COLOR=never \
 #     --build-arg MUNINN_GOOGLE_WEB_CLIENT_ID=....apps.googleusercontent.com .
 # It is not a secret, and the Desktop client id/secret must never go here.
 ARG MUNINN_GOOGLE_WEB_CLIENT_ID=""
+# Export it into the build stage's environment: `option_env!` reads the
+# compiler's environment, and a bare ARG is not part of the cargo invocation
+# the script starts. Empty stays the honest unconfigured state.
+ENV MUNINN_GOOGLE_WEB_CLIENT_ID="${MUNINN_GOOGLE_WEB_CLIENT_ID}"
 
 # scripts/web-build.sh reads Cargo.lock through python3 (tomllib, 3.11+);
 # cargo needs git for the pinned Rune revision; gcc/libc6-dev link the CLI
@@ -85,6 +89,13 @@ RUN cargo fetch --locked
 # this exact index.html last, so its inline-script hash belongs to the bytes
 # being served.
 RUN bash scripts/web-build.sh muninn-web --out /out \
+ && if [ -n "$MUNINN_GOOGLE_WEB_CLIENT_ID" ]; then \
+        grep -aqF "$MUNINN_GOOGLE_WEB_CLIENT_ID" /out/app_bg.wasm \
+          || { echo "MUNINN_GOOGLE_WEB_CLIENT_ID was set but is not in app_bg.wasm; the build stage did not export it" >&2; exit 1; }; \
+        echo "MUNINN_GOOGLE_WEB_CLIENT_ID reached app_bg.wasm"; \
+    else \
+        echo "MUNINN_GOOGLE_WEB_CLIENT_ID is empty: the Drive surface stays unconfigured"; \
+    fi \
  && gzip -9 -k /out/app_bg.wasm /out/app.js /out/worker/sync_worker_bg.wasm /out/worker/sync_worker.js \
  && python3 web/nginx/csp-hash.py --html /out/index.html --out /src/security-headers.conf
 

@@ -1197,6 +1197,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::WebVaultNoLock => {
             "Solo lectura: este navegador no tiene Web Locks, así que otra pestaña podría sobrescribir esta."
         }
+        Key::WebVaultCannotSave => {
+            "Este navegador no puede guardar cambios porque no tiene escritura de archivos OPFS. Abre Muninn en un navegador actual o usa la aplicación de escritorio."
+        }
         Key::WebExportUnavailable => {
             "La exportación no está disponible hasta que se abra el almacenamiento del navegador."
         }

@@ -1222,6 +1222,9 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::WebVaultNoLock => {
             "Schreibgeschützt: Dieser Browser hat keine Web Locks, sodass ein zweiter Tab diesen überschreiben könnte."
         }
+        Key::WebVaultCannotSave => {
+            "Dieser Browser kann keine Änderungen speichern, weil die beschreibbare OPFS-Dateischnittstelle fehlt. Öffnen Sie Muninn in einem aktuellen Browser oder in der Desktop-App."
+        }
         Key::WebExportUnavailable => {
             "Der Export ist nicht verfügbar, solange der Browserspeicher nicht geöffnet ist."
         }

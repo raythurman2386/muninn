@@ -10,8 +10,9 @@
 //! 4. drain the store's and the state home's dirty sets back to OPFS from the
 //!    app's poll loop.
 //!
-//! There is no worker and no `SharedArrayBuffer`, so the page needs no
-//! COOP/CORP headers. The price is the flush window: OPFS lags the mirror
+//! This flush path uses no worker and no `SharedArrayBuffer`; the separate
+//! sync worker is [`crate::page_sync`]'s. The price is the flush window: OPFS
+//! lags the mirror
 //! between drains, and a crash in that window loses the edits since the last
 //! one. The state home's recovery copies (#240 slice 6d) are written into that
 //! same mirror, so they narrow the window rather than widen it.
@@ -45,6 +46,30 @@ pub fn read_only_message() -> &'static str {
 /// The browser cannot offer the single-writer guarantee at all.
 pub fn no_lock_message() -> &'static str {
     t(Key::WebVaultNoLock)
+}
+
+/// The browser's page-side OPFS cannot write files.
+pub fn cannot_save_message() -> &'static str {
+    t(Key::WebVaultCannotSave)
+}
+
+/// Whether `FileSystemFileHandle.createWritable()` exists.
+///
+/// The page flushes through that async writable stream. Safari 15.2 through
+/// 16.3 expose OPFS and the worker's synchronous access handle but not this
+/// method, so they can read the vault and sync it while being unable to save
+/// a page edit. Detecting it at boot turns the first failed flush into an
+/// explicit read-only state instead of a silent warning.
+fn can_save_edits() -> bool {
+    let Ok(constructor) = get(&js_sys::global(), "FileSystemFileHandle") else {
+        return false;
+    };
+    let Ok(prototype) = get(&constructor, "prototype") else {
+        return false;
+    };
+    get(&prototype, "createWritable")
+        .ok()
+        .is_some_and(|value| value.dyn_into::<js_sys::Function>().is_ok())
 }
 
 /// The directory inside OPFS. It is one vault: the demo has one root.
@@ -325,9 +350,22 @@ async fn open_inner() -> Result<Opened, String> {
         "this browser has no origin-private storage, so the vault cannot be opened".to_owned()
     })?;
 
+    // A browser without the page-side writable stream can read and sync the
+    // vault but cannot save an edit. Do not take the write lock for it: that
+    // would keep a capable tab from opening the same vault.
+    let can_save = can_save_edits();
+    let cannot_save = (!can_save).then(|| cannot_save_message().to_owned());
     // Take the single-writer lock before touching the vault directory: a tab
     // that cannot write must not even create the folder.
-    let lock = acquire_write_lock(&format!("muninn-vault-{SAMPLE_ROOT}")).await;
+    let lock = if can_save {
+        acquire_write_lock(&format!("muninn-vault-{SAMPLE_ROOT}")).await
+    } else {
+        Lock {
+            granted: false,
+            lost: None,
+            error: None,
+        }
+    };
     let writable = lock.granted;
 
     // The state home mounts beside the vault and follows the same lock: a
@@ -368,10 +406,9 @@ async fn open_inner() -> Result<Opened, String> {
                 store: Some(store),
                 home,
                 read_only: true,
-                notice: Some(
-                    "This read-only tab shows the embedded sample until the writing tab saves it."
-                        .to_owned(),
-                ),
+                notice: cannot_save
+                    .clone()
+                    .or_else(|| Some(t(Key::WebReadOnlySample).to_owned())),
                 error: lock.error.or(home_error),
             });
         }
@@ -437,6 +474,13 @@ async fn open_inner() -> Result<Opened, String> {
             store.load(source.rel, source.bytes);
         }
         notice = Some(t(Key::WebReadOnlySample).to_owned());
+    }
+
+    // The explicit unsupported-write state outranks the generic read-only
+    // explanation: the person needs to know this browser cannot save at all,
+    // not that another tab owns the lock.
+    if cannot_save.is_some() {
+        notice = cannot_save;
     }
 
     if let Some(lost) = lock.lost {

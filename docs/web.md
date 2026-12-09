@@ -7,7 +7,7 @@ on #240.
 
 ## Current state (surveyed 26 Nov 2026)
 
-**The framework is web-capable.** The pinned Rune (`68d1f4d`) is not the
+**The framework is web-capable.** The pinned Rune (`f3e914e`) is not the
 "experimental web target" #240 was written against:
 
 - `wasm-bindgen` is a dependency of `rune-core`, `rune`, `rune-kit`,
@@ -33,7 +33,7 @@ on #240.
 | --- | --- |
 | `muninn-core` | **clean**, enforced by `xtask wasm-check` in CI (#237/#242) |
 | `muninn-graph` | **clean**, same guard |
-| `muninn-i18n` | zero dependencies, pure data — trivially portable, not yet guarded |
+| `muninn-i18n` | **clean**, zero dependencies and pure data, enforced by `xtask wasm-check` in CI |
 | `muninn-import` | one dependency (`anydoc`); needs a check, likely gateable |
 | `muninn-ui` | ~21 of ~52 modules touch fs / clock / threads (see the boundary) |
 | `muninn-sync` | hard-native: blocking `reqwest`, `keyring`, loopback auth, Tailnet host |
@@ -256,10 +256,12 @@ made while it was in flight). §10's Tailscale question is unaffected.
 Two smaller recorded differences of the web twin:
 
 - **Sleeper.** `Atomics.wait` needs `crossOriginIsolated`. The slice-7 image
-  sets COOP/COEP and is isolated; a plain dev server is not, so the fallback
-  spins for at most 250 ms of a requested delay and then returns (a long
-  `Retry-After` is retried sooner rather than blocking the worker). The worst
-  case is documented on the sleeper.
+  set COOP/COEP and was isolated; slice 9 changed COOP to
+  `same-origin-allow-popups` for the GIS popup, so the shipped image is no
+  longer isolated and uses the fallback. It spins for at most 250 ms of a
+  requested delay and then returns (a long `Retry-After` is retried sooner
+  rather than blocking the worker). The worst case is documented on the
+  sleeper.
 - **Lease.** There is no filesystem lease. The page's boot already holds a
   `navigator.locks` lock for the vault (one writing tab), and a worker
   processes one message at a time; the run entry additionally takes the named
@@ -382,10 +384,13 @@ registration, not code; a build without it is honestly unconfigured.
 3. **APIs & Services → Credentials → Create credentials → OAuth client ID**,
    Application type **Web application**. Name it `Muninn Web`.
 4. Under **Authorized JavaScript origins**, add every origin the browser build
-   is served from, without a path: `https://vault.muninn.app` for the hosted
-   build, and `http://localhost:8080` for the local image (add the exact
-   scheme, host and port you use; Google matches origins exactly). Do **not**
-   add an Authorized redirect URI: the GIS token client has none.
+   is served from, without a path. The public demo is
+   `https://muninn-demo.ravenwoodsoftware.dev`; self-hosted deployments use
+   their own origin (for the local image, `http://localhost:8080`). Add the
+   exact scheme, host and port you use, because Google matches origins
+   exactly. If a deployment advertises `https://vault.muninn.app`, register
+   that origin too rather than assuming the demo host. Do **not** add an
+   Authorized redirect URI: the GIS token client has none.
 5. Copy the new **Client ID** (it ends in `.apps.googleusercontent.com`). It is
    the *Web application* client, not the Desktop one, and it has no secret to
    copy.
@@ -396,6 +401,23 @@ registration, not code; a build without it is honestly unconfigured.
 7. Open Settings › Sync › Drive. If the id is present, Connect opens Google's
    popup; if it is absent, the build says it needs configuration and Connect
    sends nothing.
+
+#### Browser support, honestly
+
+The page's write path is OPFS `FileSystemFileHandle.createWritable()`. Safari
+15.2 through 16.3 expose OPFS and the worker's synchronous access handle but
+not that page-side method, so those versions can read and sync a vault while
+being unable to save a page edit. The boot detects this and opens read-only
+with an explicit notice (`web.vault_cannot_save`) instead of letting a flush
+fail silently. A full `createSyncAccessHandle` rewrite of the page store is
+not part of this slice. The sync worker awaits `flush()`/`close()` when an
+older Safari returns promises from them.
+
+The generated shell keeps pinch-zoom enabled: no `maximum-scale` or
+`user-scalable=no`, and no page-level `touch-action: none`. Rune's canvas
+gestures are unchanged. The PWA ships separate `any` and padded `maskable`
+icons plus a 180 px Apple touch icon; the offline shell precaches the actual
+build output after the service worker is ready.
 
 ### 10. Tailscale parity — the open decision.
 The desktop's third sync provider hosts a commit store on a Muninn device

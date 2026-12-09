@@ -554,6 +554,8 @@ fn secret_canary() -> Result<()> {
         CANARY,
     )?;
 
+    build_shipped_wasm_canaries()?;
+
     let wasm_dir = target_dir.join(WASM_TARGET);
     let scanned = scan_for_bytes(&wasm_dir, CANARY.as_bytes())?;
     if !scanned.hits.is_empty() {
@@ -616,6 +618,40 @@ fn secret_canary() -> Result<()> {
         "secret-canary: native ok ({bundled} of {} libmuninn_sync*.rlib file(s) contain `{CANARY}`)",
         rlibs.len()
     );
+    Ok(())
+}
+
+/// Build the two bundles the project actually ships under the canary secret.
+///
+/// The original no-default build is nearly empty. The page is `muninn-web`
+/// (its `page` feature pulls the `web` sync surface) and the second bundle is
+/// `muninn-sync-worker`; a future path that references the Desktop secret
+/// from shipped web code must fail the same scan.
+fn build_shipped_wasm_canaries() -> Result<()> {
+    run_cargo_env(
+        &[
+            "build",
+            "--locked",
+            "--target",
+            WASM_TARGET,
+            "-p",
+            "muninn-web",
+        ],
+        SECRET_ENV,
+        CANARY,
+    )?;
+    run_cargo_env(
+        &[
+            "build",
+            "--locked",
+            "--target",
+            WASM_TARGET,
+            "-p",
+            "muninn-sync-worker",
+        ],
+        SECRET_ENV,
+        CANARY,
+    )?;
     Ok(())
 }
 

@@ -17,13 +17,34 @@ const REPO_DIR = dirname(SITE_DIR);
 const LOGO = join(REPO_DIR, 'assets', 'logo.svg');
 const WORDMARK = join(SITE_DIR, 'scripts', 'og-wordmark.svg');
 const PUBLIC = join(SITE_DIR, 'public');
+// The browser bundle owns its install assets too. Web builds run without
+// node, so this one generator writes both sets from the same logo; the
+// checked-in files under web/icons are the build input.
+const WEB_ICONS = join(REPO_DIR, 'web', 'icons');
+const WEB_BACKGROUND = { r: 11, g: 12, b: 14, alpha: 1 };
 
 mkdirSync(join(PUBLIC, 'assets'), { recursive: true });
+mkdirSync(WEB_ICONS, { recursive: true });
 
 const logoSvg = readFileSync(LOGO);
 
 function png(size) {
   return sharp(logoSvg, { density: Math.max(72, size * 2) }).resize(size, size).png({ compressionLevel: 9 }).toBuffer();
+}
+
+// A padded, opaque icon for maskable and Apple touch use: the logo occupies
+// the safe zone and the rounded-corner transparency of the full-bleed icon
+// becomes the manifest's background colour.
+async function paddedPng(size, inset) {
+  const inner = Math.round(size * (1 - inset * 2));
+  const logo = await sharp(logoSvg, { density: Math.max(72, inner * 2) })
+    .resize(inner, inner)
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+  return sharp({ create: { width: size, height: size, channels: 4, background: WEB_BACKGROUND } })
+    .composite([{ input: logo, left: Math.round((size - inner) / 2), top: Math.round((size - inner) / 2) }])
+    .png({ compressionLevel: 9 })
+    .toBuffer();
 }
 
 // ICO is a short directory of images; modern entries may embed a PNG payload.
@@ -71,6 +92,21 @@ for (const [name, size] of Object.entries(sizes)) {
   const dest = join(PUBLIC, name);
   writeFileSync(dest, buf);
   written.push({ name, bytes: buf.length, size });
+}
+
+// Browser vault install assets. The maskable pair keeps every mark inside the
+// maskable safe zone; the 180px Apple touch icon is opaque because iOS does
+// not composite transparency the way the manifest icons do.
+const webIcons = {
+  'icon-192.png': await png(192),
+  'icon-512.png': await png(512),
+  'icon-maskable-192.png': await paddedPng(192, 0.2),
+  'icon-maskable-512.png': await paddedPng(512, 0.2),
+  'apple-touch-icon-180.png': await paddedPng(180, 0.16),
+};
+for (const [name, buf] of Object.entries(webIcons)) {
+  writeFileSync(join(WEB_ICONS, name), buf);
+  written.push({ name: `web/icons/${name}`, bytes: buf.length, size: 'web' });
 }
 
 const ico16 = await png(16);
@@ -130,5 +166,6 @@ const ogStat = await sharp(join(PUBLIC, 'assets', 'og.png')).metadata();
 written.push({ name: 'assets/og.png', bytes: readFileSync(join(PUBLIC, 'assets', 'og.png')).length, size: `${ogStat.width}x${ogStat.height}` });
 
 for (const w of written) {
-  console.log(`wrote public/${w.name} (${w.size}, ${w.bytes} bytes)`);
+  const path = w.name.startsWith('web/') ? w.name : `public/${w.name}`;
+  console.log(`wrote ${path} (${w.size}, ${w.bytes} bytes)`);
 }

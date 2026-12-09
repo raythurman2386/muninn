@@ -35,19 +35,34 @@ reach the runtime image.
 ## Installable PWA
 
 The generated folder is an installable, offline-capable web app: `index.html`
-links `manifest.webmanifest` (standalone display, 192/512 px icons from
-`assets/logo.svg`) and registers `sw.js`. The service worker caches only the
-**app shell** — HTML, wasm, JS, fonts and icons — with a cache name stamped
-from the wasm hash, so a new deploy discards the old shell. Notes are never in
-`CacheStorage`: they live in OPFS and sync through the worker. The loading screen warns that browsers may evict site data under storage
-pressure and that export/import is the durable copy; `navigator.storage.persist()`
-requests persistence on first write, and a denial shows a notice. There is no
-active eviction detector yet.
+links `manifest.webmanifest` (standalone display, separate `any` and padded
+`maskable` 192/512 px icons, and a 180 px Apple touch icon, all generated from
+`assets/logo.svg`). The page registers `sw.js` and waits for
+`navigator.serviceWorker.ready` **before** it imports `app.js` and starts the
+wasm, so the first visit populates the cache before the page fetches its own
+shell. The service worker caches only the **app shell** (HTML, wasm, JS,
+fonts and icons) and its install list is generated from the finished build,
+not hand-written; the cache name is stamped from the shell hash, so a new
+deploy discards the old shell. Notes are never in `CacheStorage`: they live in
+OPFS and sync through the worker. The loading screen warns that browsers may
+evict site data under storage pressure and that export/import is the durable
+copy; `navigator.storage.persist()` requests persistence on first write, and a
+denial shows a notice. There is no active eviction detector yet.
 
 `scripts/web-build.sh` copies the manifest, icons and a version-stamped worker
-into the output; `--no-pwa` skips that for packaging experiments. nginx serves
+into the output, then asserts that every shipped file is listed in the
+stamped `sw.js`; `--no-pwa` skips that for packaging experiments. nginx serves
 the manifest as `application/manifest+json` and `sw.js` as JavaScript with
 `Service-Worker-Allowed: /`, both revalidating.
+
+The page shell keeps pinch-zoom enabled (no `maximum-scale` or
+`user-scalable=no`, no page-level `touch-action: none`); Rune's own canvas
+gestures are unchanged. A browser that exposes OPFS but not
+`FileSystemFileHandle.createWritable()` (Safari 15.2 through 16.3) can read
+the vault but cannot save page edits: it opens read-only with an explicit
+notice instead of failing a flush silently. The sync worker still works on
+those versions because it uses synchronous access handles; its `flush()` and
+`close()` calls are awaited when Safari returns promises for them.
 
 ## The sync worker
 
@@ -72,9 +87,10 @@ Services' client from `https://accounts.google.com/gsi/client` on the first
 Connect and Google opens its own popup. That means this image's headers carry
 two deliberate settings:
 
-- `script-src` admits `https://accounts.google.com` (the GIS loader sends
+- `script-src`, `frame-src` and `connect-src` admit
+  `https://accounts.google.com` (the GIS loader sends
   `Cross-Origin-Resource-Policy: cross-origin`, so `require-corp` still
-  admits it) and `connect-src` admits `https://api.github.com`,
+  admits it), and `connect-src` admits `https://api.github.com`,
   `https://www.googleapis.com` and `https://oauth2.googleapis.com` for the two
   sync providers' data planes.
 - `Cross-Origin-Opener-Policy` is **`same-origin-allow-popups`**. The OAuth
@@ -98,16 +114,21 @@ check required; see `docs/release-admin.md`).
 - `Content-Type: application/wasm` for `app_bg.wasm` and the sync worker's
   `worker/sync_worker_bg.wasm` (declared in `web/nginx/default.conf`; the stock
   nginx table also knows it).
-- A per-build Content-Security-Policy. `web/nginx/csp-hash.py` hashes the
-  inline boot script in the built `index.html`; script-src is
-  `'self' 'wasm-unsafe-eval'` plus that hash, with no `'unsafe-inline'`.
+- A per-build Content-Security-Policy. `web/nginx/csp-hash.py` hashes every
+  inline script in the built `index.html` (the failure handler and the boot
+  module); script-src is `'self' 'wasm-unsafe-eval'` plus those hashes, with
+  no `'unsafe-inline'`.
   `worker-src` falls back to script-src, so `worker.js` and its wasm
   initialisation are covered by the same `'self'` and `'wasm-unsafe-eval'`.
-- `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy:
-  require-corp` and `Cross-Origin-Resource-Policy: same-origin`, which turn
-  on `crossOriginIsolated`. WebGPU does not require it; SharedArrayBuffer and
-  some future worker/WASM-thread paths do. Nothing in the bundle is
-  cross-origin, so the stricter policy is free.
+- `Cross-Origin-Opener-Policy: same-origin-allow-popups`,
+  `Cross-Origin-Embedder-Policy: require-corp` and
+  `Cross-Origin-Resource-Policy: same-origin`. This deliberately does **not**
+  set `crossOriginIsolated`: the GIS Drive popup reports back through
+  `window.opener`, which `same-origin` would sever. The sync worker's
+  `Atomics.wait` sleeper therefore uses its bounded-spin fallback; WebGPU and
+  the rest of the app do not need isolation. The GIS loader sends
+  `Cross-Origin-Resource-Policy: cross-origin`, so `require-corp` still admits
+  it.
 - `no-cache` (revalidate) for `index.html`, `app.js`, `app_bg.wasm`,
   `worker.js`, `worker/sync_worker.js`, `worker/sync_worker_bg.wasm` and the
   `snippets/` folders because those names survive a rebuild; a week of caching
