@@ -947,7 +947,10 @@ fn run_verifier_with_timeout(program: &Path, args: &[&str], timeout: Duration) -
     let mut spawned = command.spawn();
     for _ in 0..5 {
         match spawned {
-            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+            Err(error)
+                if error.raw_os_error() == Some(26)
+                    || error.kind() == io::ErrorKind::ResourceBusy =>
+            {
                 std::thread::sleep(Duration::from_millis(20));
                 spawned = command.spawn();
             }
