@@ -27,7 +27,7 @@ rune.workspace = true
 # and its token-free failure report.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 getrandom = "0.4"
-jni = "0.21"
+jni = "0.22"
 sha2 = "0.11"
 zeroize = "1"
 
