@@ -87,7 +87,7 @@ else
   if [ ! -f "$TOOL" ]; then
     URL="https://github.com/AppImage/appimagetool/releases/download/${TOOL_VERSION}/${TOOL_NAME}"
     printf 'downloading %s\n' "$URL" >&2
-    curl -fsSL -o "$TOOL.tmp.$$" "$URL" || { rm -f "$TOOL.tmp.$$"; fail "failed to download $URL"; }
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$TOOL.tmp.$$" "$URL" || { rm -f "$TOOL.tmp.$$"; fail "failed to download $URL"; }
     mv "$TOOL.tmp.$$" "$TOOL"
   fi
   actual=$(sha256_file "$TOOL")
@@ -103,7 +103,7 @@ else
   if [ ! -f "$RUNTIME" ]; then
     URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/${RUNTIME_NAME}"
     printf 'downloading %s\n' "$URL" >&2
-    curl -fsSL -o "$RUNTIME.tmp.$$" "$URL" || { rm -f "$RUNTIME.tmp.$$"; fail "failed to download $URL"; }
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$RUNTIME.tmp.$$" "$URL" || { rm -f "$RUNTIME.tmp.$$"; fail "failed to download $URL"; }
     mv "$RUNTIME.tmp.$$" "$RUNTIME"
   fi
   actual=$(sha256_file "$RUNTIME")
