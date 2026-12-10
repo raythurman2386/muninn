@@ -207,15 +207,22 @@ impl State {
         self.links_sheet = false;
     }
 
-    /// Dismiss the phone notes drawer when a press on it opens another page.
+    /// Dismiss the phone surfaces when a press on one opens another page.
     ///
-    /// The drawer is an overlay on the phone: without this, a note, Help or
-    /// Settings loads underneath it but stays covered by the list. Closing it
-    /// drops the sidebar fields exactly as [`Self::toggle_phone_drawer`] does,
-    /// so a prompt or search behind the dismissed drawer cannot hold the
-    /// keyboard. On desktop the sidebar is permanent and this is a no-op.
-    pub(crate) fn close_phone_drawer_for_navigation(&mut self) {
-        if self.compact() && self.phone_drawer {
+    /// The drawer and the Links sheet are overlays on the phone: without this,
+    /// a note, Help or Settings loads underneath them but stays covered.
+    /// Closing the drawer drops the sidebar fields exactly as
+    /// [`Self::toggle_phone_drawer`] does, so a prompt or search behind the
+    /// dismissed drawer cannot hold the keyboard. On desktop both surfaces are
+    /// absent and this is a no-op.
+    pub(crate) fn close_phone_surfaces_for_navigation(&mut self) {
+        if !self.compact() {
+            return;
+        }
+        // The sheet belongs to the note that was showing: a link inside it or
+        // a page opened over it leaves that note behind.
+        self.links_sheet = false;
+        if self.phone_drawer {
             self.phone_drawer = false;
             self.release_sidebar_fields();
         }

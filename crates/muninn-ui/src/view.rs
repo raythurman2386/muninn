@@ -711,6 +711,16 @@ pub(crate) fn close_button(
         )
 }
 
+/// The phone-size [`close_button`]: the same bordered label, 48 pt tall with a
+/// wider inset so a finger can hit it. Desktop pages keep the 28 pt form.
+pub(crate) fn close_button_compact(
+    k: &Kit,
+    key: impl Into<String>,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    close_button(k, key, on_press).h(48.0).px(16.0)
+}
+
 /// Stable test key for a folder (`""` → `root`).
 fn folder_slug(folder: &str) -> String {
     if folder.is_empty() {
@@ -3365,6 +3375,8 @@ fn compact_icon_button(
         .size(48.0, 48.0)
         .center()
         .radius(8.0)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
         .on_press(action)
@@ -3389,6 +3401,8 @@ fn phone_nav_button(
         .gap(2.0)
         .center()
         .radius(8.0)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
         .fill(if active {
             k.c.layer_03
         } else {
@@ -3414,13 +3428,16 @@ fn phone_nav_button(
 /// labelled close control. Focus keeps fields behind it from owning the
 /// keyboard while it is closed (`State::toggle_phone_drawer`).
 fn phone_drawer(s: &State, k: &Kit) -> El {
+    // The root's padding does not reach an absolutely positioned child: its
+    // containing block is the window, so pin the drawer to the same safe rect
+    // the root and main column use.
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
     col()
         .key("phone-drawer")
         // Take it out of the root row's flow: a flex sibling narrowed the
         // main column from 390 to 53 and slid the page as it opened.
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
+        .pin(Some(safe[3]), Some(safe[0]), Some(safe[1]), Some(bottom))
         .raise()
         .fill(k.c.bg_base)
         .child(
@@ -3441,6 +3458,8 @@ fn phone_drawer(s: &State, k: &Kit) -> El {
                         .center()
                         .radius(8.0)
                         .role("button")
+                        .focusable(true)
+                        .focus_ring(2.0, 1.0, k.c.text_accent)
                         .press(k.c.pressed)
                         .label(t(TextKey::Close))
                         .on_press(|s: &mut State| s.toggle_phone_drawer())
@@ -3451,7 +3470,9 @@ fn phone_drawer(s: &State, k: &Kit) -> El {
                         ),
                 ),
         )
-        .child(sidebar(s, k).w_full())
+        // The header already takes 48 pt of the pinned height; grow the body
+        // into the rest instead of letting its own `h_full` overflow it.
+        .child(sidebar(s, k).w_full().grow(1.0).min_h(0.0))
 }
 
 /// #134: the note page for a locked note that is not unlocked in this window.
@@ -4399,7 +4420,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(help_header(k))
+        .child(help_header(k, s.compact()))
         .child(divider_h(k))
         .child(
             col()
@@ -4428,7 +4449,12 @@ fn help_panel(s: &State, k: &Kit) -> El {
         )
 }
 
-fn help_header(k: &Kit) -> El {
+fn help_header(k: &Kit, compact: bool) -> El {
+    let close = if compact {
+        close_button_compact(k, "help-close", |s: &mut State| s.close_help())
+    } else {
+        close_button(k, "help-close", |s: &mut State| s.close_help())
+    };
     row()
         // #185: the same 58 pt header and 28 pt inset as Settings, Board and
         // the Kanban panels, so the shared Close lands on the same centre line.
@@ -4442,9 +4468,7 @@ fn help_header(k: &Kit) -> El {
                 .color(k.c.text_base),
         )
         .child(spacer())
-        .child(close_button(k, "help-close", |s: &mut State| {
-            s.close_help();
-        }))
+        .child(close)
 }
 
 fn help_section(
@@ -6744,13 +6768,23 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
 }
 
 /// Phone fallback for the Links rail: a bottom sheet over the note, with the
-/// same outgoing/backlink rows. It spans the window above the bottom bar.
+/// same outgoing/backlink rows. It stays above the bottom bar and inside the
+/// safe rect the root and main column use.
 fn links_sheet(s: &State, k: &Kit) -> El {
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
+    // The bottom bar is 56 pt and sits above the same bottom inset; a sheet
+    // that reached the window edge would cover it. In Focus mode there is no
+    // bar, so the sheet may drop to the inset itself.
+    let bar = if s.focus_active() { 0.0 } else { 56.0 };
+    let bottom = bottom + bar;
+    // 360 pt is the natural height; a short landscape phone must instead fit
+    // between the top inset and the bar so the header's Close stays on screen.
+    let height = (s.window_height.get() - safe[0] - bottom).clamp(0.0, 360.0);
     col()
         .key("links-sheet")
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .w_full()
-        .h(360.0)
+        .pin(Some(safe[3]), None, Some(safe[1]), Some(bottom))
+        .h(height)
         .fill(k.c.bg_deep)
         .border(1.0, k.c.border_muted)
         .radius(12.0)
@@ -6767,9 +6801,13 @@ fn links_sheet(s: &State, k: &Kit) -> El {
                         .color(k.c.text_base)
                         .grow(1.0),
                 )
-                .child(close_button(k, "links-sheet-close", |s: &mut State| {
-                    s.close_links_sheet();
-                })),
+                .child(close_button_compact(
+                    k,
+                    "links-sheet-close",
+                    |s: &mut State| {
+                        s.close_links_sheet();
+                    },
+                )),
         )
         .child(
             row()

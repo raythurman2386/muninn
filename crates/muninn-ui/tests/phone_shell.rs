@@ -90,6 +90,32 @@ fn runtime_with_notes(size: (f32, f32), count: usize) -> (TempVault, Runtime<Sta
     (vault, rt)
 }
 
+fn runtime_with_links(size: (f32, f32)) -> (TempVault, Runtime<State>) {
+    let vault = TempVault::new(&[
+        ("Alpha.md", "# Alpha\n\nSee [[Beta]].\n"),
+        ("Beta.md", "# Beta\n"),
+    ]);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("links-state"),
+        unique_dir("links-config"),
+        Settings::default(),
+    );
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let alpha = rt.state.vault.resolve("Alpha").expect("Alpha");
+    rt.update(|s, _| s.load_note(alpha, false));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    (vault, rt)
+}
+
 fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_down(x, y);
@@ -309,6 +335,66 @@ fn insets_keep_the_bottom_bar_above_the_keyboard() {
     assert!(
         after[1] + after[3] <= before[1] + before[3] - 40.0,
         "the bar lifts above the IME: before {before:?} after {after:?}"
+    );
+}
+
+#[test]
+fn insets_keep_the_notes_drawer_and_its_footer_on_screen() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    rt.set_safe_area([24.0, 0.0, 24.0, 0.0]);
+    // The root's inset padding settles over a few frames; 30 is deterministic.
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    open_drawer(&mut rt);
+    let drawer = rt.presented("phone-drawer").expect("drawer").0;
+    assert!(
+        drawer[1] >= 23.5,
+        "drawer starts below the top inset: {drawer:?}"
+    );
+    assert!(
+        drawer[1] + drawer[3] <= 756.5,
+        "drawer ends above the bottom inset: {drawer:?}"
+    );
+    let close = rt.presented("phone-drawer-close").expect("drawer close").0;
+    assert!(
+        close[1] >= 23.5 && close[1] + close[3] <= 756.5,
+        "the close control is inside the safe area: {close:?}"
+    );
+    let footer = rt.presented("broken-chip").expect("sidebar footer").0;
+    assert!(
+        footer[1] >= 23.5 && footer[1] + footer[3] <= 756.5,
+        "the sidebar footer is on screen: {footer:?}"
+    );
+}
+
+#[test]
+fn asymmetric_insets_keep_the_notes_drawer_inside_the_safe_rect() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    rt.set_safe_area([24.0, 32.0, 24.0, 16.0]);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    open_drawer(&mut rt);
+    let drawer = rt.presented("phone-drawer").expect("drawer").0;
+    assert!(drawer[0] >= 15.5, "left inset holds: {drawer:?}");
+    assert!(
+        drawer[0] + drawer[2] <= 390.0 - 32.0 + 0.5,
+        "right inset holds: {drawer:?}"
+    );
+}
+
+#[test]
+fn top_inset_pushes_the_compact_title_below_the_status_bar() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    rt.set_safe_area([24.0, 0.0, 24.0, 0.0]);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let title = rt.presented("topbar-title").expect("title").0;
+    assert!(
+        title[1] >= 23.5,
+        "the title clears the top inset: {title:?}"
     );
 }
 
@@ -606,6 +692,75 @@ fn phone_links_sheet_replaces_the_missing_rail() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.find("links-sheet").is_none(), "Escape closes the sheet");
+}
+
+#[test]
+fn links_sheet_and_close_fit_a_landscape_phone() {
+    let (_vault, mut rt) = runtime_with_links((568.0, 320.0));
+    assert!(rt.state.compact(), "568x320 is the phone shell");
+    click(&mut rt, "phone-links");
+    let sheet = rt.presented("links-sheet").expect("links sheet").0;
+    assert!(sheet[1] >= -0.5, "sheet top is on screen: {sheet:?}");
+    assert!(
+        sheet[1] + sheet[3] <= 320.5,
+        "sheet bottom is on screen: {sheet:?}"
+    );
+    let close = rt.presented("links-sheet-close").expect("sheet close").0;
+    assert!(
+        close[1] >= -0.5 && close[1] + close[3] <= 320.5,
+        "Close is fully on screen: {close:?}"
+    );
+    let bar = rt.presented("phone-nav").expect("bottom bar").0;
+    assert!(
+        sheet[1] + sheet[3] <= bar[1] + 0.5,
+        "the sheet stays above the bottom bar: {sheet:?} {bar:?}"
+    );
+}
+
+#[test]
+fn navigating_away_from_the_links_sheet_closes_it() {
+    let (_vault, mut rt) = runtime_with_links((390.0, 780.0));
+    click(&mut rt, "phone-links");
+    assert!(rt.find("links-sheet").is_some(), "the sheet opens");
+    let link = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| e.key.filter(|k| k.starts_with("rail-link-")))
+        .expect("the outgoing link row");
+    click(&mut rt, &link);
+    assert!(
+        !rt.state.links_sheet,
+        "a link pick dismisses the sheet state"
+    );
+    assert!(rt.find("links-sheet").is_none(), "and the sheet is gone");
+
+    click(&mut rt, "phone-links");
+    assert!(rt.find("links-sheet").is_some(), "the sheet reopens");
+    click(&mut rt, "phone-settings");
+    assert!(!rt.state.links_sheet, "Settings dismisses the sheet state");
+    assert!(rt.state.settings_open, "Settings is up");
+}
+
+#[test]
+fn links_sheet_state_does_not_leak_past_its_surface() {
+    let (_vault, mut rt) = runtime_with_links((390.0, 780.0));
+    click(&mut rt, "phone-links");
+    assert!(rt.state.links_sheet);
+    rt.update(|s, _| s.selected = None);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.links_sheet, "a vanished note clears the sheet");
+
+    let (_vault, mut rt) = runtime((1180.0, 780.0));
+    rt.update(|s, _| s.links_sheet = true);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        !rt.state.links_sheet,
+        "a desktop-width window does not keep the phone sheet armed"
+    );
 }
 
 #[test]
