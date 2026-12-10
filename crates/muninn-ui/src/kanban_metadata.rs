@@ -56,12 +56,12 @@ pub(crate) fn card_metadata_rows(
     for (index, metadata) in rows.iter().enumerate() {
         let key = metadata.key.clone();
         let label = text(format!("{key}:"))
-            .font(k.ty.caption())
+            .font(crate::view::caption(k))
             .color(k.c.text_faint);
         let value = match &metadata.value {
             None => text("—")
                 .key(format!("kanban-card-{i}-{j}-metadata-{index}"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
             Some(value) if metadata.contains_markdown => {
                 let value = clip(value);
@@ -80,7 +80,7 @@ pub(crate) fn card_metadata_rows(
             }
             Some(value) => text(clip(value))
                 .key(format!("kanban-card-{i}-{j}-metadata-{index}"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted)
                 .wrap_anywhere(),
         };

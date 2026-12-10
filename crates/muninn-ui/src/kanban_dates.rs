@@ -696,7 +696,7 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
     for column in 0..7 {
         week = week.child(
             text(names.narrow_weekday(column))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .w(28.0),
         );
@@ -741,7 +741,7 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
             .on_press(move |s: &mut State| s.picker_choose_day(day))
             .child(
                 text(day.to_string())
-                    .font(k.ty.caption())
+                    .font(crate::view::caption(k))
                     .color(if selected {
                         k.c.text_inverse
                     } else {
@@ -944,7 +944,11 @@ fn picker_button(k: &Kit, key: &str, label: &str, action: impl Fn(&mut State) + 
                 false
             }
         })
-        .child(text(label).font(k.ty.caption()).color(k.c.text_base))
+        .child(
+            text(label)
+                .font(crate::view::caption(k))
+                .color(k.c.text_base),
+        )
         .on_press(move |s: &mut State| action(s))
 }
 
@@ -990,7 +994,7 @@ pub(crate) fn card_when(
         line = line.child(match target {
             Some(target) => text(shown)
                 .key(format!("kanban-card-{i}-{j}-date"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_accent)
                 .cursor(rune::Cursor::Pointer)
                 .role("link")
@@ -1008,7 +1012,7 @@ pub(crate) fn card_when(
                 }),
             None => text(shown)
                 .key(format!("kanban-card-{i}-{j}-date"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         });
     }
@@ -1022,7 +1026,7 @@ pub(crate) fn card_when(
         line = line.child(
             text(shown)
                 .key(format!("kanban-card-{i}-{j}-time"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         );
     }

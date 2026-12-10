@@ -219,7 +219,7 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
         return section.child(
             text(collapsed_cards(lane.cards().len()))
                 .key(format!("kanban-list-lane-{i}-collapsed"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         );
     }
@@ -261,14 +261,14 @@ fn list_head(k: &Kit, i: usize, lane: &Lane, count: &str, over: bool, compact: b
         .child(
             text(count.to_owned())
                 .key(format!("kanban-list-lane-{i}-count"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(if over { k.c.warning.fg } else { k.c.text_faint }),
         );
     if over {
         head = head.child(
             text(t(TextKey::OverLimit))
                 .key(format!("kanban-list-lane-{i}-over"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.warning.fg),
         );
     }
@@ -278,7 +278,7 @@ fn list_head(k: &Kit, i: usize, lane: &Lane, count: &str, over: bool, compact: b
             .child(
                 text(t(TextKey::KanbanLaneComplete))
                     .key(format!("kanban-list-lane-{i}-complete"))
-                    .font(k.ty.caption())
+                    .font(crate::view::caption(k))
                     .color(k.c.success.fg),
             );
     }
@@ -543,7 +543,7 @@ fn table_head(k: &Kit) -> El {
         .child(
             text(t(TextKey::KanbanViewColumnCard))
                 .key("kanban-table-head-card")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted)
                 .grow(1.0)
                 .min_w(0.0)
@@ -575,7 +575,7 @@ fn table_head(k: &Kit) -> El {
 fn cell(k: &Kit, key: &'static str, label: &'static str, width: f32) -> El {
     text(label)
         .key(key)
-        .font(k.ty.caption())
+        .font(crate::view::caption(k))
         .color(k.c.text_muted)
         .w(width)
         .truncate()
@@ -725,7 +725,7 @@ fn table_row(
         .child(
             text(date)
                 .key(format!("kanban-table-{i}-{j}-date"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .w(DATE_COL)
                 .truncate()
@@ -742,7 +742,7 @@ fn table_row(
         .child(
             text(progress)
                 .key(format!("kanban-table-{i}-{j}-progress"))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .w(PROGRESS_COL)
                 .truncate()
@@ -782,7 +782,7 @@ fn table_lane_note(
                     "kanban-table-lane-{i}-{}",
                     suffix.unwrap_or("note")
                 ))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .grow(1.0)
                 .truncate()
@@ -798,7 +798,7 @@ fn empty_lane(k: &Kit, i: usize, filtered: bool) -> El {
         TextKey::KanbanViewNoCards
     }))
     .key(format!("kanban-list-lane-{i}-empty"))
-    .font(k.ty.caption())
+    .font(crate::view::caption(k))
     .color(k.c.text_faint)
 }
 

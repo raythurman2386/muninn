@@ -746,7 +746,7 @@ pub(crate) fn find_bar(s: &State, k: &Kit) -> El {
         .child(
             text(count)
                 .key("kanban-find-count")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted),
         )
         .child(
@@ -792,7 +792,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
                 .center_y()
                 .child(
                     text(t(TextKey::KanbanFilterTitle))
-                        .font(k.ty.caption())
+                        .font(crate::view::caption(k))
                         .color(k.c.text_muted),
                 )
                 .child(
@@ -911,7 +911,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
             text(t(TextKey::KanbanFilterDateError))
                 .key("kanban-filter-error")
                 .role("alert")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.danger.fg),
         );
     }
@@ -920,7 +920,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
 
 fn label(k: &Kit, words: &'static str) -> El {
     text(words)
-        .font(k.ty.caption())
+        .font(crate::view::caption(k))
         .color(k.c.text_faint)
         .w(46.0)
 }
@@ -950,11 +950,15 @@ fn filter_choice(k: &Kit, key: &'static str, words: &'static str, selected: bool
         .cursor(rune::Cursor::Pointer)
         .role("button")
         .label(words)
-        .child(text(words).font(k.ty.caption()).color(if selected {
-            k.c.text_accent
-        } else {
-            k.c.text_muted
-        }))
+        .child(
+            text(words)
+                .font(crate::view::caption(k))
+                .color(if selected {
+                    k.c.text_accent
+                } else {
+                    k.c.text_muted
+                }),
+        )
 }
 
 fn small_button(k: &Kit, key: &'static str, glyph: &'static str) -> El {
@@ -969,7 +973,7 @@ fn small_button(k: &Kit, key: &'static str, glyph: &'static str) -> El {
         })
         .child(
             text(glyph.to_owned())
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted),
         )
 }

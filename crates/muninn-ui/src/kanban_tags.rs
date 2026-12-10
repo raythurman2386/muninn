@@ -112,7 +112,7 @@ pub(crate) fn tag_chips(
                 .on_press(move |s: &mut State| s.filter_by_tag(&filter))
                 .child(
                     text(format!("#{tag}"))
-                        .font(k.ty.caption())
+                        .font(crate::view::caption(k))
                         .color(k.c.text_accent)
                         .shrink()
                         .wrap_anywhere(),

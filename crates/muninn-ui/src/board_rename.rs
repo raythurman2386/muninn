@@ -338,7 +338,7 @@ pub(crate) fn rename_field(s: &State, k: &Kit) -> El {
         )
         .child(
             text(".excalidraw")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         );
     let Some(error) = error else {
@@ -347,7 +347,7 @@ pub(crate) fn rename_field(s: &State, k: &Kit) -> El {
     col().w_full().gap(2.0).child(field).child(
         text(error)
             .key("board-rename-error")
-            .font(k.ty.caption())
+            .font(crate::view::caption(k))
             .color(k.c.danger.fg)
             .padding(4.0),
     )

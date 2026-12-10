@@ -1124,7 +1124,7 @@ fn stats(_s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
         .child(icon(&ic::SHARE, 12.0).color(k.c.icon_faint))
         .child(
             text(graph_stats_with_tags(notes, tags, edges))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted),
         )
 }
@@ -1169,12 +1169,12 @@ fn tag_info(k: &Kit, tag: &str, count: usize) -> El {
         )
         .child(
             text(notes(count))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted),
         )
         .child(
             text(filter_by_tag(tag))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         )
 }
@@ -1203,11 +1203,15 @@ fn info(s: &State, k: &Kit) -> El {
         )
         .child(
             text(note.rel.clone())
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .truncate(),
         )
-        .child(text(stats).font(k.ty.caption()).color(k.c.text_muted))
+        .child(
+            text(stats)
+                .font(crate::view::caption(k))
+                .color(k.c.text_muted),
+        )
         .child(
             row()
                 .mt(4.0)
@@ -1257,7 +1261,7 @@ fn info_compact(s: &State, k: &Kit) -> El {
             )
             .child(
                 text(notes(s.vault.notes_with_tag(tag).len()))
-                    .font(k.ty.caption())
+                    .font(crate::view::caption(k))
                     .color(k.c.text_muted),
             );
     }
@@ -1284,11 +1288,15 @@ fn info_compact(s: &State, k: &Kit) -> El {
         )
         .child(
             text(note.rel.clone())
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .truncate(),
         )
-        .child(text(stats).font(k.ty.caption()).color(k.c.text_muted))
+        .child(
+            text(stats)
+                .font(crate::view::caption(k))
+                .color(k.c.text_muted),
+        )
         .child(
             row()
                 .mt(2.0)
@@ -1336,7 +1344,7 @@ fn hint(k: &Kit) -> El {
         .fill(k.alpha(k.c.bg_deep, 0.78))
         .child(
             text(t(TextKey::GraphPageHint))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         )
 }

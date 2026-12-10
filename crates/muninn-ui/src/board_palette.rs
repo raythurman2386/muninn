@@ -268,7 +268,7 @@ fn swatch_row(s: &State, k: &Kit, kind: Kind) -> El {
         .center_y()
         .child(
             text(kind.label())
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .w(42.0),
         );
