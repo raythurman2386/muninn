@@ -174,6 +174,12 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         } else if s.mode == Mode::Kanban {
             s.save_kanban();
         }
+    } else if e.mods.shift && e.is_command('d') {
+        // #433: ⇧⌘D writes today's date at the caret.
+        crate::insert_date::insert_date(s);
+    } else if e.mods.shift && e.is_command('t') {
+        // #433: ⇧⌘T writes the current time at the caret.
+        crate::insert_date::insert_time(s);
     } else if e.is_command('e') {
         s.toggle_preview();
     } else if e.is_command('g') {

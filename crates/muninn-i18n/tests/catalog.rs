@@ -24,6 +24,8 @@ fn file_format_tokens_stay_english() {
             (Key::KanbanFilterDateError, "YYYY-MM-DD"),
             (Key::KanbanSettingDateTriggerHelp, "@{"),
             (Key::KanbanSettingTimeTriggerHelp, "@@{"),
+            (Key::SettingsEditorInsertDateFormatHelp, "YYYY"),
+            (Key::SettingsEditorInsertTimeFormatHelp, "HH"),
         ] {
             let text = t_in(lang, key);
             assert!(

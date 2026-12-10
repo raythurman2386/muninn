@@ -514,8 +514,9 @@ pub(crate) fn has_token(s: &State, lane: usize, index: usize, kind: PickerKind) 
 pub(crate) fn local_now() -> (CivilDate, CivilTime) {
     // A clock before 1970 (or an `as_millis` overflow) maps to 1970-01-01
     // 00:00, the same harmless fallback `LocalTime` uses when the OS has no
-    // time-zone answer. Normal clocks never reach it.
-    let epoch_ms = crate::state::wall_ms();
+    // time-zone answer. Normal clocks never reach it. The clock is the same
+    // host-aware one Insert date reads, so a browser no longer shows 1970.
+    let epoch_ms = crate::insert_date::now_epoch_ms();
     date_time_from_local(rune::LocalTime::at(epoch_ms))
 }
 

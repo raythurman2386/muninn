@@ -32,6 +32,7 @@ mod global_shortcut;
 mod graph_view;
 #[cfg(feature = "native")]
 mod import_document;
+mod insert_date;
 mod kanban_archive;
 mod kanban_dates;
 mod kanban_drag;

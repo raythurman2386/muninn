@@ -64,6 +64,8 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Ausgewählte Notiz umbenennen (auf der Tafel: die Tafel)"
         }
         Key::HelpEditDeleteSelectedNote => "Ausgewählte Notiz löschen",
+        Key::HelpEditInsertDate => "Das heutige Datum einfügen",
+        Key::HelpEditInsertTime => "Die aktuelle Uhrzeit einfügen",
         Key::HelpGroupKanban => "Kanban",
         Key::HelpKanbanMoveThroughControls => "Durch die Steuerelemente der Tafel navigieren",
         Key::HelpKanbanMoveBetweenLaneCards => {
@@ -167,6 +169,28 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsEditorTemplatePlaceholder => {
             "Markdown, das oben in jede neue Notiz eingefügt wird"
         }
+        Key::SettingsEditorInsertTitle => "Datum und Uhrzeit einfügen",
+        Key::SettingsEditorInsertCaption => {
+            "Formate und Namen für Datum einfügen und Uhrzeit einfügen."
+        }
+        Key::SettingsEditorInsertDateFormatLabel => "Datumsformat",
+        Key::SettingsEditorInsertDateFormatHelp => {
+            "Token: YYYY YY MMMM MMM MM M DD D Do dddd ddd dd d. [Text] ist wörtlich."
+        }
+        Key::SettingsEditorInsertTimeFormatLabel => "Zeitformat",
+        Key::SettingsEditorInsertTimeFormatHelp => {
+            "Token: HH H hh h mm m ss s A a. [Text] ist wörtlich."
+        }
+        Key::SettingsEditorWeekdayNamesLabel => "Wochentagsnamen",
+        Key::SettingsEditorWeekdayNamesHelp => {
+            "Sieben Namen, Sonntag zuerst, durch Kommas getrennt. Leer verwendet die App-Sprache."
+        }
+        Key::SettingsEditorWeekdayNamesPlaceholder => "Sonntag, Montag, Dienstag",
+        Key::SettingsEditorMonthNamesLabel => "Monatsnamen",
+        Key::SettingsEditorMonthNamesHelp => {
+            "Zwölf Namen, Januar zuerst, durch Kommas getrennt. Leer verwendet die App-Sprache."
+        }
+        Key::SettingsEditorMonthNamesPlaceholder => "Januar, Februar, März",
         Key::SettingsAppearanceThemeTitle => "Design",
         Key::SettingsAppearanceThemeFollowing => "Folgt dem Omarchy-Systemdesign",
         Key::SettingsAppearanceAccentTitle => "Akzentfarbe",
@@ -501,6 +525,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteActionToggleFocusMode => "Fokusmodus umschalten",
         Key::PaletteActionNewKanban => "Neues Kanban",
         Key::PaletteActionConvertToKanban => "Leere Notiz in Kanban umwandeln",
+        Key::PaletteActionInsertDate => "Datum einfügen",
+        Key::PaletteActionInsertTime => "Uhrzeit einfügen",
         Key::PaletteActionImportDocument => "Dokument importieren…",
         Key::PaletteActionExportVault => "Tresor exportieren…",
         Key::PaletteActionImportVault => "Tresor importieren…",
@@ -523,6 +549,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::PaletteKeywordsNewKanban => "kanban erstellen hinzufügen spalten karten aufgaben",
         Key::PaletteKeywordsConvertToKanban => "kanban leer umwandeln spalten karten aufgaben",
+        Key::PaletteKeywordsInsertDate => "heute datum",
+        Key::PaletteKeywordsInsertTime => "uhrzeit jetzt",
         Key::PaletteKeywordsImportDocument => {
             "import dokument docx doc word pdf office odt rtf epub csv"
         }
