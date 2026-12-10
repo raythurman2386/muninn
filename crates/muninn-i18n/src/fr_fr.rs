@@ -1011,6 +1011,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultIndexEmpty => "Aucun fichier dans ce coffre pour l’instant.",
         Key::VaultIndexRefresh => "Actualiser",
         Key::VaultIndexOpenFile => "Ouvrir le fichier",
+        Key::VaultIndexCannotOpen => "Impossible d’ouvrir ce fichier sur cet appareil",
         Key::SettingsSection => "Section des paramètres",
         Key::SettingsAutosave => "Sauvegarde automatique",
         Key::SettingsDiagnostics => "Diagnostic",

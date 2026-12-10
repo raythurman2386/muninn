@@ -88,14 +88,15 @@ impl State {
             .collect();
     }
 
-    /// Refresh button: re-read the whole vault, then rebuild the rows. This is
-    /// a file listing, so it uses the note scan only to keep note ids current;
-    /// the rows themselves still come from `files()`.
+    /// Refresh button: re-read the vault, then rebuild the rows. Small vaults
+    /// use the safe reload path so the selection is re-resolved by path before
+    /// note ids change; larger ones run the existing chunked scan instead of a
+    /// full synchronous read on the UI thread.
     pub fn rescan_vault_index(&mut self) {
         if !self.vault_index_open {
             return;
         }
-        self.refresh_index_only();
+        self.rescan_vault_index_from_disk();
         self.refresh_vault_index();
     }
 
@@ -307,13 +308,23 @@ fn vault_index_row(s: &State, k: &Kit, index: usize, entry: &VaultIndexRow) -> E
     } else {
         format!("{name} · {folder}")
     };
-    let help = match &entry.target {
-        VaultIndexTarget::File(_) => {
-            format!("{} · {help}", t(TextKey::VaultIndexOpenFile))
+    // A host without the desktop opener (the browser and Android) cannot hand
+    // a file to another application. The row stays visible so the vault's
+    // files are complete, but it says so instead of offering a press that can
+    // only report the browser-build error.
+    let cannot_open =
+        cfg!(not(feature = "native")) && matches!(entry.target, VaultIndexTarget::File(_));
+    let help = if cannot_open {
+        format!("{} · {help}", t(TextKey::VaultIndexCannotOpen))
+    } else {
+        match &entry.target {
+            VaultIndexTarget::File(_) => {
+                format!("{} · {help}", t(TextKey::VaultIndexOpenFile))
+            }
+            VaultIndexTarget::Note(_) | VaultIndexTarget::Board(_) => help,
         }
-        VaultIndexTarget::Note(_) | VaultIndexTarget::Board(_) => help,
     };
-    row()
+    let mut row = row()
         .key(entry.key.clone())
         .w_full()
         .min_w(0.0)
@@ -323,32 +334,36 @@ fn vault_index_row(s: &State, k: &Kit, index: usize, entry: &VaultIndexRow) -> E
         .radius(7.0)
         .center_y()
         .fill(Color::TRANSPARENT)
-        .hover(k.c.hover)
-        .press(k.c.pressed)
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .focus_ring(2.0, 1.0, k.c.text_accent)
-        .role("button")
         .label(accessible)
-        .help(help)
-        .on_press(move |s: &mut State| s.open_vault_index_row(index))
-        .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .child(
-                    text(name)
-                        .key(format!("{}-name", entry.key))
-                        .font(k.ty.ui_compact)
-                        .color(k.c.text_base)
-                        .truncate(),
-                )
-                .child(
-                    text(entry.rel.clone())
-                        .key(format!("{}-path", entry.key))
-                        .font(caption(k))
-                        .color(k.c.text_faint)
-                        .truncate(),
-                ),
-        )
+        .help(help);
+    row = if cannot_open {
+        row.role("listitem")
+    } else {
+        row.hover(k.c.hover)
+            .press(k.c.pressed)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.text_accent)
+            .role("button")
+            .on_press(move |s: &mut State| s.open_vault_index_row(index))
+    };
+    row.child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .child(
+                text(name)
+                    .key(format!("{}-name", entry.key))
+                    .font(k.ty.ui_compact)
+                    .color(k.c.text_base)
+                    .truncate(),
+            )
+            .child(
+                text(entry.rel.clone())
+                    .key(format!("{}-path", entry.key))
+                    .font(caption(k))
+                    .color(k.c.text_faint)
+                    .truncate(),
+            ),
+    )
 }

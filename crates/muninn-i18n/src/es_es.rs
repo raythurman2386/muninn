@@ -992,6 +992,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultIndexEmpty => "Aún no hay archivos en esta bóveda.",
         Key::VaultIndexRefresh => "Actualizar",
         Key::VaultIndexOpenFile => "Abrir archivo",
+        Key::VaultIndexCannotOpen => "No se puede abrir este archivo en este dispositivo",
         Key::SettingsSection => "Sección de ajustes",
         Key::SettingsAutosave => "Guardado automático",
         Key::SettingsDiagnostics => "Diagnóstico",

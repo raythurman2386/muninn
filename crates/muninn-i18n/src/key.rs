@@ -719,6 +719,7 @@ keys! {
     VaultIndexEmpty => "vault_index.empty",
     VaultIndexRefresh => "vault_index.refresh",
     VaultIndexOpenFile => "vault_index.open_file",
+    VaultIndexCannotOpen => "vault_index.cannot_open",
     SettingsSection => "settings.section",
     SettingsAutosave => "settings.help.autosave",
     SettingsDiagnostics => "settings.help.diagnostics",

@@ -99,8 +99,12 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.close_palette();
     }
     // F2 renames the selected note, Delete asks to delete it. When a text
-    // field is focused, Delete edits text instead, so skip both then.
+    // field is focused, Delete edits text instead, so skip both then. Settings,
+    // Help and the Vault index are pages over the note surface: their visible
+    // keyboard owner is the page, so hidden-note commands must not run behind
+    // them (mirroring the Focus command's page guard).
     let typing = s.is_typing();
+    let page_owns_note = s.settings_open || s.help || s.vault_index_open;
     // DES-01: Cmd/Ctrl+? opens Help from anywhere, including the editor (it is
     // a command chord, not typed text). Plain `?` also works when no text field
     // owns the keyboard; inside the editor `?` stays a literal question mark.
@@ -122,18 +126,28 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         // #43: on Board, F2 renames the open board (in its header title).
-        if e.key == Key::Function(2) && s.mode == Mode::Board && s.begin_rename_open_board() {
+        if e.key == Key::Function(2)
+            && s.mode == Mode::Board
+            && !page_owns_note
+            && s.begin_rename_open_board()
+        {
             return true;
         }
         if e.key == Key::Function(2)
             && let Some(id) = s.selected
         {
+            if page_owns_note {
+                return true;
+            }
             s.begin_rename_note(id);
             return true;
         }
         if e.key == Key::Delete
             && let Some(id) = s.selected
         {
+            if page_owns_note {
+                return true;
+            }
             s.delete_note(id);
             return true;
         }
@@ -143,14 +157,18 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     } else if e.is_command('p') {
         // M2 EDT-03: the insert-link picker (NOT feed find or a command
         // palette). Cmd/Ctrl+K stays search focus.
-        s.open_link_picker();
+        if !page_owns_note {
+            s.open_link_picker();
+        }
     } else if e.is_command('f') {
         // M2 EDT-01: find inside the open note. Kanban slice 13: on the
         // Kanban page the same chord opens the board's own Find bar, which
         // searches the parsed board rather than the (unmounted) Write buffer.
         // On a Kanban page with no board it does nothing: the note bar would
         // be hidden and would leave the page without a keyboard owner.
-        if s.mode == Mode::Kanban {
+        if page_owns_note {
+            // A page over the note has no visible note find bar.
+        } else if s.mode == Mode::Kanban {
             s.open_kanban_find();
         } else {
             s.open_find();
@@ -162,7 +180,9 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     } else if e.is_command(']') {
         s.forward();
     } else if e.is_command('n') {
-        s.new_note();
+        if !page_owns_note {
+            s.new_note();
+        }
     } else if import_document_chord(s, e, tx) {
         // Handled by the native helper (⌘I / Ctrl+I).
     } else if e.is_command('s') {
@@ -174,14 +194,16 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         } else if s.mode == Mode::Kanban {
             s.save_kanban();
         }
-    } else if e.mods.shift && e.is_command('d') {
+    } else if insert_date_chord(e) {
         // #433: ⇧⌘D writes today's date at the caret.
         crate::insert_date::insert_date(s);
-    } else if e.mods.shift && e.is_command('t') {
+    } else if insert_time_chord(e) {
         // #433: ⇧⌘T writes the current time at the caret.
         crate::insert_date::insert_time(s);
     } else if e.is_command('e') {
-        s.toggle_preview();
+        if !page_owns_note {
+            s.toggle_preview();
+        }
     } else if e.is_command('g') {
         s.toggle_graph();
     } else if e.is_command('l') {
@@ -221,5 +243,30 @@ fn import_document_chord(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 #[cfg(not(feature = "native"))]
 fn import_document_chord(_s: &mut State, _e: &KeyEvent, _tx: &mut Tx) -> bool {
+    false
+}
+
+/// #433: ⇧⌘D / Ctrl+Shift+D. A browser tab claims that chord for itself
+/// (bookmark all tabs), so wasm32 leaves it to the page and offers the command
+/// only through the palette.
+#[cfg(not(target_arch = "wasm32"))]
+fn insert_date_chord(e: &KeyEvent) -> bool {
+    e.mods.shift && e.is_command('d')
+}
+
+#[cfg(target_arch = "wasm32")]
+fn insert_date_chord(_e: &KeyEvent) -> bool {
+    false
+}
+
+/// #433: ⇧⌘T / Ctrl+Shift+T; a browser global on wasm32, for the same reason
+/// as [`insert_date_chord`].
+#[cfg(not(target_arch = "wasm32"))]
+fn insert_time_chord(e: &KeyEvent) -> bool {
+    e.mods.shift && e.is_command('t')
+}
+
+#[cfg(target_arch = "wasm32")]
+fn insert_time_chord(_e: &KeyEvent) -> bool {
     false
 }
