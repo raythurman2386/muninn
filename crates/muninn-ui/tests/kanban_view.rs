@@ -62,6 +62,18 @@ fn fresh(tmp: &TempVault) -> (Runtime<State>, PathBuf, PathBuf) {
     (rt, config, state_home)
 }
 
+/// A phone-sized runtime: the kanban vault at `width` x 780.
+fn phone(tmp: &TempVault, width: f32) -> Runtime<State> {
+    let config = unique_dir("config");
+    let state_home = unique_dir("state");
+    let state = state_at(tmp.path(), &config, &state_home);
+    let mut rt = Runtime::new(state, view, (width, 780.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt
+}
+
 fn frame(rt: &mut Runtime<State>) {
     rt.frame(1.0 / 60.0);
 }
@@ -462,4 +474,74 @@ fn a_re_read_keeps_the_selection_on_its_card_and_drops_it_when_gone() {
     frame(&mut rt);
     assert_eq!(rt.state.kanban_selected, None);
     assert_eq!(shown(&rt), Some("Sprint.md"));
+}
+
+/// One element's window rectangle: x, y, width, height.
+fn rect_of(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .map_or_else(|| panic!("missing {key}"), |e| e.rect)
+}
+
+#[test]
+fn every_header_action_is_reachable_by_touch_on_a_phone() {
+    let tmp = kanban_vault();
+    for width in [320.0, 360.0, 390.0] {
+        let mut rt = phone(&tmp, width);
+        show(&mut rt, "Sprint");
+        settle(&mut rt);
+        let mut bottom = 0.0_f32;
+        for key in ["kanban-open-markdown", "kanban-settings"] {
+            let rect = rect_of(&rt, key);
+            assert!(
+                rect[0] >= 0.0 && rect[0] + rect[2] <= width,
+                "{key} at {width}: off the window {rect:?}"
+            );
+            assert!(
+                rect[1] >= 0.0 && rect[1] + rect[3] <= 780.0,
+                "{key} at {width}: off the window {rect:?}"
+            );
+            assert!(
+                rect[3] >= 48.0,
+                "{key} at {width}: {}pt tall, want 48",
+                rect[3]
+            );
+            bottom = bottom.max(rect[1] + rect[3]);
+        }
+        // The wrapped header pushes the board down, never over it.
+        let body = rect_of(&rt, "kanban-body");
+        assert!(
+            body[1] >= bottom,
+            "board at {width} starts at {} above the actions ending at {bottom}",
+            body[1]
+        );
+    }
+}
+
+#[test]
+fn the_desktop_header_keeps_its_actions_on_one_row_at_840() {
+    let tmp = kanban_vault();
+    let mut rt = phone(&tmp, 840.0);
+    assert!(!rt.state.compact(), "840 is the desktop minimum");
+    show(&mut rt, "Sprint");
+    settle(&mut rt);
+    let mut top: Option<f32> = None;
+    for key in [
+        "kanban-filter-toggle",
+        "kanban-archive",
+        "kanban-view-switch",
+        "kanban-settings",
+        "kanban-open-markdown",
+    ] {
+        let rect = rect_of(&rt, key);
+        assert!(
+            rect[0] + rect[2] <= 840.0,
+            "{key} at 840: off the window {rect:?}"
+        );
+        match top {
+            None => top = Some(rect[1]),
+            Some(first) => assert_eq!(rect[1], first, "{key} wrapped to a second row"),
+        }
+    }
 }
