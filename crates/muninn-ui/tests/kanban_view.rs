@@ -13,6 +13,8 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 const SPRINT: &str = include_str!("../../muninn-core/tests/fixtures/kanban/lanes-and-limits.md");
 const BUSY: &str = include_str!("../../muninn-core/tests/fixtures/kanban/over-limit.md");
 const TORN: &str = include_str!("../../muninn-core/tests/fixtures/kanban/bad-json.md");
+/// A board whose third lane ("Waiting") starts collapsed.
+const DRAG: &str = include_str!("../../muninn-core/tests/fixtures/kanban/drag-board.md");
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -271,6 +273,47 @@ fn lanes_show_counts_limits_over_limit_and_complete() {
         (0..4).all(|i| rt.find(&format!("kanban-lane-{i}-over")).is_none()),
         "no lane is over"
     );
+}
+
+#[test]
+fn a_collapsed_lane_title_truncates_to_one_line_and_keeps_its_label() {
+    let tmp = TempVault::new(&[
+        ("Agenda.md", "# Agenda\n\nA plain note.\n"),
+        ("Board.md", DRAG),
+    ]);
+    let (mut rt, _, _) = fresh(&tmp);
+    show(&mut rt, "Board");
+    settle(&mut rt);
+    let elements = rt.elements();
+    let strip = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("kanban-lane-2"))
+        .expect("the collapsed strip is drawn");
+    assert!(
+        strip
+            .label
+            .as_deref()
+            .is_some_and(|label| label.contains("Waiting")),
+        "the strip keeps the full title as its label: {:?}",
+        strip.label
+    );
+    let title = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("kanban-lane-2-title"))
+        .expect("the strip's title is drawn");
+    assert_eq!(title.text.as_deref(), Some("Waiting"));
+    let line = title
+        .text_style
+        .as_ref()
+        .expect("the title resolves its typography")
+        .line_height;
+    let height = title.text_size.expect("the title is laid out")[1];
+    assert!(
+        height <= line + 1.0,
+        "the title is {height:.1} pt tall on a {line:.1} pt line: {:?}",
+        title.text_size
+    );
+    assert!(title.truncate, "the narrow strip truncates, not wraps");
 }
 
 #[test]
