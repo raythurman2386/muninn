@@ -517,7 +517,7 @@ pub(crate) fn delete_lane_confirm(s: &State, k: &Kit, lane: usize) -> El {
         .child(
             text(question)
                 .key("kanban-delete-lane-question")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_base)
                 .wrap_anywhere()
                 .w_full()

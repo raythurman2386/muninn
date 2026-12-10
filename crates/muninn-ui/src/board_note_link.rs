@@ -252,12 +252,12 @@ pub(crate) fn prompt(s: &State, k: &Kit) -> Option<El> {
                 .center_y()
                 .child(
                     text(t(TextKey::BoardLinkTitle))
-                        .font(k.ty.caption())
+                        .font(crate::view::caption(k))
                         .color(k.c.text_muted),
                 )
                 .child(
                     text(t(TextKey::BoardLinkHint))
-                        .font(k.ty.caption())
+                        .font(crate::view::caption(k))
                         .color(k.c.text_faint),
                 ),
         )
@@ -266,7 +266,7 @@ pub(crate) fn prompt(s: &State, k: &Kit) -> Option<El> {
         card = card.child(
             text(error.clone())
                 .key("board-note-link-error")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.danger.fg)
                 .padding(2.0),
         );

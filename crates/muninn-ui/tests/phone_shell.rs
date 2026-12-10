@@ -562,19 +562,38 @@ fn phone_bottom_bar_has_five_readable_destinations_at_320() {
 
 #[test]
 fn mode_bar_fits_between_600_and_840() {
-    for width in [600.0, 700.0, 840.0] {
-        let (_vault, rt) = runtime((width, 780.0));
+    // 600-840 keeps the desktop shell, and a kanban note adds its "Open as
+    // kanban" action to the same title bar. At 900 and 940 the title bar is
+    // at its tightest: the words return to the mode switch but the action is
+    // still icon-only, and both must stay inside the window. The action keeps
+    // its icon-only form until 1100, where the labelled mode switch fits even
+    // in the pseudo locale.
+    for width in [
+        600.0, 601.0, 700.0, 840.0, 900.0, 940.0, 1000.0, 1100.0, 1180.0,
+    ] {
+        let (_vault, mut rt) = runtime((width, 780.0));
         assert!(!rt.state.compact());
-        for e in rt.elements() {
-            if e.key.as_deref().is_some_and(|k| k.starts_with("mode-")) {
-                assert!(
-                    e.rect[0] + e.rect[2] <= width + 1.0,
-                    "{} at {width}: {:?}",
-                    e.key.as_deref().unwrap_or(""),
-                    e.rect
-                );
-            }
+        let board = rt.state.vault.resolve("Board").expect("Board");
+        rt.update(move |s, _| s.load_note(board, false));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
         }
+        let mut chip = false;
+        for e in rt.elements() {
+            let Some(key) = e.key.as_deref() else {
+                continue;
+            };
+            if !key.starts_with("mode-") && key != "open-as-kanban" {
+                continue;
+            }
+            chip |= key == "open-as-kanban";
+            assert!(
+                e.rect[0] >= -1.0 && e.rect[0] + e.rect[2] <= width + 1.0,
+                "{key} at {width}: {:?}",
+                e.rect
+            );
+        }
+        assert!(chip, "a kanban note offers Open as kanban at {width}");
     }
 }
 
@@ -778,16 +797,47 @@ fn lock_surfaces_fit_a_360dp_phone() {
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
+    // A phone with the IME up: the card and every field/action must stay
+    // inside the safe rect and above the software keyboard.
+    rt.set_safe_area([24.0, 24.0, 16.0, 24.0]);
+    rt.set_keyboard_inset(300.0);
     let plain = rt.state.vault.resolve("Plain").expect("Plain");
     rt.update(|s, _| s.begin_lock_note(plain));
-    for _ in 0..3 {
+    for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
+    let keyboard_top = 780.0 - 300.0;
     let card = rt.presented("lock-prompt").expect("lock prompt").0;
     assert!(
-        card[0] >= -1.0 && card[0] + card[2] <= 361.0,
-        "lock prompt is inside 360dp: {card:?}"
+        card[0] >= 23.5 && card[0] + card[2] <= 360.0 - 24.0 + 0.5,
+        "lock prompt is inside the safe left/right: {card:?}"
     );
+    assert!(
+        card[1] >= -1.0 && card[1] + card[3] <= keyboard_top + 0.5,
+        "lock prompt is above the keyboard: {card:?}"
+    );
+    for key in [
+        "lock-password-box",
+        "lock-confirm-box",
+        "lock-prompt-cancel",
+        "lock-prompt-submit",
+    ] {
+        let field = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .0;
+        assert!(
+            field[0] >= 23.5
+                && field[0] + field[2] <= 360.0 - 24.0 + 0.5
+                && field[1] >= -1.0
+                && field[1] + field[3] <= keyboard_top + 0.5,
+            "{key} is inside the safe rect and above the keyboard: {field:?}"
+        );
+        assert!(
+            field[2] >= 48.0 && field[3] >= 48.0,
+            "{key} is thumb-sized on a phone: {field:?}"
+        );
+    }
     rt.update(|s, _| s.cancel_lock_prompt());
     let secret = rt.state.vault.resolve("Secret").expect("Secret");
     rt.update(|s, _| s.load_note(secret, false));
@@ -802,6 +852,44 @@ fn lock_surfaces_fit_a_360dp_phone() {
         card[0] >= -1.0 && card[0] + card[2] <= 361.0,
         "locked note card is inside 360dp: {card:?}"
     );
+    let unlock = rt
+        .presented("locked-note-unlock")
+        .expect("locked note unlock")
+        .0;
+    assert!(
+        unlock[2] >= 48.0 && unlock[3] >= 48.0,
+        "the unlock button is thumb-sized on a phone: {unlock:?}"
+    );
+}
+
+#[test]
+fn lock_prompt_keeps_its_desktop_targets() {
+    let (_vault, mut rt) = runtime((1180.0, 780.0));
+    let plain = rt.state.vault.resolve("Alpha").expect("Alpha");
+    rt.update(|s, _| s.begin_lock_note(plain));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    for key in ["lock-password-box", "lock-confirm-box"] {
+        let field = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .0;
+        assert!(
+            (field[3] - 30.0).abs() < 0.5,
+            "{key} stays 30 pt on desktop: {field:?}"
+        );
+    }
+    for key in ["lock-prompt-cancel", "lock-prompt-submit"] {
+        let button = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .0;
+        assert!(
+            (button[3] - 28.0).abs() < 0.5,
+            "{key} stays 28 pt on desktop: {button:?}"
+        );
+    }
 }
 
 #[test]

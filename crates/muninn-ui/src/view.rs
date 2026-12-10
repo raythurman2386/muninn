@@ -185,6 +185,33 @@ fn scale_type(ty: &mut rune_kit::Type, factor: f32) {
     }
 }
 
+/// The OS text scale, recovered from the `ui` role that [`scale_type`] has
+/// already scaled. The theme's base `ui` is 13 pt, the same in every Muninn
+/// kit, so this is the factor the scale was applied with.
+fn text_scale(k: &Kit) -> f32 {
+    k.ty.ui.size / 13.0
+}
+
+/// A line height written as its 100% value, made to follow the OS text scale.
+/// Roles carry a scaled line height of their own; this is for the few call
+/// sites that need a line taller than the role's (the editor) or that Rune
+/// fixes with a literal (the caption's 16).
+fn scaled_line(k: &Kit, base: f32) -> f32 {
+    base * text_scale(k)
+}
+
+/// Muninn's caption: the kit's `small` role on its 16 pt line, with the line
+/// height following the OS text scale.
+///
+/// `Type::caption()` re-applies a literal `.lh(16.0)`, so at 200% text it would
+/// keep a 22 pt caption on a 16 pt line. Call sites use this instead; at 100%
+/// it is exactly `k.ty.caption()`.
+pub(crate) fn caption(k: &Kit) -> TextStyle {
+    let mut style = k.ty.caption();
+    style.line_height = scaled_line(k, 16.0);
+    style
+}
+
 fn sidebar(s: &State, k: &Kit) -> El {
     let c = s.compact();
     // #293: the folder headers drawn this frame are the drop targets for a
@@ -303,7 +330,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .gap(5.0)
                 .items_center()
                 .child(text(title).font(k.ty.ui_compact).color(k.c.text_muted))
-                .child(text(hint).font(k.ty.caption()).color(k.c.text_faint)),
+                .child(text(hint).font(caption(k)).color(k.c.text_faint)),
         );
     }
 
@@ -477,12 +504,12 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .center_y()
                 .child(
                     text(sidebar_summary(count, links))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 )
                 .child(spacer())
                 .child(broken_chip(s, k))
-                .child(text("⌘K").font(k.ty.caption()).color(k.c.text_faint)),
+                .child(text("⌘K").font(caption(k)).color(k.c.text_faint)),
         )
 }
 
@@ -502,7 +529,7 @@ fn note_tag_summary(s: &State, k: &Kit) -> El {
         .child(
             text(note_tag_filter_summary(tag))
                 .key("note-tag-filter-summary-text")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_muted)
                 .shrink()
                 .truncate(),
@@ -510,7 +537,7 @@ fn note_tag_summary(s: &State, k: &Kit) -> El {
         .child(
             text(t(TextKey::Clear))
                 .key("note-tag-filter-clear")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_accent)
                 .cursor(Cursor::Pointer)
                 .role("button")
@@ -555,7 +582,7 @@ fn broken_chip(s: &State, k: &Kit) -> El {
                 false
             }
         })
-        .child(text(label).font(k.ty.caption()).color(color))
+        .child(text(label).font(caption(k)).color(color))
         .on_press(|s: &mut State| s.open_broken_links())
 }
 
@@ -611,7 +638,7 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
         )
         .child(
             text(count.to_string())
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint),
         )
         .child(folder_new_button(k, &slug, folder, s.compact()))
@@ -805,7 +832,7 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
                 )
                 .child(
                     text(subtitle)
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .truncate(),
                 ),
@@ -1006,7 +1033,7 @@ fn sync_section(s: &State, k: &Kit) -> El {
             ))
             .child(
                 text(t(TextKey::SyncProviderDriveCaption))
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_faint)
                     .wrap(),
             )
@@ -1046,7 +1073,7 @@ fn sync_section(s: &State, k: &Kit) -> El {
                 .child(
                     text(format!("{provider}. {}", s.sync_status()))
                         .key("settings-sync-status")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_base)
                         .wrap(),
                 )
@@ -1171,7 +1198,7 @@ fn tailnet_key_row(s: &State, k: &Kit) -> El {
         .gap(2.0)
         .child(
             text(t(TextKey::SyncTailnetKeyLabel))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_muted),
         )
         .child(value.font(k.ty.ui_compact).color(k.c.text_base))
@@ -1228,7 +1255,7 @@ fn sync_field(
     col()
         .w_full()
         .gap(2.0)
-        .child(text(t(label)).font(k.ty.caption()).color(k.c.text_muted))
+        .child(text(t(label)).font(caption(k)).color(k.c.text_muted))
         .child(
             text_input(field, k.ty.ui_compact)
                 .key(sync_field_key(label))
@@ -1354,7 +1381,7 @@ fn settings_header(s: &State, k: &Kit) -> El {
     if !compact {
         header = header.child(
             text(t(TextKey::SettingsChangesSave))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint)
                 .truncate(),
         );
@@ -1435,16 +1462,16 @@ pub(crate) fn settings_card(k: &Kit) -> El {
 
 /// A card's heading: the group title, then its explanation in muted caption
 /// text, so every card opens with the same vertical rhythm.
-pub(crate) fn settings_heading(k: &Kit, title: &str, caption: Option<&str>) -> El {
+pub(crate) fn settings_heading(k: &Kit, title: &str, explanation: Option<&str>) -> El {
     let mut heading = col()
         .w_full()
         .min_w(0.0)
         .gap(3.0)
         .child(text(title).font(k.ty.ui_medium).color(k.c.text_base));
-    if let Some(caption) = caption {
+    if let Some(explanation) = explanation {
         heading = heading.child(
-            text(caption)
-                .font(k.ty.caption())
+            text(explanation)
+                .font(caption(k))
                 .color(k.c.text_muted)
                 .wrap(),
         );
@@ -1525,7 +1552,7 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     if s.recent_vaults().is_empty() {
         recents = recents.child(
             text(t(TextKey::SettingsVaultsRecentEmpty))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint)
                 .padding(4.0),
         );
@@ -1797,7 +1824,7 @@ fn settings_accent_control(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     text(label)
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(if selected {
                             k.c.text_base
                         } else {
@@ -2033,7 +2060,7 @@ fn settings_updates_section(s: &State, k: &Kit) -> El {
 fn settings_caption(k: &Kit, key: &'static str, line: &str) -> El {
     text(line.to_owned())
         .key(key)
-        .font(k.ty.caption())
+        .font(caption(k))
         .color(k.c.text_muted)
         .wrap()
 }
@@ -2106,7 +2133,7 @@ fn settings_graph_tab(s: &State, k: &Kit) -> El {
             col().w_full().gap(8.0).child(picker).child(
                 text(status)
                     .key("settings-reduced-motion-status")
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_muted)
                     .wrap(),
             ),
@@ -2181,14 +2208,14 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
                 .child(
                     text(t(TextKey::SyncProviderDriveCaption))
                         .key("settings-sync-android-caption")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .wrap(),
                 )
                 .child(
                     text(t(TextKey::AndroidSyncDriveNote))
                         .key("settings-sync-android-note")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .wrap(),
                 ),
@@ -2200,7 +2227,7 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
             let mut details = col().w_full().gap(10.0).child(
                 text(authorization_text.clone())
                     .key("settings-sync-android-authorization")
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_base)
                     .wrap(),
             );
@@ -2214,7 +2241,7 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
                 details = details.child(
                     text(crate::android_sync::sign_in_detail_line(raw))
                         .key("settings-sync-android-detail")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .wrap(),
                 );
@@ -2224,7 +2251,7 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
                 details = details.child(
                     text(format!("{}. {}", t(TextKey::SyncProviderDriveName), status))
                         .key("settings-sync-status")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .wrap(),
                 );
@@ -2296,7 +2323,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
             .child(
                 text(t(TextKey::SyncWebPatCaption))
                     .key("settings-sync-pat-caption")
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_faint)
                     .wrap(),
             ),
@@ -2312,14 +2339,14 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
             .child(
                 text(t(TextKey::SyncProviderDriveCaption))
                     .key("settings-sync-drive-caption")
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_faint)
                     .wrap(),
             )
             .child(
                 text(t(TextKey::SyncWebDriveNote))
                     .key("settings-sync-drive-note")
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_faint)
                     .wrap(),
             ),
@@ -2353,7 +2380,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
                 .child(
                     text(t(TextKey::SyncWebProviderNote))
                         .key("settings-sync-provider-note")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .wrap(),
                 ),
@@ -2367,7 +2394,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
                 .child(
                     text(status)
                         .key("settings-sync-status")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_base)
                         .wrap(),
                 )
@@ -2418,7 +2445,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
         .child(
             text(t(TextKey::SettingsVaultsPathHint))
                 .key("vault-hint")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint)
                 .wrap()
                 .w_full(),
@@ -2426,7 +2453,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
         .child(if let Some(error) = &s.error {
             text(error.clone())
                 .key("vault-prompt-error")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.danger.fg)
                 .wrap_anywhere()
                 .w_full()
@@ -2447,7 +2474,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                         .fill(k.c.layer_03)
                         .child(
                             text(t(TextKey::SettingsVaultsOpenAction))
-                                .font(k.ty.caption())
+                                .font(caption(k))
                                 .color(k.c.text_base),
                         )
                         .on_press(|s: &mut State| s.submit_vault_path()),
@@ -2458,7 +2485,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                         .py(3.0)
                         .child(
                             text(t(TextKey::SettingsVaultsNewAction))
-                                .font(k.ty.caption())
+                                .font(caption(k))
                                 .color(k.c.text_muted),
                         )
                         .on_press(|s: &mut State| s.submit_new_vault()),
@@ -2469,7 +2496,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                         .py(3.0)
                         .child(
                             text(t(TextKey::Cancel))
-                                .font(k.ty.caption())
+                                .font(caption(k))
                                 .color(k.c.text_muted),
                         )
                         .on_press(|s: &mut State| s.cancel_vault_prompt()),
@@ -2535,7 +2562,7 @@ fn new_note_row(s: &State, k: &Kit) -> El {
                 .hover(k.c.hover)
                 .child(
                     text(t(TextKey::Cancel))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_muted),
                 )
                 .on_press(|s: &mut State| s.cancel_new_note()),
@@ -2584,7 +2611,7 @@ fn rename_note_row(s: &State, k: &Kit) -> El {
                 .hover(k.c.hover)
                 .child(
                     text(t(TextKey::Cancel))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_muted),
                 )
                 .on_press(|s: &mut State| s.cancel_rename_note()),
@@ -3093,7 +3120,7 @@ fn link_impact_row(
         .border(1.0, k.c.border_base)
         .child(
             text(summary.to_owned())
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.warning.fg),
         )
         .child(
@@ -3121,7 +3148,7 @@ fn link_impact_row(
                     } else {
                         t(TextKey::RenameLeaveDangling)
                     })
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_muted),
                 ),
         )
@@ -3135,11 +3162,7 @@ fn link_impact_row(
                         .px(8.0)
                         .py(3.0)
                         .fill(k.c.layer_03)
-                        .child(
-                            text(confirm_label)
-                                .font(k.ty.caption())
-                                .color(k.c.text_base),
-                        )
+                        .child(text(confirm_label).font(caption(k)).color(k.c.text_base))
                         .on_press(move |s: &mut State| confirm(s)),
                 )
                 .child(
@@ -3148,7 +3171,7 @@ fn link_impact_row(
                         .py(3.0)
                         .child(
                             text(t(TextKey::Cancel))
-                                .font(k.ty.caption())
+                                .font(caption(k))
                                 .color(k.c.text_muted),
                         )
                         .on_press(move |s: &mut State| cancel(s)),
@@ -3170,12 +3193,7 @@ fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
         .pl(20.0)
         .gap(8.0)
         .center_y()
-        .child(
-            text(label)
-                .font(k.ty.caption())
-                .color(k.c.danger.fg)
-                .grow(1.0),
-        )
+        .child(text(label).font(caption(k)).color(k.c.danger.fg).grow(1.0))
         .child(
             row()
                 .key("delete-yes")
@@ -3188,7 +3206,7 @@ fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
                 .hover(k.c.hover)
                 .child(
                     text(t(TextKey::CommonDelete))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(Color::WHITE),
                 )
                 .on_press(|s: &mut State| s.confirm_delete()),
@@ -3204,7 +3222,7 @@ fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
                 .hover(k.c.hover)
                 .child(
                     text(t(TextKey::Cancel))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_muted),
                 )
                 .on_press(|s: &mut State| s.cancel_delete()),
@@ -3416,7 +3434,7 @@ fn phone_nav_button(
         } else {
             k.c.icon_muted
         }))
-        .child(text(label).font(k.ty.caption()).color(if active {
+        .child(text(label).font(caption(k)).color(if active {
             k.c.text_base
         } else {
             k.c.text_muted
@@ -3523,7 +3541,7 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
                 .child(
                     text(subtitle)
                         .key("locked-note-folder")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .truncate()
                         .max_w(360.0),
@@ -3541,7 +3559,7 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
                 .child(
                     text(t(TextKey::LockedNoteBody))
                         .key("locked-note-body")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_muted)
                         .wrap()
                         .w_full()
@@ -3550,7 +3568,7 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
                 .child(
                     text(t(TextKey::LockedNoteRecoveryOff))
                         .key("locked-note-recovery")
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint)
                         .wrap()
                         .w_full()
@@ -3561,7 +3579,8 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
                         .variant(ButtonVariant::Submit)
                         .on_press(move |s: &mut State| s.begin_unlock_note(id))
                         .build(k)
-                        .key("locked-note-unlock"),
+                        .key("locked-note-unlock")
+                        .h(if s.compact() { 48.0 } else { 28.0 }),
                 ),
         )
 }
@@ -3655,7 +3674,7 @@ fn welcome_banner(s: &State, k: &Kit) -> El {
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.text_accent))
         .child(
             text(welcome_vault_created(&display_path(&s.vault.root)))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_base)
                 .grow(1.0)
                 .truncate(),
@@ -3696,7 +3715,7 @@ fn welcome_graph_hint(k: &Kit) -> El {
         .help(t(TextKey::WelcomeGraphHelp))
         .child(
             text(t(TextKey::WelcomeGraphPill))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_accent),
         )
         .on_press(|s: &mut State| {
@@ -3933,6 +3952,11 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
         return el();
     };
     let lock = prompt.kind == LockPromptKind::Lock;
+    let compact = s.compact();
+    // A compact card's fields and buttons are thumb-sized (#phone touch
+    // targets); the desktop card keeps its 30 pt boxes and 28 pt buttons.
+    let field_h = if compact { 48.0 } else { 30.0 };
+    let action_h = if compact { 48.0 } else { 28.0 };
     let title = if lock {
         t(TextKey::LockNoteTitle)
     } else {
@@ -3975,7 +3999,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
         .child(
             text(note_title)
                 .key("lock-prompt-note")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint)
                 .truncate()
                 .w_full(),
@@ -3986,7 +4010,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
         card = card.child(
             text(t(TextKey::LockLostPasswordWarning))
                 .key("lock-warning")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.warning.fg)
                 .wrap()
                 .w_full(),
@@ -4002,7 +4026,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
             row()
                 .key("lock-password-box")
                 .w_full()
-                .h(30.0)
+                .h(field_h)
                 .px(9.0)
                 .center_y()
                 .radius(k.radius.md)
@@ -4038,7 +4062,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
                 row()
                     .key("lock-confirm-box")
                     .w_full()
-                    .h(30.0)
+                    .h(field_h)
                     .px(9.0)
                     .center_y()
                     .radius(k.radius.md)
@@ -4067,7 +4091,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
     card = card.child(if let Some(error) = prompt.error {
         text(t(error))
             .key("lock-prompt-error")
-            .font(k.ty.caption())
+            .font(caption(k))
             .color(k.c.danger.fg)
             .wrap()
             .w_full()
@@ -4086,7 +4110,8 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut State| s.cancel_lock_prompt())
                     .build(k)
-                    .key("lock-prompt-cancel"),
+                    .key("lock-prompt-cancel")
+                    .h(action_h),
             )
             .child(
                 Button::new(if lock {
@@ -4097,23 +4122,41 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
                 .variant(ButtonVariant::Submit)
                 .on_press(|s: &mut State| s.submit_lock_prompt())
                 .build(k)
-                .key("lock-prompt-submit"),
+                .key("lock-prompt-submit")
+                .h(action_h),
             ),
     );
+    // The root's padding does not reach an absolutely positioned child, so
+    // this layer owns the same safe rect the root, main column and drawer use.
+    // With the IME up the bottom inset is the keyboard's, and the card centres
+    // in what is left: the fields and Cancel/Submit stay above it.
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
     el().key("lock-prompt-layer")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .fill(k.c.scrim)
-        .center()
-        .child(card)
+        .child(
+            col()
+                .key("lock-prompt-safe")
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .pl(safe[3])
+                .pr(safe[1])
+                .pt(safe[0])
+                .pb(bottom)
+                .center()
+                .child(card),
+        )
 }
 
 /// The caption above one prompt field.
 fn lock_field_label(k: &Kit, key: &str, label: TextKey) -> El {
     text(t(label))
         .key(key.to_owned())
-        .font(k.ty.caption())
+        .font(caption(k))
         .color(k.c.text_muted)
         .w_full()
 }
@@ -4165,7 +4208,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .a11y_hidden()
                 .child(
                     text(t(TextKey::PaletteEmpty))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 ),
         );
@@ -4262,13 +4305,13 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .fill(k.c.layer_02)
                 .child(
                     text(results(items.len()))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 )
                 .child(spacer())
                 .child(
                     text(t(TextKey::PaletteFooter))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 ),
         );
@@ -4299,7 +4342,7 @@ fn palette_section(k: &Kit, title: &str) -> El {
         .a11y_hidden()
         .child(
             text(title.to_uppercase())
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint),
         )
 }
@@ -4354,7 +4397,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
     if !subtitle.is_empty() {
         text_column = text_column.child(
             text(subtitle)
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint)
                 .truncate(),
         );
@@ -4386,7 +4429,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
         )
         .child(text_column);
     if !hint.is_empty() {
-        row = row.child(text(hint).font(k.ty.caption()).color(k.c.text_faint));
+        row = row.child(text(hint).font(caption(k)).color(k.c.text_faint));
     }
     row
 }
@@ -4544,7 +4587,7 @@ fn help_locked_notes(k: &Kit) -> El {
         card = card.child(
             text(t(copy))
                 .key(key)
-                .font(k.ty.ui_compact.lh(18.0))
+                .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
                 .color(k.c.text_base)
                 .wrap()
                 .w_full(),
@@ -4553,7 +4596,7 @@ fn help_locked_notes(k: &Kit) -> El {
     card.child(
         text(t(TextKey::HelpLockRename))
             .key("help-lock-rename")
-            .font(k.ty.ui_compact.lh(18.0))
+            .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
             .color(k.c.text_muted)
             .wrap()
             .w_full(),
@@ -4568,7 +4611,7 @@ fn help_about(s: &State, k: &Kit) -> El {
     help_card(k, "help-about", t(TextKey::SettingsAutosave))
         .child(
             text(autosave_help(delay))
-                .font(k.ty.ui_compact.lh(18.0))
+                .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
                 .color(k.c.text_base)
                 .wrap()
                 .w_full(),
@@ -4624,7 +4667,7 @@ fn help_diagnostics(s: &State, k: &Kit) -> El {
         body = body.child(
             text(line.clone())
                 .key(format!("help-diag-line-{index}"))
-                .font(k.ty.ui_compact.lh(18.0))
+                .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
                 .color(k.c.text_base)
                 .wrap_anywhere()
                 .w_full()
@@ -4637,7 +4680,7 @@ fn help_diagnostics(s: &State, k: &Kit) -> El {
         body = body
             .child(
                 text(t(TextKey::HelpLastLogLines))
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_muted),
             )
             .child(log);
@@ -4739,7 +4782,7 @@ fn help_trash(s: &State, k: &Kit) -> El {
                 .center_y()
                 .child(
                     text(summary)
-                        .font(k.ty.ui_compact.lh(18.0))
+                        .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
                         .color(k.c.text_base)
                         .wrap()
                         .grow(1.0)
@@ -4767,7 +4810,7 @@ fn help_trash(s: &State, k: &Kit) -> El {
         )
         .child(
             text(t(TextKey::TrashExplainer))
-                .font(k.ty.ui_compact.lh(18.0))
+                .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
                 .color(k.c.text_muted)
                 .wrap()
                 .w_full(),
@@ -4827,7 +4870,7 @@ fn help_row(
     );
     let action_el = text(action.to_owned())
         .key(format!("help-action-{section}-{row_index}"))
-        .font(k.ty.ui_compact.lh(18.0))
+        .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
         .color(k.c.text_base)
         .wrap()
         .min_w(0.0);
@@ -4862,7 +4905,7 @@ fn shortcut_keys(k: &Kit, section: usize, row_index: usize, raw: &str, width: Op
     let mut nth = 0;
     for (chord_index, chord) in label.chords.iter().enumerate() {
         if chord_index > 0 {
-            keys = keys.child(text("/").font(k.ty.caption()).color(k.c.text_faint));
+            keys = keys.child(text("/").font(caption(k)).color(k.c.text_faint));
         }
         let mut group = row().gap(3.0).center_y();
         for key in chord {
@@ -4879,7 +4922,7 @@ fn shortcut_keys(k: &Kit, section: usize, row_index: usize, raw: &str, width: Op
         keys = keys.child(
             text(format!("({note})"))
                 .key(format!("help-note-{section}-{row_index}"))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_muted),
         );
     }
@@ -4951,7 +4994,7 @@ fn loading_page(s: &State, k: &Kit) -> El {
         .child(
             text(scan_progress(done, total))
                 .key("scan-progress-label")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_muted),
         )
         .child(status_button(
@@ -5006,13 +5049,13 @@ fn vault_error_page(s: &State, k: &Kit) -> El {
         .child(text(title).font(k.ty.ui_medium).color(k.c.danger.fg))
         .child(
             text(message)
-                .font(k.ty.caption())
+                .font(caption(k))
                 .max_w(560.0)
                 .color(k.c.text_muted),
         )
         .child(
             text(hint)
-                .font(k.ty.caption())
+                .font(caption(k))
                 .max_w(560.0)
                 .color(k.c.text_faint),
         )
@@ -5078,7 +5121,7 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     text(referrers(count))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 ),
         );
@@ -5100,19 +5143,14 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
                     .focusable(true)
                     .focus_ring(2.0, 1.0, k.c.warning.fg)
                     .on_press(move |s: &mut State| s.open_broken_referrer(id))
-                    .child(text("↳").font(k.ty.caption()).color(k.c.text_faint))
+                    .child(text("↳").font(caption(k)).color(k.c.text_faint))
                     .child(
                         text(label)
-                            .font(k.ty.caption())
+                            .font(caption(k))
                             .color(k.c.text_muted)
                             .truncate(),
                     )
-                    .child(
-                        text(rel)
-                            .font(k.ty.caption())
-                            .color(k.c.text_faint)
-                            .truncate(),
-                    ),
+                    .child(text(rel).font(caption(k)).color(k.c.text_faint).truncate()),
             );
         }
     }
@@ -5134,7 +5172,7 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     text(targets(broken.len()))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 )
                 .child(spacer())
@@ -5170,7 +5208,7 @@ fn startup_banner(s: &State, k: &Kit) -> El {
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.danger.fg))
         .child(
             text(message)
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.danger.fg)
                 .grow(1.0)
                 .truncate(),
@@ -5204,7 +5242,7 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.warning.fg))
         .child(
             text(recovered_for(&recovered_copies(count - boards, boards)))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.warning.fg)
                 .truncate(),
         );
@@ -5222,7 +5260,7 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
             .child(
                 text(rel.clone())
                     .key(format!("recovery-label-{index}"))
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_muted)
                     .max_w(190.0)
                     .truncate()
@@ -5236,7 +5274,7 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
             row_el = row_el.child(
                 text(suffix)
                     .key(format!("recovery-slot-{index}"))
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_muted),
             );
         }
@@ -5247,7 +5285,7 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
                     .py(3.0)
                     .child(
                         text(t(TextKey::RecoveryRestore))
-                            .font(k.ty.caption())
+                            .font(caption(k))
                             .color(k.c.text_base),
                     )
                     .on_press(move |s: &mut State| {
@@ -5259,7 +5297,7 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
     if count > 3 {
         banner = banner.child(
             text(more_edits(count - 3))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint),
         );
     }
@@ -5313,13 +5351,13 @@ fn update_banner(s: &State, k: &Kit) -> El {
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
         .child(
             text(update_available(&update.version))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.success.fg)
                 .truncate(),
         )
         .child(
             text(hint)
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_muted)
                 .grow(1.0)
                 .min_w(0.0)
@@ -5334,7 +5372,7 @@ fn update_banner(s: &State, k: &Kit) -> El {
                     .py(3.0)
                     .child(
                         text(t(TextKey::UpdateNow))
-                            .font(k.ty.caption())
+                            .font(caption(k))
                             .color(k.c.text_base),
                     )
                     .on_press(|s: &mut State| s.start_self_update()),
@@ -5347,7 +5385,7 @@ fn update_banner(s: &State, k: &Kit) -> El {
                     .py(3.0)
                     .child(
                         text(t(TextKey::UpdateReleaseNotes))
-                            .font(k.ty.caption())
+                            .font(caption(k))
                             .color(k.c.text_base),
                     )
                     .on_press(|s: &mut State| s.open_update_page()),
@@ -5358,7 +5396,7 @@ fn update_banner(s: &State, k: &Kit) -> El {
                     .py(3.0)
                     .child(
                         text(t(TextKey::UpdateDismiss))
-                            .font(k.ty.caption())
+                            .font(caption(k))
                             .color(k.c.text_base),
                     )
                     .on_press(|s: &mut State| s.dismiss_update()),
@@ -5421,7 +5459,7 @@ fn topbar(s: &State, k: &Kit) -> El {
                 .child(
                     text(title)
                         .key("topbar-title")
-                        .font(k.ty.ui_medium.lh(20.0))
+                        .font(k.ty.ui_medium.lh(k.ty.ui_medium.line_height))
                         .color(k.c.text_base)
                         .truncate(),
                 )
@@ -5431,15 +5469,12 @@ fn topbar(s: &State, k: &Kit) -> El {
                     el()
                 }),
         )
-        .child(
-            text(path)
-                .font(k.ty.caption())
-                .color(k.c.text_faint)
-                .truncate(),
-        );
+        .child(text(path).font(caption(k)).color(k.c.text_faint).truncate());
     let compact = s.compact();
     let mut bar = row()
-        .h(58.0)
+        // 58 pt at 100%; the column grows instead of clipping the title and
+        // path when the OS text scale makes them taller than the bar.
+        .min_h(58.0)
         .px(if compact { 12.0 } else { 20.0 })
         .gap(if compact { 8.0 } else { 12.0 })
         .center_y();
@@ -5523,17 +5558,48 @@ fn topbar(s: &State, k: &Kit) -> El {
     ))
     .child(title_col)
     .child(if open_as_kanban {
-        crate::kanban_view::header_button(
-            k,
-            "open-as-kanban",
-            &ic::CHECKLIST,
-            t(TextKey::TopbarOpenAsKanban),
-            |s: &mut State| s.set_mode(Mode::Kanban),
-        )
+        open_as_kanban_button(s, k)
     } else {
         el()
     })
     .child(mode_switch(s, k))
+}
+
+/// A kanban note's "Open as kanban" action.
+///
+/// The labelled chip is 134 pt and, with the five labelled mode buttons, pushes
+/// the title bar past the window below 1100 pt (its right edge measured 695.6
+/// at 601 and 942.8 at 900; the pseudo locale reached 1014.7 at 1000). Below
+/// that it keeps the header-button look and the accessible name but drops the
+/// words, the same trade `mode_switch` makes.
+fn open_as_kanban_button(s: &State, k: &Kit) -> El {
+    let label = t(TextKey::TopbarOpenAsKanban);
+    if s.window_width.get() < 1100.0 {
+        chrome_icon_button(k, "open-as-kanban", k.c.border_muted)
+            .size(28.0, 28.0)
+            .label(label)
+            .help(label)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.text_accent)
+            .on_key(|s: &mut State, e: &KeyEvent, _: &mut Tx| {
+                if e.key == Key::Enter {
+                    s.set_mode(Mode::Kanban);
+                    true
+                } else {
+                    false
+                }
+            })
+            .on_press(|s: &mut State| s.set_mode(Mode::Kanban))
+            .child(icon(&ic::CHECKLIST, 12.0).color(k.c.text_accent))
+    } else {
+        crate::kanban_view::header_button(
+            k,
+            "open-as-kanban",
+            &ic::CHECKLIST,
+            label,
+            |s: &mut State| s.set_mode(Mode::Kanban),
+        )
+    }
 }
 
 /// #186: the Focus glyph, flattened for Rune's rasteriser.
@@ -5818,7 +5884,7 @@ fn find_bar(s: &State, k: &Kit) -> El {
         .child(
             text(count)
                 .key("find-count")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_muted),
         )
         .child(
@@ -5848,7 +5914,7 @@ fn find_bar(s: &State, k: &Kit) -> El {
             pressable(k, "find-close".to_owned())
                 .size(24.0, 24.0)
                 .center()
-                .child(text("✕").font(k.ty.caption()).color(k.c.text_faint))
+                .child(text("✕").font(caption(k)).color(k.c.text_faint))
                 .on_press(|s: &mut State| s.close_find()),
         )
 }
@@ -5857,7 +5923,7 @@ fn editor(s: &State, k: &Kit) -> El {
     if s.selected.is_none() {
         return no_note(k);
     }
-    let mut input = text_input(&s.editor, k.ty.body.lh(25.0))
+    let mut input = text_input(&s.editor, k.ty.body.lh(scaled_line(k, 25.0)))
         .key("editor")
         .label(t(TextKey::PreviewEditor))
         .w_full()
@@ -6066,7 +6132,7 @@ fn preview(s: &State, k: &Kit) -> El {
         move || {
             rune_kit::math::collect(&key, || {
                 let style = MarkdownStyle::from_kit(k)
-                    .body_font(k.ty.body.lh(25.0))
+                    .body_font(k.ty.body.lh(scaled_line(k, 25.0)))
                     .link(accent)
                     .link_underline(k.alpha(accent, 0.35));
                 Markdown::new(&source)
@@ -6185,7 +6251,7 @@ fn sidebar_kanbans(s: &State, k: &Kit, filtering: bool) -> El {
         if !note.folder().is_empty() {
             body = body.child(
                 text(note.folder())
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_faint)
                     .truncate(),
             );
@@ -6220,7 +6286,7 @@ fn sidebar_section_head(k: &Kit, title: &'static str, count: usize) -> El {
         )
         .child(
             text(count.to_string())
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint),
         )
 }
@@ -6320,11 +6386,11 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
                     .color(k.c.text_base)
                     .truncate(),
             )
-            .child(text(size).font(k.ty.caption()).color(k.c.text_faint));
+            .child(text(size).font(caption(k)).color(k.c.text_faint));
         if let Some(alias) = &attachment.alias {
             body = body.child(
                 text(alias)
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_muted)
                     .truncate(),
             );
@@ -6357,7 +6423,7 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
                             } else {
                                 t(TextKey::PreviewOpen)
                             })
-                            .font(k.ty.caption())
+                            .font(caption(k))
                             .color(k.c.text_accent),
                         )
                         .on_press(move |s: &mut State| {
@@ -6390,13 +6456,13 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
                 )
                 .child(
                     text(attachments.len().to_string())
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 )
                 .child(spacer())
                 .child(
                     text(t(TextKey::PreviewAttachmentsNote))
-                        .font(k.ty.caption())
+                        .font(caption(k))
                         .color(k.c.text_faint),
                 ),
         )
@@ -6419,7 +6485,7 @@ fn no_note(k: &Kit) -> El {
         )
         .child(
             text(t(TextKey::PreviewStartWriting))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint),
         )
         .child(
@@ -6530,7 +6596,7 @@ fn status_bar(s: &State, k: &Kit) -> El {
         .child(
             text(label)
                 .key("status-text")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(text_color.unwrap_or(k.c.text_faint))
                 .truncate(),
         );
@@ -6554,7 +6620,7 @@ fn status_bar(s: &State, k: &Kit) -> El {
         bar = bar.child(
             text(files_skipped(skipped))
                 .key("skipped-count")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.warning.fg),
         );
     }
@@ -6562,7 +6628,7 @@ fn status_bar(s: &State, k: &Kit) -> El {
         bar = bar
             .child(
                 text(deleted(&undo.label))
-                    .font(k.ty.caption())
+                    .font(caption(k))
                     .color(k.c.text_muted)
                     .truncate(),
             )
@@ -6577,7 +6643,7 @@ fn status_bar(s: &State, k: &Kit) -> El {
         bar = bar.child(
             text(scan_ms(s.load_ms()))
                 .key("scan-ms")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint),
         );
     }
@@ -6614,7 +6680,7 @@ fn conflict_bar(s: &State, k: &Kit) -> El {
         .child(
             text(conflict.message())
                 .key("conflict-text")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.danger.fg)
                 .truncate(),
         )
@@ -6635,7 +6701,7 @@ fn conflict_bar(s: &State, k: &Kit) -> El {
         bar = bar.child(
             text(t(TextKey::LockConflictSaveCopy))
                 .key("conflict-save-copy-locked")
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_muted)
                 .truncate(),
         );
@@ -6660,7 +6726,7 @@ fn status_meta(s: &State, k: &Kit) -> El {
         .and_then(|id| s.vault.notes.get(id))
         .map_or(0, |n| n.backlinks.len());
     text(status_counts(s.words(), count, back))
-        .font(k.ty.caption())
+        .font(caption(k))
         .color(k.c.text_faint)
 }
 
@@ -6671,7 +6737,7 @@ fn status_button(k: &Kit, label: &str, key: &str, action: fn(&mut State) -> bool
         .px(8.0)
         .py(4.0)
         .center_y()
-        .child(text(label).font(k.ty.caption()).color(k.c.text_base))
+        .child(text(label).font(caption(k)).color(k.c.text_base))
         .on_press(move |s: &mut State| {
             let _ = action(s);
         })
@@ -6760,7 +6826,7 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
                         ))
                         .child(
                             text(t(TextKey::PreviewGraphHint))
-                                .font(k.ty.caption())
+                                .font(caption(k))
                                 .color(k.c.text_faint),
                         ),
                 ),
@@ -6827,7 +6893,7 @@ fn section(k: &Kit, title: &str, count: usize, body: El) -> El {
     if count > 0 {
         head = head.child(
             text(count.to_string())
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint),
         );
     }
@@ -6853,7 +6919,7 @@ fn rail_link(
     if with_snippet {
         body = body.child(
             text(vault.snippet(id, current))
-                .font(k.ty.caption())
+                .font(caption(k))
                 .color(k.c.text_faint)
                 .truncate(),
         );
@@ -6903,7 +6969,7 @@ fn local_graph_button(k: &Kit) -> El {
 
 fn empty(k: &Kit, message: &str) -> El {
     text(message)
-        .font(k.ty.caption())
+        .font(caption(k))
         .color(k.c.text_faint)
         .padding(8.0)
 }

@@ -321,6 +321,96 @@ fn every_copy_heavy_screen_fits_its_clips_at_both_sizes() {
     }
 }
 
+/// The same clips, at the 200% system text scale the OS accessibility setting
+/// reaches. `scale_type` scales every named role, so any call site that
+/// re-applied a literal line height would keep the 100% value and squeeze the
+/// glyphs: this asserts both that nothing is clipped and that every drawn line
+/// is at least as tall as its font.
+#[test]
+fn every_copy_heavy_screen_fits_its_clips_at_200_percent_text() {
+    let scenes = [
+        Scene::Editor,
+        Scene::Help,
+        Scene::Palette,
+        Scene::Settings(SettingsTab::Vaults),
+        Scene::Settings(SettingsTab::Editor),
+        Scene::Settings(SettingsTab::Sync),
+        Scene::LockPrompt,
+    ];
+    for lang in [Lang::EnUs, Lang::Pseudo] {
+        for size in WINDOW_SIZES {
+            for scene in scenes {
+                let (_vault, mut rt) = runtime(scene, size, lang);
+                rt.set_system_text_scale(2.0);
+                for _ in 0..12 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let elements = rt.elements();
+                let found = clipped_text(&elements, size);
+                assert!(
+                    found.is_empty(),
+                    "[{}] 200% {}",
+                    lang.tag(),
+                    report(scene, size, &found)
+                );
+                let cramped: Vec<String> = elements
+                    .iter()
+                    .filter_map(|e| {
+                        let key = e.key.as_deref()?;
+                        // The named roles whose call sites used to re-apply a
+                        // literal line height: the title bar's `ui_medium` on
+                        // 20, the editor's `body` on 25 and the caption on 16.
+                        if !matches!(key, "topbar-title" | "editor" | "lock-prompt-note") {
+                            return None;
+                        }
+                        let style = e.text_style.as_ref()?;
+                        (style.line_height < style.size - TOLERANCE).then(|| {
+                            format!(
+                                "{key} size={} line={} rect={:?}",
+                                style.size, style.line_height, e.rect
+                            )
+                        })
+                    })
+                    .collect();
+                assert!(
+                    cramped.is_empty(),
+                    "[{}] 200% {} at {}×{} has {}/{:?} text lines shorter than their glyphs",
+                    lang.tag(),
+                    scene.name(),
+                    size.0,
+                    size.1,
+                    cramped.len(),
+                    cramped
+                );
+                assert!(
+                    elements
+                        .iter()
+                        .any(|e| e.key.as_deref() == Some("topbar-title") && e.text_style.is_some())
+                        || !matches!(scene, Scene::Editor | Scene::LockPrompt),
+                    "[{}] 200% {} drew no title to check",
+                    lang.tag(),
+                    scene.name()
+                );
+                let required = match scene {
+                    Scene::Editor => Some("editor"),
+                    Scene::LockPrompt => Some("lock-prompt-note"),
+                    _ => None,
+                };
+                if let Some(key) = required {
+                    assert!(
+                        elements
+                            .iter()
+                            .any(|e| e.key.as_deref() == Some(key) && e.text_style.is_some()),
+                        "[{}] 200% {} drew no {key} to check",
+                        lang.tag(),
+                        scene.name()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The check bites: the same long text is reported when a clipping parent is
 /// too narrow, and passes when it is not clipped.
 #[test]

@@ -351,7 +351,7 @@ pub(crate) fn conflict_bar(
             text(conflict.message())
                 .key(format!("{page}-conflict-text"))
                 .role("alert")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.danger.fg),
         )
         .child(choice(
@@ -399,7 +399,7 @@ fn choice(k: &Kit, label: &str, key: String, action: fn(&mut State) -> bool) -> 
         })
         .child(
             text(label.to_owned())
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_base),
         )
         .on_press(move |s: &mut State| {

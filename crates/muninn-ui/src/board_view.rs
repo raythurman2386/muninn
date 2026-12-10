@@ -1008,7 +1008,7 @@ fn board_picker_button(s: &State, k: &Kit) -> El {
         .child(
             text(boards(s.boards.len()))
                 .key("board-count")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         )
         .child(
@@ -1041,7 +1041,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
         rows = rows.child(
             text(t(TextKey::NoBoards))
                 .key("board-list-empty")
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint)
                 .padding(8.0),
         );
@@ -1190,7 +1190,7 @@ pub(crate) fn board_row_body(
         title_el = title_el.key(key);
     }
     let mut detail_el = text(detail.to_owned())
-        .font(k.ty.caption())
+        .font(crate::view::caption(k))
         // #72 follow-up: on the selected row this sits on `layer_03` under a
         // highlight, where `faint` would be under 4.5:1; the stronger
         // secondary ink clears it in both themes.
@@ -1259,7 +1259,7 @@ fn board_heading(
     };
     let detail = text(detail)
         .key("board-surface-detail")
-        .font(k.ty.caption())
+        .font(crate::view::caption(k))
         .color(k.c.text_muted);
     let detail = if phone {
         detail.wrap_anywhere().min_w(0.0)
@@ -1276,7 +1276,7 @@ fn board_heading(
     if let Some((label, color)) = status.filter(|(label, _)| !label.is_empty()) {
         let state = text(label)
             .key("board-save-state")
-            .font(k.ty.caption())
+            .font(crate::view::caption(k))
             .color(color);
         heading = if phone {
             heading.child(state.wrap_anywhere().min_w(0.0))
@@ -1413,7 +1413,7 @@ pub(crate) fn placeholder(
         .font(k.ty.ui_medium)
         .color(k.c.text_base);
     let detail = text(detail.to_owned())
-        .font(k.ty.caption())
+        .font(crate::view::caption(k))
         .color(k.c.text_faint);
     if compact {
         // A single unwrapped hint runs off both edges at 360dp. Wrapping at
@@ -1768,7 +1768,7 @@ fn board_link_status(s: &State, k: &Kit) -> Option<El> {
     let label = s.board_selected_note_label()?;
     let status = text(linked_note_hint(&label))
         .key("board-link-status")
-        .font(k.ty.caption())
+        .font(crate::view::caption(k))
         .color(k.c.text_accent);
     if s.compact() {
         return Some(
@@ -1796,7 +1796,7 @@ fn board_link_status(s: &State, k: &Kit) -> Option<El> {
 
 fn board_hint(s: &State, k: &Kit) -> El {
     let hint = text(t(TextKey::BoardPageHint))
-        .font(k.ty.caption())
+        .font(crate::view::caption(k))
         .color(k.c.text_faint);
     // Keyed, as the toolbar is: a selection outline or a drawing preview
     // added before it in the canvas would otherwise give it a new place in
@@ -1807,7 +1807,7 @@ fn board_hint(s: &State, k: &Kit) -> El {
         // pinned to the same bottom corner and the chip painted over the
         // controls).
         let compact_hint = text(t(TextKey::BoardPageHintCompact))
-            .font(k.ty.caption())
+            .font(crate::view::caption(k))
             .color(k.c.text_faint);
         return col()
             .key("board-hint")

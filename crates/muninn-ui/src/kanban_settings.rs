@@ -511,7 +511,7 @@ pub(crate) fn app_tab(s: &State, k: &Kit) -> El {
     };
     let mut body = col().key("settings-tab-kanban").w_full().gap(14.0).child(
         text(t(Key::KanbanUiDefaultsNote))
-            .font(k.ty.caption())
+            .font(crate::view::caption(k))
             .color(k.c.text_muted)
             .wrap(),
     );
@@ -561,7 +561,7 @@ pub(crate) fn board_panel(s: &State, k: &Kit) -> El {
         )
         .child(
             text(t(Key::KanbanUiChangesWriteOnly))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted)
                 .wrap(),
         )
@@ -635,14 +635,14 @@ fn setting_row(
                 .child(
                     text(source)
                         .key(format!("kanban-setting-{}-source", entry.key))
-                        .font(k.ty.caption())
+                        .font(crate::view::caption(k))
                         .color(source_color),
                 ),
         )
         .child(
             text(t(entry.help))
                 .key(format!("kanban-setting-{}-help", entry.key))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_muted)
                 .wrap(),
         )
@@ -902,7 +902,7 @@ fn metadata_control(
     if fields.is_empty() {
         rows = rows.child(
             text(t(Key::KanbanUiNoMetadataKeys))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         );
     }
@@ -998,7 +998,7 @@ fn tag_color_control(k: &Kit, entry: &'static KanbanKey, value: &KanbanSettingVa
     if colors.is_empty() {
         rows = rows.child(
             text(t(Key::KanbanUiNoTagColours))
-                .font(k.ty.caption())
+                .font(crate::view::caption(k))
                 .color(k.c.text_faint),
         );
     }
@@ -1017,14 +1017,14 @@ fn tag_color_control(k: &Kit, entry: &'static KanbanKey, value: &KanbanSettingVa
                 .child(
                     text(color.color.clone())
                         .key(format!("kanban-setting-{}-row-{index}-color", entry.key))
-                        .font(k.ty.caption())
+                        .font(crate::view::caption(k))
                         .color(k.c.text_muted),
                 ),
         );
     }
     rows.child(
         text(t(Key::KanbanUiKeptAsWritten))
-            .font(k.ty.caption())
+            .font(crate::view::caption(k))
             .color(k.c.text_faint),
     )
 }

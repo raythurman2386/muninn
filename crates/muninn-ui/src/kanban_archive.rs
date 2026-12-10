@@ -154,7 +154,7 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
             .child(
                 text(count)
                     .key("kanban-archive-count")
-                    .font(k.ty.caption())
+                    .font(crate::view::caption(k))
                     .color(k.c.text_faint)
                     .grow(1.0),
             )
@@ -169,7 +169,7 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
             panel.child(
                 text(t(TextKey::KanbanArchiveEmpty))
                     .key("kanban-archive-empty")
-                    .font(k.ty.caption())
+                    .font(crate::view::caption(k))
                     .color(k.c.text_faint),
             ),
         );
