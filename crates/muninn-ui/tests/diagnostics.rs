@@ -82,8 +82,28 @@ fn trace_logs_autosave_ticks() {
     drop(fs::remove_dir_all(&home));
 }
 
+/// Every overlapping pair of drawn node rects, notes and tag nodes both.
+fn drawn_overlaps(s: &State) -> Vec<(usize, usize)> {
+    let nodes: Vec<(usize, [f32; 2], [f32; 2])> = s
+        .visible_nodes()
+        .into_iter()
+        .filter_map(|id| muninn_ui::node_footprint(s, id).map(|(pos, size)| (id, pos, size)))
+        .collect();
+    let mut out = Vec::new();
+    for (i, &(id_a, pos_a, size_a)) in nodes.iter().enumerate() {
+        for &(id_b, pos_b, size_b) in &nodes[i + 1..] {
+            let gap_x = (pos_a[0] - pos_b[0]).abs() - (size_a[0] + size_b[0]) / 2.0;
+            let gap_y = (pos_a[1] - pos_b[1]).abs() - (size_a[1] + size_b[1]) / 2.0;
+            if gap_x.max(gap_y) < 0.0 {
+                out.push((id_a, id_b));
+            }
+        }
+    }
+    out
+}
+
 #[test]
-fn reduced_motion_freezes_the_graph_layout() {
+fn reduced_motion_settles_the_graph_instead_of_freezing_the_seeds() {
     let tmp = TempVault::new(&[
         ("Alpha.md", "[[Beta]]"),
         ("Beta.md", "[[Gamma]]"),
@@ -92,26 +112,68 @@ fn reduced_motion_freezes_the_graph_layout() {
     let (mut s, home) = state_at(&tmp);
     s.reduced_motion_env = true;
     s.set_mode(Mode::Graph);
-    let before: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
+    assert_eq!(s.graph.heat, 1.0, "entering the graph reheats it");
+    let seeds: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
     let mut tx = Tx::default();
-    for frame in 0..5 {
-        poll(&mut s, f64::from(frame) / 60.0, &mut tx);
+    let mut moved = false;
+    let mut t = 0.0;
+    let mut last = seeds.clone();
+    let mut quiet = 0;
+    // #429: reduced motion settles in quiet batches and does not paint the
+    // motion, so poll reports only the landing frame. Wait for both that frame
+    // and a genuinely quiet layout (heat zero and thirty still polls), not just
+    // heat reaching zero: a small vault can reach zero heat with a few
+    // sub-pixel steps still owed.
+    for _ in 0..600 {
+        t += 1.0 / 60.0;
+        moved |= poll(&mut s, t, &mut tx);
+        let now: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
+        if s.graph.heat == 0.0 && now == last {
+            quiet += 1;
+            if quiet == 30 {
+                break;
+            }
+        } else {
+            quiet = 0;
+        }
+        last = now;
     }
-    let after: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
-    assert_eq!(before, after, "reduced motion keeps every node still");
-    assert_eq!(
-        s.graph.heat, 0.0,
-        "heat is pinned so nothing wakes the window"
+    let settled: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
+    assert!(moved, "the landing frame must report a change to paint");
+    assert_ne!(
+        settled, seeds,
+        "reduced motion settles the graph instead of freezing the seeds"
+    );
+    assert_eq!(s.graph.heat, 0.0, "the quiet settle runs heat to zero");
+    assert!(
+        drawn_overlaps(&s).is_empty(),
+        "drawn nodes still overlap after settling: {:?}",
+        drawn_overlaps(&s)
     );
 
-    // The same layout does settle when reduced motion is off.
+    // It then stays still: thirty quiet polls in a row move nothing and report
+    // no visible change (the wake that finished the settle stops asking).
+    for _ in 0..30 {
+        t += 1.0 / 60.0;
+        assert!(
+            !poll(&mut s, t, &mut tx),
+            "a dormant reduced-motion graph must not report a change"
+        );
+    }
+    let held: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
+    assert_eq!(held, settled, "a settled graph never moves again");
+
+    // The same layout still animates when reduced motion is off: a reheat
+    // moves it before it settles again.
     s.reduced_motion_env = false;
     s.graph.reheat();
-    for frame in 0..5 {
-        poll(&mut s, 0.1 + f64::from(frame) / 60.0, &mut tx);
+    let before: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
+    for _ in 0..5 {
+        t += 1.0 / 60.0;
+        poll(&mut s, t, &mut tx);
     }
-    let moved: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
-    assert_ne!(before, moved, "the normal layout still steps");
+    let after: Vec<[f32; 2]> = s.graph.nodes.iter().map(|node| node.pos).collect();
+    assert_ne!(before, after, "the normal layout still steps");
     drop(s);
     drop(fs::remove_dir_all(&home));
 }

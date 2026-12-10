@@ -301,6 +301,11 @@ pub struct Graph {
     /// The freeze was the last resort: the packed envelope was still violated.
     /// Recorded rather than hidden; fixtures the pack can clear never set it.
     frozen_overlapping: bool,
+    /// The last [`Graph::step`] ended a settle: heat spent, nothing visibly
+    /// moved, and no packed pair still owed. A reduced-motion quiet settle
+    /// reads this to know when to stop its batch and paint. Reset by a reheat,
+    /// a reset and a sync that changes the graph.
+    quiet: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -471,6 +476,7 @@ impl Graph {
             dense_frames: 0,
             frozen: false,
             frozen_overlapping: false,
+            quiet: false,
         };
         graph.sync(vault);
         graph.heat = 1.0;
@@ -531,6 +537,7 @@ impl Graph {
             self.dense_frames = 0;
             self.frozen = false;
             self.frozen_overlapping = false;
+            self.quiet = false;
         }
     }
 
@@ -576,12 +583,17 @@ impl Graph {
     /// sync that adds/removes nodes or links.
     pub fn step(&mut self) -> bool {
         if self.nodes.is_empty() {
+            // Nothing to settle, and heat must not keep a reduced-motion poll
+            // awake forever.
+            self.heat = 0.0;
+            self.quiet = true;
             return false;
         }
         if self.dormant() {
             for node in &mut self.nodes {
                 node.vel = [0.0; 2];
             }
+            self.quiet = true;
             return false;
         }
         let dense = self.nodes.len() > EXHAUSTIVE_LIMIT;
@@ -635,7 +647,60 @@ impl Graph {
         if self.heat == 0.0 && !self.frozen && link_len(self.nodes.len()) < LINK_LEN {
             self.guard_stall();
         }
+        // #429: the visible end of a settle, for the reduced-motion quiet
+        // schedule. `moved` is the same visible-motion gate the wake path uses,
+        // so a wall-clamped residual velocity that never moves is quiet.
+        self.quiet = self.frozen || (self.heat == 0.0 && !moved && !self.overlaps_owed());
         moved
+    }
+
+    /// Settle up to `budget` steps in one go, stopping as soon as the layout is
+    /// quiet.
+    ///
+    /// Reduced motion still has to reach the layout a normal settle reaches:
+    /// the seed is a golden-angle spiral about 27 pt apart, not the settled
+    /// graph with its card-spaced footprint. This runs the very same
+    /// [`Graph::step`] the animated path runs, so the force integration, the
+    /// progress-aware heat schedule, the final pack and the dormancy gates are
+    /// identical; it only spends several steps in one poll frame instead of
+    /// one per frame (the caller repaints just the frame the settle lands on).
+    ///
+    /// The loop stops at [`Graph::is_quiet`], so a layout that is already
+    /// settled costs nothing, and a limit-cycling vault (#144) is still bounded
+    /// by the same heat, pack and stall budgets as a normal settle: `budget`
+    /// chunks the work per call, it does not raise the total bound. When the
+    /// layout is quiet the node velocities are zeroed, exactly as the dormant
+    /// `step` leaves them, so a later [`Graph::reheat`] starts from rest.
+    ///
+    /// Returns whether any node moved during the budget.
+    pub fn settle_quietly(&mut self, budget: usize) -> bool {
+        let mut moved = false;
+        for _ in 0..budget {
+            if self.is_quiet() {
+                break;
+            }
+            moved |= self.step();
+        }
+        if self.is_quiet() {
+            for node in &mut self.nodes {
+                node.vel = [0.0; 2];
+            }
+        }
+        moved
+    }
+
+    /// The end of a settle as the motion the eye can see: the last step spent
+    /// the heat, moved nothing visible, and no packed pair is still owed.
+    ///
+    /// [`Graph::dormant`] is narrower: a small vault that was already clean at
+    /// heat zero never runs a pack that sets `packed`, so it is never dormant
+    /// even though its residual creep is invisible (and a node clamped against
+    /// a wall can carry a stale outward velocity without moving). A
+    /// reduced-motion quiet settle has to stop on that tail because it paints
+    /// only its last frame, so it reads this instead.
+    #[must_use]
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
     }
 
     /// Heat lost this step. While the layout still moves at least
@@ -857,6 +922,7 @@ impl Graph {
         self.dense_frames = 0;
         self.frozen = false;
         self.frozen_overlapping = false;
+        self.quiet = false;
     }
 
     /// Pack just `ids` (node indices — notes and tags) to [`card_extent`].
@@ -956,6 +1022,7 @@ impl Graph {
         self.dense_frames = 0;
         self.frozen = false;
         self.frozen_overlapping = false;
+        self.quiet = false;
     }
 
     /// True when the hard bound froze a dense layout whose packed envelope was
@@ -1754,6 +1821,45 @@ mod tests {
             );
             assert!((a.pos[1] - b.pos[1]).abs() < 1e-4);
         }
+    }
+
+    /// #429: the reduced-motion quiet settle must land exactly where the
+    /// frame-by-frame settle lands. It runs the same `step`, only batched, so
+    /// it may not change the trajectory (the caller paints one frame), and it
+    /// must stop on the same quiet tail instead of spending its whole budget.
+    #[test]
+    fn quiet_settling_matches_a_normal_settle_and_lands_quiet() {
+        let tmp = vault();
+        let v = tmp.load();
+        let mut quiet = Graph::new(&v);
+        let mut normal = Graph::new(&v);
+
+        let mut chunks = 0;
+        while !quiet.is_quiet() {
+            quiet.settle_quietly(12);
+            chunks += 1;
+            assert!(chunks < 1000, "the quiet settle must terminate");
+        }
+        // The stop condition reads the layout, not the batch size, so a
+        // one-step schedule stops on the same step and reaches the same place.
+        while !normal.is_quiet() {
+            normal.step();
+        }
+
+        assert_eq!(quiet.heat, 0.0, "heat runs out");
+        assert!(quiet.is_quiet(), "and the layout is quiet");
+        for (a, b) in quiet.nodes.iter().zip(&normal.nodes) {
+            assert_eq!(
+                a.pos, b.pos,
+                "{}: quiet and normal positions differ",
+                a.title
+            );
+            assert_eq!(a.vel, [0.0; 2], "{}: a quiet node is at rest", a.title);
+        }
+        assert!(
+            !envelope_violated(&quiet.nodes, card_extent()),
+            "the settled layout is at card spacing"
+        );
     }
 
     #[test]

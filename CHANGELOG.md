@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Reduced-motion graph:** the graph now settles before it is drawn instead of staying on its overlapping seed spiral. The identical layout steps run in quiet batches, the window wakes until it lands, and the drawn cards keep their spacing.
+
 ## [0.17.1] - 2026-12-10
 
 ### Fixed
