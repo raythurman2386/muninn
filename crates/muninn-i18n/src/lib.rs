@@ -575,6 +575,22 @@ pub fn notes(n: usize) -> String {
     counted(n, MsgKey::NoteOne, MsgKey::NoteOther)
 }
 
+/// `"1 file"`, `"0 files"`, `"2 files"`.
+///
+/// Pins the noun phrase used to count files; callers append anything else
+/// themselves. The count is plain decimal, as today.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(muninn_i18n::files(1), "1 file");
+/// assert_eq!(muninn_i18n::files(0), "0 files");
+/// assert_eq!(muninn_i18n::files(2), "2 files");
+/// ```
+pub fn files(n: usize) -> String {
+    counted(n, MsgKey::FileOne, MsgKey::FileOther)
+}
+
 /// `"today"`, `"tomorrow"`, `"yesterday"`, `"in 3 days"`, `"2 days ago"`.
 ///
 /// `days` is the offset from today in days: positive is in the future,

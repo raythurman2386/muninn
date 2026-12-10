@@ -3481,7 +3481,7 @@ fn main(s: &State, k: &Kit) -> El {
 /// Phone navigation: one thumb-reachable row for the five modes and the
 /// notes drawer. It reuses the desktop mode keys so the key-driven shortcuts
 /// and the smoke harness keep working on a phone-sized window.
-fn phone_nav(s: &State, k: &Kit) -> El {
+pub(crate) fn phone_nav(s: &State, k: &Kit) -> El {
     let mut bar = row()
         .key("phone-nav")
         .h(56.0)
@@ -3798,6 +3798,24 @@ fn main_column(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     if s.help {
         return help_panel(s, k);
+    }
+    if s.vault_index_open {
+        let panel = crate::vault_index::vault_index_panel(s, k);
+        if s.compact() {
+            // #439: the index is a page, not a sixth mode, so the phone's five
+            // destinations stay reachable underneath it. Choosing one changes
+            // the mode, which closes the page.
+            return col()
+                .key("vault-index-page")
+                .grow(1.0)
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .pb(s.keyboard_inset.get().max(s.safe_area.get()[2]))
+                .child(panel)
+                .child(phone_nav(s, k));
+        }
+        return panel;
     }
     if s.welcome && s.vault.notes.is_empty() && s.startup_error.is_none() {
         return col()
@@ -7139,7 +7157,7 @@ fn divider(k: &Kit) -> El {
     el().w(1.0).h_full().fill(k.c.border_muted)
 }
 
-fn divider_h(k: &Kit) -> El {
+pub(crate) fn divider_h(k: &Kit) -> El {
     el().w_full().h(1.0).fill(k.c.border_muted)
 }
 

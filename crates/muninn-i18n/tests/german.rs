@@ -15,8 +15,8 @@
 //! [`GermanGuard`] restores it even after a panic.
 
 use muninn_i18n::{
-    DE, EN_US, Key, Lang, MsgKey, date_names, files_skipped, notes, phrase, relative_day, set_lang,
-    t_in,
+    DE, EN_US, Key, Lang, MsgKey, date_names, files, files_skipped, notes, phrase, relative_day,
+    set_lang, t_in,
 };
 
 /// Ties the thread override to one language and restores it on drop.
@@ -170,6 +170,8 @@ fn plural_helpers_render_zero_one_and_two_naturally() {
     assert_eq!(muninn_i18n::targets(2), "2 Ziele");
     assert_eq!(muninn_i18n::archived_cards(1), "1 archivierte Karte");
     assert_eq!(muninn_i18n::archived_cards(3), "3 archivierte Karten");
+    assert_eq!(files(1), "1 Datei");
+    assert_eq!(files(3), "3 Dateien");
 }
 
 #[test]

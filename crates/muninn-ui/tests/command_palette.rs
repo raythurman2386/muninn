@@ -217,6 +217,34 @@ fn palette_empty_query_is_actions_and_recent_notes_only() {
 }
 
 #[test]
+fn palette_finds_and_opens_the_vault_index() {
+    let tmp = palette_vault();
+    let mut rt = runtime(&tmp);
+
+    rt.key(palette_chord());
+    frame(&mut rt);
+    type_text(&mut rt, "vault index");
+    assert_eq!(
+        rt.state.palette_items(),
+        vec![PaletteItem::Action(PaletteAction::OpenVaultIndex)],
+        "the palette finds the Vault index action"
+    );
+    rt.key(key(Key::Enter));
+    frame(&mut rt);
+    assert!(!rt.state.palette_open(), "Enter closes the palette");
+    assert!(rt.state.vault_index_open, "the index page opens");
+    assert!(
+        rt.find("vault-index-panel").is_some(),
+        "the index page replaces the main column"
+    );
+    assert_eq!(
+        rt.state.vault_index_rows.len(),
+        3,
+        "every fixture note is listed"
+    );
+}
+
+#[test]
 fn palette_runs_actions_and_closes_itself() {
     let tmp = palette_vault();
     let mut rt = runtime(&tmp);

@@ -959,6 +959,11 @@ pub struct State {
     /// v0.5: the in-window Settings page. It replaces the main column like
     /// Help while the sidebar stays, and is a dismissible layer for Escape.
     pub settings_open: bool,
+    /// #439: the read-only Vault index page. It replaces the main column like
+    /// Settings and Help, and its rows are cached so a frame never walks the
+    /// vault. Rebuilt while open on vault changes; empty and free while closed.
+    pub vault_index_open: bool,
+    pub vault_index_rows: Vec<crate::vault_index::VaultIndexRow>,
     /// The Settings page's selected tab. Ephemeral: never persisted, and
     /// reset to the first tab whenever Settings opens.
     pub settings_tab: crate::overlay::SettingsTab,
@@ -1402,6 +1407,8 @@ impl State {
             welcome,
             help: false,
             settings_open: false,
+            vault_index_open: false,
+            vault_index_rows: Vec::new(),
             settings_tab: crate::overlay::SettingsTab::Vaults,
             language_select_open: false,
             settings_return_editor: false,
@@ -2316,6 +2323,7 @@ impl State {
                 }
                 self.save_settings();
                 self.refresh_watch();
+                self.refresh_vault_index();
                 // native: Settings › Sync belongs to the vault, not the window.
                 #[cfg(feature = "native")]
                 self.reflect_sync_binding();
@@ -2578,6 +2586,7 @@ impl State {
                 self.begin_vault_prompt();
             }
             PaletteAction::OpenSettings => self.open_settings(),
+            PaletteAction::OpenVaultIndex => self.open_vault_index(),
             PaletteAction::NewNote => self.new_note(),
             // native: document import opens a desktop file dialog.
             #[cfg(feature = "native")]
@@ -2789,6 +2798,8 @@ impl State {
     }
 
     pub fn open_from_list(&mut self, id: usize) {
+        // #439: a note picked from the index (or the sidebar) leaves the page.
+        self.close_vault_index();
         // #372: the drawer and sheet cover whatever the pick opens. Do this
         // before the kanban branch too, as that one returns without loading a
         // note.
@@ -2818,6 +2829,8 @@ impl State {
     /// result). A kanban note opens on the Kanban page from any mode, with
     /// the keyboard on the page; any other note opens as from the list.
     pub fn open_from_search(&mut self, id: usize) {
+        // #439: a search result is a real surface; the index page goes first.
+        self.close_vault_index();
         // #372: a result picked from the drawer opens a kanban note without
         // going through `load_note`, so dismiss the phone surfaces here too.
         self.close_phone_surfaces_for_navigation();
@@ -2838,6 +2851,8 @@ impl State {
     }
 
     pub fn open_note(&mut self, id: usize) {
+        // #439: opening a note is a real surface; leave the page first.
+        self.close_vault_index();
         self.mode = Mode::Editor;
         self.camera_glide = None;
         self.load_note(id, true);
@@ -5822,6 +5837,7 @@ impl State {
             self.graph.sync(&self.vault);
             self.graph_cards_changed();
             self.refresh_watch();
+            self.refresh_vault_index();
         }
     }
 
@@ -5866,6 +5882,7 @@ impl State {
                 self.needs_fit = true;
                 self.search.focused = false;
                 self.refresh_watch();
+                self.refresh_vault_index();
             }
             Err(e) => self.error = Some(could_not_read_vault(e)),
         }
@@ -6097,6 +6114,7 @@ impl State {
         self.settings.last_vault = Some(root);
         self.save_settings();
         self.refresh_watch();
+        self.refresh_vault_index();
         // native: a finished (or retried) startup scan replaces the vault:
         // rehydrate the Sync form from the binding saved for this canonical root.
         #[cfg(feature = "native")]

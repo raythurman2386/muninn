@@ -53,6 +53,9 @@ impl Scope {
 
 impl State {
     pub fn set_mode(&mut self, mode: Mode) {
+        // #439: the Vault index is a page over the note surface; any real mode
+        // change leaves it, including a same-mode no-op.
+        self.close_vault_index();
         if mode == self.mode {
             return;
         }
