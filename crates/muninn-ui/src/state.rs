@@ -57,7 +57,7 @@ use crate::recovery::{RecoveryEntry, RecoverySlot, RecoveryStore, state_home};
 #[cfg(feature = "native")]
 use crate::self_update::{Downloader, SelfUpdateMessage, detect_verifiers, perform};
 use crate::settings::{
-    GraphEffectIntensity, GraphEffects, LanguageChoice, ReduceMotion, Settings, ThemeMode,
+    Density, GraphEffectIntensity, GraphEffects, LanguageChoice, ReduceMotion, Settings, ThemeMode,
     clamp_note_template, config_home,
 };
 use crate::watch::{self, VaultSnapshot};
@@ -3692,6 +3692,26 @@ impl State {
         self.accent = choice;
         self.settings.accent = choice;
         self.save_settings();
+    }
+
+    /// The spacing density from Settings › Appearance.
+    #[must_use]
+    pub fn density(&self) -> Density {
+        self.settings.density
+    }
+
+    /// Set and persist the interface density, and repaint now.
+    pub fn set_density(&mut self, density: Density) {
+        self.settings.density = density;
+        self.save_settings();
+    }
+
+    /// Content spacing at the current density. Comfortable returns `base`
+    /// unchanged, so the original layout stays byte-identical; touch targets,
+    /// safe areas, reading widths and graph geometry must never use this.
+    #[must_use]
+    pub(crate) fn spaced(&self, base: f32) -> f32 {
+        self.settings.density.spacing(base)
     }
 
     /// Open or close the Appearance › Language dropdown. The listbox is a root

@@ -592,7 +592,7 @@ fn section_block(
         }
         rows = rows.child(setting_row(s, k, context, entry, view));
     }
-    crate::view::settings_section(k, t(section.title()), Some(t(section.caption())), rows).key(
+    crate::view::settings_section(s, k, t(section.title()), Some(t(section.caption())), rows).key(
         format!("kanban-settings-section-{}", section_title_key(section)),
     )
 }

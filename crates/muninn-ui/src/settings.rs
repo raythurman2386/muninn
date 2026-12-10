@@ -11,8 +11,8 @@
 //! It stores the theme choice, the interface language, collapsed sidebar
 //! folders, the last vault, the last note and mode/scope, the recent-vault MRU
 //! list, the autosave delay, the default body inserted into new notes, the
-//! Reduce motion choice, and the graph effect preset with its intensity, plus
-//! the notify-only update check's schedule and ETag.
+//! Reduce motion choice, the interface density, and the graph effect preset
+//! with its intensity, plus the notify-only update check's schedule and ETag.
 //! Decoding is intentionally forgiving:
 //! a corrupt or partially-written file falls back to defaults instead of
 //! failing startup. Writes use the same temp-file-then-rename pattern as note
@@ -257,6 +257,91 @@ impl LanguageChoice {
                 .and_then(|tag| Lang::from_tag(tag.tag()))
                 .unwrap_or(Lang::EnUs),
             LanguageChoice::Language(lang) => lang,
+        }
+    }
+}
+
+/// How much space the interface uses (Settings › Appearance).
+///
+/// Serialized as `"compact"` / `"comfortable"` / `"spacious"`. A missing or
+/// unknown value, including every file written before this setting existed,
+/// loads as [`Density::Comfortable`] — the spacing every screen had before the
+/// setting existed — so an upgrade never changes the layout by itself.
+///
+/// [`Density::scale`] is applied only to content spacing (padding and gaps),
+/// never to touch targets, safe areas, reading widths or graph geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    /// Tighter padding and gaps. Touch targets keep their 48 pt floor.
+    Compact,
+    /// The original spacing, and the default for old files.
+    #[default]
+    Comfortable,
+    /// Roomier padding and gaps.
+    Spacious,
+}
+
+impl Density {
+    /// Every choice in the order the settings radiogroup shows them.
+    pub const ALL: [Density; 3] = [Density::Compact, Density::Comfortable, Density::Spacious];
+
+    #[must_use]
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Density::Compact => "compact",
+            Density::Comfortable => "comfortable",
+            Density::Spacious => "spacious",
+        }
+    }
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Density::Compact => t(TextKey::SettingsDensityCompact),
+            Density::Comfortable => t(TextKey::SettingsDensityComfortable),
+            Density::Spacious => t(TextKey::SettingsDensitySpacious),
+        }
+    }
+
+    /// Position in [`Density::ALL`], for the radiogroup.
+    #[must_use]
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|density| *density == self)
+            .unwrap_or(1)
+    }
+
+    /// Parse a persisted `density` value. Unknown values fall back to
+    /// [`Density::Comfortable`], as a missing key does.
+    #[must_use]
+    pub fn from_key(value: Option<&str>) -> Density {
+        match value {
+            Some("compact") => Density::Compact,
+            Some("spacious") => Density::Spacious,
+            _ => Density::Comfortable,
+        }
+    }
+
+    /// The multiplier content spacing uses. [`Density::Comfortable`] is
+    /// exactly 1.0, so today's spacing is byte-identical.
+    #[must_use]
+    pub fn scale(self) -> f32 {
+        match self {
+            Density::Compact => 0.85,
+            Density::Comfortable => 1.0,
+            Density::Spacious => 1.2,
+        }
+    }
+
+    /// `base` rounded to this density. Comfortable returns `base` unchanged,
+    /// so call sites that adopt it keep their old numbers exactly.
+    #[must_use]
+    pub fn spacing(self, base: f32) -> f32 {
+        if self == Density::Comfortable {
+            base
+        } else {
+            (base * self.scale()).round()
         }
     }
 }
@@ -752,6 +837,9 @@ pub struct Settings {
     /// [`LanguageChoice::System`], so a fresh install follows the OS locale;
     /// only an explicit pick is persisted as a tag.
     pub ui_language: LanguageChoice,
+    /// Settings › Appearance › Density. Defaults to [`Density::Comfortable`],
+    /// the spacing every file had before the setting existed.
+    pub density: Density,
     /// Settings › Updates › Check for updates. On by default (the notify-only
     /// release check); `false` makes no network request at all. The settings
     /// toggle that flips it arrives with the banner.
@@ -804,6 +892,7 @@ impl Default for Settings {
             graph_effects: GraphEffects::Classic,
             graph_effect_intensity: GraphEffectIntensity::Balanced,
             ui_language: LanguageChoice::System,
+            density: Density::Comfortable,
             check_for_updates: true,
             last_update_check: None,
             last_seen_version: None,
@@ -911,6 +1000,7 @@ impl Settings {
             "graph_effects": self.graph_effects.as_key(),
             "graph_effect_intensity": self.graph_effect_intensity.as_key(),
             "ui_language": self.ui_language.as_key(),
+            "density": self.density.as_key(),
             "check_for_updates": self.check_for_updates,
             "last_update_check": self.last_update_check,
             "last_seen_version": self.last_seen_version,
@@ -1029,6 +1119,7 @@ impl Settings {
         );
         settings.ui_language =
             LanguageChoice::from_key(value.get("ui_language").and_then(Value::as_str));
+        settings.density = Density::from_key(value.get("density").and_then(Value::as_str));
         settings.check_for_updates = value
             .get("check_for_updates")
             .and_then(Value::as_bool)
@@ -1270,6 +1361,7 @@ mod tests {
             graph_effects: GraphEffects::Electric,
             graph_effect_intensity: GraphEffectIntensity::Intense,
             ui_language: LanguageChoice::Language(Lang::EnUs),
+            density: Density::Spacious,
             check_for_updates: false,
             last_update_check: Some(1_700_000_000),
             last_seen_version: Some("0.9.2".to_owned()),

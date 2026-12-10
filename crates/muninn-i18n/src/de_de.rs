@@ -183,6 +183,13 @@ pub(crate) fn text(key: Key) -> &'static str {
             "System folgt der Sprache des Betriebssystems und fällt auf Englisch zurück, wenn kein Sprachpaket passt."
         }
         Key::SettingsAppearanceLanguageSystem => "System",
+        Key::SettingsAppearanceDensityTitle => "Dichte",
+        Key::SettingsAppearanceDensityCaption => {
+            "Wähle, wie viel Platz die Oberfläche in jedem Modus nutzt."
+        }
+        Key::SettingsDensityCompact => "Kompakt",
+        Key::SettingsDensityComfortable => "Komfortabel",
+        Key::SettingsDensitySpacious => "Großzügig",
         Key::SettingsAppearanceUnavailable => "Unter macOS noch nicht verfügbar.",
         Key::SettingsAppearanceStateOn => "Ein.",
         Key::SettingsAppearanceStateOff => "Aus.",

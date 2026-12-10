@@ -154,6 +154,13 @@ pub(crate) fn text(key: Key) -> &'static str {
             "System follows your operating system's language, falling back to English when no language pack matches."
         }
         Key::SettingsAppearanceLanguageSystem => "System",
+        Key::SettingsAppearanceDensityTitle => "Density",
+        Key::SettingsAppearanceDensityCaption => {
+            "Choose how much space the interface uses in every mode."
+        }
+        Key::SettingsDensityCompact => "Compact",
+        Key::SettingsDensityComfortable => "Comfortable",
+        Key::SettingsDensitySpacious => "Spacious",
         Key::SettingsAppearanceUnavailable => "Not available on macOS yet.",
         Key::SettingsAppearanceStateOn => "On.",
         Key::SettingsAppearanceStateOff => "Off.",

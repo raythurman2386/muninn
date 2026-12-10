@@ -838,7 +838,11 @@ fn header(s: &State, k: &Kit) -> El {
     if s.compact() {
         return compact_header(s, k);
     }
-    let head = row().h(58.0).px(28.0).gap(10.0).center_y();
+    let head = row()
+        .h(58.0)
+        .px(s.spaced(28.0))
+        .gap(s.spaced(10.0))
+        .center_y();
     // At the 840-point minimum the labelled action buttons do not fit beside
     // the view switcher (in English too). Drop their visible words there and
     // keep the accessible name and tooltip; the same labels return on a wider
@@ -1119,11 +1123,11 @@ fn lanes(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
 /// a card's words must never need a horizontal scroll to be read.
 fn lane_row(s: &State, columns: Vec<El>) -> El {
     if !s.compact() {
-        return row().gap(12.0).items_start().children(columns);
+        return row().gap(s.spaced(12.0)).items_start().children(columns);
     }
     let inner = (s.window_width.get() - PHONE_BODY_PAD_X * 2.0).max(160.0);
     row()
-        .gap(10.0)
+        .gap(s.spaced(10.0))
         .items_start()
         .w_full()
         .max_w(inner)
@@ -1296,8 +1300,8 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         column.w(lane_width(when.layout))
     };
     let mut column = column
-        .padding(10.0)
-        .gap(8.0)
+        .padding(s.spaced(10.0))
+        .gap(s.spaced(8.0))
         .radius(10.0)
         .fill(k.c.layer_01)
         .border(
@@ -1796,8 +1800,8 @@ fn card_view(
     row()
         .key(key)
         .w_full()
-        .padding(10.0)
-        .gap(8.0)
+        .padding(s.spaced(10.0))
+        .gap(s.spaced(8.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(if current { 2.0 } else { 1.0 }, border)

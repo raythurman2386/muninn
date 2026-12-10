@@ -837,8 +837,8 @@ fn graph_search(s: &State, k: &Kit) -> El {
         row()
             .h(30.0)
             .w(174.0)
-            .px(8.0)
-            .gap(6.0)
+            .px(s.spaced(8.0))
+            .gap(s.spaced(6.0))
             .radius(7.0)
             .center_y(),
         12.0,
@@ -913,8 +913,8 @@ fn phone_graph_search(s: &State, k: &Kit) -> El {
                 None,
             )
             .h(PHONE_TOUCH)
-            .px(10.0)
-            .gap(8.0)
+            .px(s.spaced(10.0))
+            .gap(s.spaced(8.0))
             .radius(10.0)
             .center_y(),
         16.0,
@@ -1131,7 +1131,7 @@ fn stats(_s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
 
 /// The shell of the selected-node card. Desktop keeps its 248pt corner card;
 /// the phone variant becomes a full-width sheet pinned above the nav bar.
-fn info_card(compact: bool, k: &Kit) -> El {
+fn info_card(s: &State, compact: bool, k: &Kit) -> El {
     let card = col().key("graph-info");
     if compact {
         card.pin(
@@ -1140,16 +1140,16 @@ fn info_card(compact: bool, k: &Kit) -> El {
             Some(PHONE_CHROME_PAD),
             Some(PHONE_CHROME_PAD),
         )
-        .px(12.0)
-        .py(10.0)
-        .gap(4.0)
+        .px(s.spaced(12.0))
+        .py(s.spaced(10.0))
+        .gap(s.spaced(4.0))
         .radius(12.0)
     } else {
         card.pin(Some(14.0), None, None, Some(14.0))
             .w(248.0)
-            .px(13.0)
-            .py(11.0)
-            .gap(5.0)
+            .px(s.spaced(13.0))
+            .py(s.spaced(11.0))
+            .gap(s.spaced(5.0))
             .radius(10.0)
     }
     .fill(k.alpha(k.c.layer_02, 0.97))
@@ -1159,8 +1159,8 @@ fn info_card(compact: bool, k: &Kit) -> El {
 
 /// #294: hovering a tag node replaces the note info card's links count with
 /// the tag and the number of notes carrying it.
-fn tag_info(k: &Kit, tag: &str, count: usize) -> El {
-    info_card(false, k)
+fn tag_info(s: &State, k: &Kit, tag: &str, count: usize) -> El {
+    info_card(s, false, k)
         .child(
             text(format!("#{tag}"))
                 .font(k.ty.ui_medium)
@@ -1184,12 +1184,12 @@ fn info(s: &State, k: &Kit) -> El {
         return info_compact(s, k);
     }
     if let Some(tag) = &s.graph_tag_hover {
-        return tag_info(k, tag, s.vault.notes_with_tag(tag).len());
+        return tag_info(s, k, tag, s.vault.notes_with_tag(tag).len());
     }
     let Some(id) = s.selected else { return el() };
     let note = &s.vault.notes[id];
     let stats = graph_links(note.links.len(), note.backlinks.len());
-    info_card(false, k)
+    info_card(s, false, k)
         .child(
             text(t(TextKey::GraphPageSelected))
                 .font(rune::TextStyle::new(9.0, 650.0).tracking(0.9))
@@ -1252,7 +1252,7 @@ fn info(s: &State, k: &Kit) -> El {
 /// pin that clipped the labels and collided with the hint strip.
 fn info_compact(s: &State, k: &Kit) -> El {
     if let Some(tag) = &s.graph_tag_hover {
-        return info_card(true, k)
+        return info_card(s, true, k)
             .child(
                 text(format!("#{tag}"))
                     .font(k.ty.ui_medium)
@@ -1268,7 +1268,7 @@ fn info_compact(s: &State, k: &Kit) -> El {
     let Some(id) = s.selected else { return el() };
     let note = &s.vault.notes[id];
     let stats = graph_links(note.links.len(), note.backlinks.len());
-    info_card(true, k)
+    info_card(s, true, k)
         .child(
             row()
                 .gap(6.0)

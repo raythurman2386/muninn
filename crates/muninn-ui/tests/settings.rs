@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
 use muninn_ui::{
-    GraphEffectIntensity, GraphEffects, Mode, Scope, Settings, SettingsTab, State, ThemeMode,
-    on_key, poll, view,
+    Density, GraphEffectIntensity, GraphEffects, Mode, Scope, Settings, SettingsTab, State,
+    ThemeMode, on_key, poll, view,
 };
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -1054,6 +1054,150 @@ fn the_graph_tab_effects_picker_applies_and_persists_immediately() {
         Settings::load_from(&config),
     );
     assert_eq!(restored.graph_effects(), GraphEffects::Off);
+
+    let _ = fs::remove_dir_all(&config);
+    let _ = fs::remove_dir_all(&state_home);
+}
+
+#[test]
+fn density_defaults_to_comfortable_and_comfortable_is_exactly_todays_spacing() {
+    assert_eq!(Settings::default().density, Density::Comfortable);
+    assert_eq!(Density::default(), Density::Comfortable);
+    // Comfortable is the old spacing byte for byte; the other choices round.
+    for base in [
+        0.0, 3.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 28.0, 36.0, 52.0,
+    ] {
+        assert_eq!(Density::Comfortable.spacing(base), base);
+    }
+    assert_eq!(Density::Compact.spacing(10.0), 9.0);
+    assert_eq!(Density::Spacious.spacing(10.0), 12.0);
+}
+
+#[test]
+fn a_legacy_settings_file_with_no_density_loads_comfortable() {
+    let config = unique_dir("density-legacy");
+    let path = config.join("muninn").join("settings.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Every file written before the density setting existed has no key.
+    fs::write(
+        &path,
+        r#"{
+  "theme": "dark",
+  "collapsed": [],
+  "mode": "editor",
+  "scope": "global"
+}"#,
+    )
+    .unwrap();
+    assert_eq!(Settings::load_from(&config).density, Density::Comfortable);
+
+    // Saving writes the choice explicitly so the file documents it.
+    Settings::load_from(&config).save_to(&config).expect("save");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains("\"density\": \"comfortable\""), "{text}");
+
+    let _ = fs::remove_dir_all(&config);
+}
+
+#[test]
+fn every_density_round_trips_and_unknown_values_fall_back() {
+    let config = unique_dir("density-round-trip");
+    let path = config.join("muninn").join("settings.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for density in Density::ALL {
+        let settings = Settings {
+            density,
+            ..Settings::default()
+        };
+        settings.save_to(&config).expect("save");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains(&format!("\"density\": \"{}\"", density.as_key())),
+            "{text}"
+        );
+        assert_eq!(Settings::load_from(&config).density, density);
+        assert_eq!(Density::from_key(Some(density.as_key())), density);
+    }
+
+    // A value this build does not know is the same as no value.
+    fs::write(&path, r#"{ "density": "ludicrous" }"#).unwrap();
+    assert_eq!(Settings::load_from(&config).density, Density::Comfortable);
+    assert_eq!(Density::from_key(None), Density::Comfortable);
+    assert_eq!(Density::from_key(Some("")), Density::Comfortable);
+
+    let _ = fs::remove_dir_all(&config);
+}
+
+#[test]
+fn the_appearance_density_picker_applies_and_persists_immediately() {
+    let vault = vault_fixture();
+    let config = unique_dir("density-picker-config");
+    let state_home = unique_dir("density-picker-state");
+    let settings = Settings {
+        theme: ThemeMode::Dark,
+        last_vault: Some(vault.path().to_path_buf()),
+        ..Settings::default()
+    };
+    let mut rt = Runtime::new(
+        State::with_settings(
+            vault.path().to_path_buf(),
+            state_home.clone(),
+            config.clone(),
+            settings,
+        ),
+        view,
+        (1180.0, 780.0),
+        Env::new(true, 2.0),
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt.key(command(','));
+    for _ in 0..8 {
+        rt.frame(1.0 / 60.0);
+    }
+    // The Appearance tab is the third: Vaults, Editor, Appearance.
+    let (x, y) = rt.find("settings-tabs/segment2").expect("Appearance tab");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find("settings-density/option1").is_some(),
+        "the density radiogroup is on the Appearance tab"
+    );
+    assert_eq!(rt.state.density(), Density::Comfortable);
+
+    // Options are Compact, Comfortable, Spacious.
+    let (x, y) = rt
+        .find("settings-density/option2")
+        .expect("Spacious option");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.density(), Density::Spacious);
+    assert_eq!(
+        Settings::load_from(&config).density,
+        Density::Spacious,
+        "the choice is written immediately"
+    );
+
+    let (x, y) = rt.find("settings-density/option0").expect("Compact option");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.density(), Density::Compact);
+    assert_eq!(Settings::load_from(&config).density, Density::Compact);
+
+    // A fresh start restores the saved choice.
+    let restored = State::with_settings(
+        vault.path().to_path_buf(),
+        state_home.clone(),
+        config.clone(),
+        Settings::load_from(&config),
+    );
+    assert_eq!(restored.density(), Density::Compact);
 
     let _ = fs::remove_dir_all(&config);
     let _ = fs::remove_dir_all(&state_home);

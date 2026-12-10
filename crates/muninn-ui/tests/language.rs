@@ -26,6 +26,20 @@ use rune::{Env, Key as RuneKey, KeyEvent, Mods, Runtime, TrayItem};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 static LANGUAGE: Mutex<()> = Mutex::new(());
 
+/// Whether `index` sits inside the language Select's listbox. The page now has
+/// a second radiogroup (Density), so its `optionN` keys share the same local
+/// spelling as the Select's; only this subtree is the language list.
+fn under_language_listbox(elements: &[rune::ElementInfo], index: usize) -> bool {
+    let mut parent = elements[index].parent;
+    while let Some(i) = parent {
+        if elements[i].key.as_deref() == Some("settings-language-content") {
+            return true;
+        }
+        parent = elements[i].parent;
+    }
+    false
+}
+
 /// Ties every test that reads or writes the language globals to one at a time,
 /// and restores both seams afterwards (including after a panic).
 struct LanguageGuard {
@@ -513,16 +527,18 @@ fn the_picker_lists_system_and_every_shipped_endonym() {
         .find(|element| element.key.as_deref() == Some("settings-language"))
         .expect("language control");
     assert!(control.visible[2] > 0.0 && control.visible[3] > 0.0);
-    let options: Vec<String> = rt
-        .elements()
-        .into_iter()
-        .filter(|element| {
+    let elements = rt.elements();
+    let options: Vec<String> = elements
+        .iter()
+        .enumerate()
+        .filter(|(index, element)| {
             element
                 .key
                 .as_deref()
                 .is_some_and(|key| key.starts_with("option"))
+                && under_language_listbox(&elements, *index)
         })
-        .filter_map(|element| element.label)
+        .filter_map(|(_, element)| element.label.clone())
         .collect();
     assert_eq!(
         options.first().map(String::as_str),
