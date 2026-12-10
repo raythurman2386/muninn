@@ -165,15 +165,19 @@ $reload
 window.muninnBootFailure = function (error) {
     var status = document.getElementById('status');
     if (status) {
-        status.textContent = 'Muninn could not start: ' + (error && error.message ? error.message : error);
+        var detail = error && error.message ? error.message : 'the app failed to load';
+        status.textContent = 'Muninn could not start: ' + detail;
     }
     console.error(error);
 };
 window.addEventListener('error', function (event) {
-    if (document.getElementById('status')) window.muninnBootFailure(event.error || event.message);
+    // A resource load error (for example a third-party analytics beacon blocked
+    // by this page's CSP) has no Error object and is not fatal to Muninn. Only
+    // a real exception should replace the OPFS loading line.
+    if (event.error && document.getElementById('status')) window.muninnBootFailure(event.error);
 }, true);
 window.addEventListener('unhandledrejection', function (event) {
-    if (document.getElementById('status')) window.muninnBootFailure(event.reason);
+    if (event.reason && document.getElementById('status')) window.muninnBootFailure(event.reason);
 });
 </script>
 <script type="module" onerror="window.muninnBootFailure && window.muninnBootFailure('the boot module failed to load')">
