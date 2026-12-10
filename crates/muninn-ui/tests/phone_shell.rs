@@ -25,13 +25,18 @@ fn unique_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
-    runtime_with_density(size, Density::Comfortable)
-}
-
-fn runtime_with_density(size: (f32, f32), density: Density) -> (TempVault, Runtime<State>) {
+/// The shared phone fixture: one plain note that links to a second, and a
+/// board. Every runtime below starts from it so the first-frame assertions are
+/// the same everywhere.
+fn runtime_with(
+    size: (f32, f32),
+    settings: Settings,
+    env: Env,
+    tag: &str,
+) -> (TempVault, Runtime<State>) {
     let vault = TempVault::new(&[
-        ("Alpha.md", "# Alpha\n\nA note.\n"),
+        ("Alpha.md", "# Alpha\n\nSee [[Beta]].\n"),
+        ("Beta.md", "# Beta\n"),
         (
             "Board.md",
             "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] Ship\n",
@@ -39,14 +44,11 @@ fn runtime_with_density(size: (f32, f32), density: Density) -> (TempVault, Runti
     ]);
     let state = State::with_settings(
         vault.path().to_path_buf(),
-        unique_dir("state"),
-        unique_dir("config"),
-        Settings {
-            density,
-            ..Settings::default()
-        },
+        unique_dir(&format!("{tag}-state")),
+        unique_dir(&format!("{tag}-config")),
+        settings,
     );
-    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+    let mut rt = Runtime::new(state, view, size, env);
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
@@ -72,33 +74,34 @@ fn runtime_with_density(size: (f32, f32), density: Density) -> (TempVault, Runti
     (vault, rt)
 }
 
+fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
+    runtime_with(size, Settings::default(), Env::new(true, 1.0), "shell")
+}
+
+fn runtime_with_density(size: (f32, f32), density: Density) -> (TempVault, Runtime<State>) {
+    runtime_with(
+        size,
+        Settings {
+            density,
+            ..Settings::default()
+        },
+        Env::new(true, 1.0),
+        "density",
+    )
+}
+
 /// Issue #382: the light kit paints the drawer's title with `text_base` on
 /// `bg_base`, not the inherited ink, so the header stays readable.
 fn light_runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
-    let vault = TempVault::new(&[
-        ("Alpha.md", "# Alpha\n\nA note.\n"),
-        (
-            "Board.md",
-            "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] Ship\n",
-        ),
-    ]);
-    let state = State::with_settings(
-        vault.path().to_path_buf(),
-        unique_dir("light-state"),
-        unique_dir("light-config"),
+    runtime_with(
+        size,
         Settings {
             theme: ThemeMode::Light,
             ..Settings::default()
         },
-    );
-    let mut rt = Runtime::new(state, view, size, Env::new(false, 1.0));
-    rt.poll = Some(poll);
-    rt.on_key = Some(on_key);
-    rt.frame(0.0);
-    for _ in 0..3 {
-        rt.frame(1.0 / 60.0);
-    }
-    (vault, rt)
+        Env::new(false, 1.0),
+        "light",
+    )
 }
 
 fn runtime_with_notes(size: (f32, f32), count: usize) -> (TempVault, Runtime<State>) {
@@ -129,23 +132,7 @@ fn runtime_with_notes(size: (f32, f32), count: usize) -> (TempVault, Runtime<Sta
 }
 
 fn runtime_with_links(size: (f32, f32)) -> (TempVault, Runtime<State>) {
-    let vault = TempVault::new(&[
-        ("Alpha.md", "# Alpha\n\nSee [[Beta]].\n"),
-        ("Beta.md", "# Beta\n"),
-    ]);
-    let state = State::with_settings(
-        vault.path().to_path_buf(),
-        unique_dir("links-state"),
-        unique_dir("links-config"),
-        Settings::default(),
-    );
-    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
-    rt.poll = Some(poll);
-    rt.on_key = Some(on_key);
-    rt.frame(0.0);
-    for _ in 0..3 {
-        rt.frame(1.0 / 60.0);
-    }
+    let (vault, mut rt) = runtime_with(size, Settings::default(), Env::new(true, 1.0), "links");
     let alpha = rt.state.vault.resolve("Alpha").expect("Alpha");
     rt.update(|s, _| s.load_note(alpha, false));
     for _ in 0..3 {

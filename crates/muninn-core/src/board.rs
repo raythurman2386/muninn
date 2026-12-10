@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Number, Value};
 
 use crate::store::{FsStore, VaultStore};
-use crate::vault::{Vault, atomic_write, sort_paths, walk};
+use crate::vault::{Vault, atomic_write, rel_path, sort_paths, walk};
 
 mod create;
 mod edit;
@@ -628,10 +628,7 @@ pub(crate) fn list_boards_in(store: &dyn VaultStore, root: &Path) -> Vec<BoardFi
             if title.is_empty() {
                 return None;
             }
-            let rel = path
-                .strip_prefix(root)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
+            let rel = rel_path(&path, root).unwrap_or_default();
             Some(BoardFile { path, rel, title })
         })
         .collect()

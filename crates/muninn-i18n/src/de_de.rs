@@ -1004,6 +1004,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultIndexRefresh => "Aktualisieren",
         Key::VaultIndexOpenFile => "Datei öffnen",
         Key::VaultIndexCannotOpen => "Diese Datei kann auf diesem Gerät nicht geöffnet werden",
+        Key::VaultIndexLimited => "Die ersten 1000 von",
         Key::SettingsSection => "Einstellungsbereich",
         Key::SettingsAutosave => "Automatisches Speichern",
         Key::SettingsDiagnostics => "Diagnose",

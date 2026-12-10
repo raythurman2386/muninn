@@ -742,10 +742,7 @@ impl Vault {
                 if name.is_empty() {
                     return None;
                 }
-                let rel = path
-                    .strip_prefix(&self.root)
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default();
+                let rel = rel_path(&path, &self.root).unwrap_or_default();
                 let folder = match rel.rfind('/') {
                     Some(at) => rel[..at].to_owned(),
                     None => String::new(),
@@ -1610,9 +1607,7 @@ impl Vault {
     /// `path` relative to `root`, with `/` separators. `None` when it is not
     /// under the vault at all (the rename/move would be refused).
     fn relative_text(path: &Path, root: &Path) -> Option<String> {
-        path.strip_prefix(root)
-            .ok()
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
+        rel_path(path, root)
     }
 
     /// Delete a note's file and its index entry.
@@ -1676,10 +1671,7 @@ impl Vault {
         // Pruning is a budget, not part of the delete: a read-only or busy
         // trash folder must never turn a successful move into an error.
         self.prune_trash();
-        Ok(target
-            .strip_prefix(&self.root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default())
+        Ok(rel_path(&target, &self.root).unwrap_or_default())
     }
 
     /// Files and bytes currently held under [`Vault::TRASH_DIR`]. A missing or
@@ -1829,10 +1821,7 @@ impl Vault {
     }
 
     fn apply_path(&mut self, id: usize, path: &Path) {
-        let rel = path
-            .strip_prefix(&self.root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+        let rel = rel_path(path, &self.root).unwrap_or_default();
         let title = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -1928,10 +1917,7 @@ impl Vault {
         } else {
             self.store.rename(&source, &target)?;
         }
-        let target_rel = target
-            .strip_prefix(&self.root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+        let target_rel = rel_path(&target, &self.root).unwrap_or_default();
         let prefix = format!("{folder}/");
         for note in &mut self.notes {
             if let Some(rest) = note.rel.strip_prefix(&prefix) {
@@ -2150,10 +2136,7 @@ fn prepare_root(store: &dyn VaultStore, root: &Path) -> io::Result<()> {
 /// those as skipped instead of failing the whole vault.
 fn note_from_path(store: &dyn VaultStore, root: &Path, path: &Path, id: usize) -> Option<Note> {
     let source = store.read_to_string(path).ok()?;
-    let rel = path
-        .strip_prefix(root)
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
+    let rel = rel_path(path, root).unwrap_or_default();
     note_from_parts(path.to_path_buf(), rel, source, id)
 }
 
@@ -2209,6 +2192,17 @@ fn walkable_source_rel(rel: &str) -> bool {
         && Path::new(rel)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+/// `path` relative to `root`, with `/` separators on every platform. `None`
+/// when `path` is not under `root`.
+///
+/// The one rule for every stored vault path: Windows separators never leak into
+/// a `rel`, and a file outside the vault has no vault path at all.
+pub(crate) fn rel_path(path: &Path, root: &Path) -> Option<String> {
+    path.strip_prefix(root)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
 }
 
 /// Case-insensitive path order, then exact, so scans are deterministic.

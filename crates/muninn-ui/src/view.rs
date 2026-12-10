@@ -1398,12 +1398,57 @@ fn settings_header(s: &State, k: &Kit) -> El {
     })
 }
 
-/// The six-section tab bar: one raised lane holds the segments, the way the
-/// kit's `SegmentedControl` does, but the lane wraps onto another line in a
-/// narrow main column instead of squeezing or painting past the page.
-fn settings_tab_bar(s: &State, k: &Kit) -> El {
+/// The chrome a `settings_lane` picker carries: the container's key, the key
+/// prefix of its segments and the group's accessible label.
+struct SettingsLane {
+    key: &'static str,
+    segment: &'static str,
+    label: TextKey,
+}
+
+/// One choice in a settings lane, so the tab bar and the density picker share
+/// a single builder instead of a pair of near-identical loops.
+trait SettingsChoice: Copy {
+    fn lane_label(self) -> &'static str;
+    fn lane_selected(self, s: &State) -> bool;
+    fn lane_pick(self, s: &mut State);
+}
+
+impl SettingsChoice for SettingsTab {
+    fn lane_label(self) -> &'static str {
+        self.label()
+    }
+    fn lane_selected(self, s: &State) -> bool {
+        s.settings_tab == self
+    }
+    fn lane_pick(self, s: &mut State) {
+        s.set_settings_tab(self);
+    }
+}
+
+impl SettingsChoice for Density {
+    fn lane_label(self) -> &'static str {
+        self.label()
+    }
+    fn lane_selected(self, s: &State) -> bool {
+        s.density() == self
+    }
+    fn lane_pick(self, s: &mut State) {
+        s.set_density(self);
+    }
+}
+
+/// One raised, wrapping radiogroup lane shared by the Settings pickers: the
+/// tab bar and Appearance › Density read alike. Touch targets keep their 48 pt
+/// floor on a phone; only content spacing changes.
+fn settings_lane<T: SettingsChoice>(
+    s: &State,
+    k: &Kit,
+    lane: SettingsLane,
+    items: &'static [T],
+) -> El {
     let mut bar = row()
-        .key("settings-tabs")
+        .key(lane.key)
         .w_full()
         .min_w(0.0)
         .padding(3.0)
@@ -1414,11 +1459,12 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
         .flex_wrap()
         .role("radiogroup")
         .focus_group()
-        .label(t(TextKey::SettingsSection));
-    for (index, tab) in SettingsTab::ALL.iter().enumerate() {
-        let selected = s.settings_tab == *tab;
+        .label(t(lane.label));
+    for (index, item) in items.iter().enumerate() {
+        let item = *item;
+        let selected = item.lane_selected(s);
         bar = bar.child(
-            pressable(k, format!("segment{index}"))
+            pressable(k, format!("{}{index}", lane.segment))
                 .h(if s.compact() { 48.0 } else { 30.0 })
                 .px(if s.compact() { 12.0 } else { 14.0 })
                 .center_y()
@@ -1433,17 +1479,37 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
                 .focusable(true)
                 .focus_selected(selected)
                 .focus_ring(2.0, 1.0, k.c.border_focus)
-                .label(tab.label())
-                .position_in_set(index + 1, SettingsTab::ALL.len())
-                .on_press(move |s: &mut State| s.set_settings_tab(*tab))
-                .child(text(tab.label()).font(k.ty.ui_compact).color(if selected {
-                    k.c.text_base
-                } else {
-                    k.c.text_muted
-                })),
+                .label(item.lane_label())
+                .position_in_set(index + 1, items.len())
+                .on_press(move |s: &mut State| item.lane_pick(s))
+                .child(
+                    text(item.lane_label())
+                        .font(k.ty.ui_compact)
+                        .color(if selected {
+                            k.c.text_base
+                        } else {
+                            k.c.text_muted
+                        }),
+                ),
         );
     }
     bar
+}
+
+/// The six-section tab bar: one raised lane holds the segments, the way the
+/// kit's `SegmentedControl` does, but the lane wraps onto another line in a
+/// narrow main column instead of squeezing or painting past the page.
+fn settings_tab_bar(s: &State, k: &Kit) -> El {
+    settings_lane(
+        s,
+        k,
+        SettingsLane {
+            key: "settings-tabs",
+            segment: "segment",
+            label: TextKey::SettingsSection,
+        },
+        &SettingsTab::ALL,
+    )
 }
 
 /// The card surface one Settings group sits on, matching the Help page's
@@ -1986,51 +2052,16 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 /// and wrapped radiogroup the tab bar uses, so both pickers read alike. Touch
 /// targets keep their 48 pt floor on a phone; only content spacing changes.
 fn settings_density_section(s: &State, k: &Kit) -> El {
-    let mut group = row()
-        .key("settings-density")
-        .w_full()
-        .min_w(0.0)
-        .padding(3.0)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
-        .gap(if s.compact() { 8.0 } else { 2.0 })
-        .flex_wrap()
-        .role("radiogroup")
-        .focus_group()
-        .label(t(TextKey::SettingsAppearanceDensityTitle));
-    for (index, density) in Density::ALL.iter().enumerate() {
-        let selected = s.density() == *density;
-        group = group.child(
-            pressable(k, format!("option{index}"))
-                .h(if s.compact() { 48.0 } else { 30.0 })
-                .px(if s.compact() { 12.0 } else { 14.0 })
-                .center_y()
-                .radius(k.radius.md)
-                .fill(if selected {
-                    k.c.bg_base
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(if selected { 1.0 } else { 0.0 }, k.c.border_base)
-                .role("radio")
-                .focusable(true)
-                .focus_selected(selected)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .label(density.label())
-                .position_in_set(index + 1, Density::ALL.len())
-                .on_press(move |s: &mut State| s.set_density(*density))
-                .child(
-                    text(density.label())
-                        .font(k.ty.ui_compact)
-                        .color(if selected {
-                            k.c.text_base
-                        } else {
-                            k.c.text_muted
-                        }),
-                ),
-        );
-    }
+    let group = settings_lane(
+        s,
+        k,
+        SettingsLane {
+            key: "settings-density",
+            segment: "option",
+            label: TextKey::SettingsAppearanceDensityTitle,
+        },
+        &Density::ALL,
+    );
     settings_section(
         s,
         k,
@@ -4655,7 +4686,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
                         .pb(28.0)
                         .gap(14.0)
                         .child(sections)
-                        .child(help_locked_notes(k))
+                        .child(help_locked_notes(s, k))
                         .child(help_about(s, k))
                         .child(help_diagnostics(s, k))
                         .child(help_trash(s, k)),
@@ -4761,8 +4792,8 @@ fn help_section_head(k: &Kit, title: &str) -> El {
 /// #134: what locking does to a note, in its own card so the security rules
 /// are not buried in a chord list. The four rules are rows; the rename/move
 /// limitation is a muted caption because it is a consequence, not a rule.
-fn help_locked_notes(k: &Kit) -> El {
-    let mut card = help_card(k, "help-locked-notes", t(TextKey::HelpGroupLock));
+fn help_locked_notes(s: &State, k: &Kit) -> El {
+    let mut card = help_card(s, k, "help-locked-notes", t(TextKey::HelpGroupLock));
     for (key, copy) in [
         ("help-lock-lock", TextKey::HelpLockLock),
         ("help-lock-unlock", TextKey::HelpLockUnlock),
@@ -4793,7 +4824,7 @@ fn help_locked_notes(k: &Kit) -> El {
 fn help_about(s: &State, k: &Kit) -> El {
     let delay = s.autosave_delay();
     let app_version = env!("CARGO_PKG_VERSION");
-    help_card(k, "help-about", t(TextKey::SettingsAutosave))
+    help_card(s, k, "help-about", t(TextKey::SettingsAutosave))
         .child(
             text(autosave_help(delay))
                 .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
@@ -4847,7 +4878,7 @@ fn help_diagnostics(s: &State, k: &Kit) -> El {
         );
     }
     let mut body =
-        help_card(k, "help-diagnostics", t(TextKey::SettingsDiagnostics)).selection_group(true);
+        help_card(s, k, "help-diagnostics", t(TextKey::SettingsDiagnostics)).selection_group(true);
     for (index, line) in summary.iter().enumerate() {
         body = body.child(
             text(line.clone())
@@ -4958,7 +4989,7 @@ fn help_trash(s: &State, k: &Kit) -> El {
         trash_summary(files, &trash_bytes(bytes))
     };
     let empty = files == 0;
-    help_card(k, "help-trash", t(TextKey::TrashTitle))
+    help_card(s, k, "help-trash", t(TextKey::TrashTitle))
         .child(
             row()
                 .w_full()
@@ -5003,16 +5034,16 @@ fn help_trash(s: &State, k: &Kit) -> El {
 }
 
 /// Shared chrome for the autosave, diagnostics and trash blocks.
-fn help_card(k: &Kit, key: &str, title: &str) -> El {
+fn help_card(s: &State, k: &Kit, key: &str, title: &str) -> El {
     col()
         .key(key.to_owned())
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .radius(k.radius.lg)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
-        .padding(14.0)
+        .padding(s.spaced(14.0))
         .child(
             text(title.to_owned())
                 .font(TextStyle::new(12.0, 650.0).tracking(0.4).lh(16.0))
