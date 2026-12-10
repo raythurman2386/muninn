@@ -778,6 +778,13 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     let layout = s.kanban_board_settings();
     let phone = s.compact();
     let mut actions = row().gap(if compact { 8.0 } else { 10.0 }).center_y();
+    if phone {
+        // The 48pt touch targets plus the view switch are wider than a
+        // 320-390pt phone. Wrap them onto further rows rather than let the
+        // last ones run off the right edge; the header grows and the board
+        // moves down with it.
+        actions = actions.w_full().min_w(0.0).flex_wrap();
+    }
     if layout.show_filter_button {
         actions = actions.child(page_button(
             compact,
