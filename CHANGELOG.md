@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Interface density:** Settings › Appearance now offers Compact, Comfortable and Spacious spacing. The choice is persisted per install and translated in all five locales.
+
 ### Fixed
 
 - **Reduced-motion graph:** the graph now settles before it is drawn instead of staying on its overlapping seed spiral. The identical layout steps run in quiet batches, the window wakes until it lands, and the drawn cards keep their spacing.

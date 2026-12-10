@@ -333,12 +333,13 @@ pub fn resolve_kit(s: &State, system_dark: bool) -> Kit {
 /// (the palette content hash) and the effective system appearance.
 fn kit_cache_key(s: &State, system_dark: bool) -> u64 {
     use std::hash::Hasher as _;
-    let (source, revision, dark, scale) = kit_id(s, system_dark);
+    let (source, revision, dark, scale, density) = kit_id(s, system_dark);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hasher.write_u8(source);
     hasher.write_u64(revision);
     hasher.write_u8(u8::from(dark));
     hasher.write_u32(scale);
+    hasher.write_u8(density);
     hasher.finish()
 }
 
@@ -363,10 +364,11 @@ fn legible(mut kit: Kit, accent: Option<AccentChoice>) -> Kit {
 /// The first field packs the palette source and the accent choice
 /// (`theme.id() * 8 + accent.id()`, both small enums), so switching accent
 /// rebuilds every memo that paints from the kit just as switching theme does.
-/// The last field is the resolved system text scale, which the view applies to
-/// the kit's type roles.
+/// The fourth field is the resolved system text scale, which the view applies
+/// to the kit's type roles. The fifth is the interface density, so memos that
+/// paint spaced Kanban rows and graph cards rebuild when it changes.
 #[must_use]
-pub fn kit_id(s: &State, effective_dark: bool) -> (u8, u64, bool, u32) {
+pub fn kit_id(s: &State, effective_dark: bool) -> (u8, u64, bool, u32, u8) {
     (
         s.theme.id() * 8 + s.accent.id(),
         s.omarchy_rev,
@@ -374,6 +376,7 @@ pub fn kit_id(s: &State, effective_dark: bool) -> (u8, u64, bool, u32) {
         // The root applies this to `k.ty`, so every memo that paints from the
         // kit must rebuild when the OS text size changes.
         s.system_text_scale.get().to_bits(),
+        s.density().index() as u8,
     )
 }
 

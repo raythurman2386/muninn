@@ -30,7 +30,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
 use muninn_i18n::Lang;
-use muninn_ui::{LanguageChoice, Settings, SettingsTab, State, ThemeMode, on_key, poll, view};
+use muninn_ui::{
+    Density, LanguageChoice, Settings, SettingsTab, State, ThemeMode, on_key, poll, view,
+};
 use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, text};
 
 const WINDOW_SIZES: [(f32, f32); 2] = [(840.0, 640.0), (1180.0, 780.0)];
@@ -94,6 +96,15 @@ impl Scene {
 }
 
 fn runtime(scene: Scene, size: (f32, f32), lang: Lang) -> (TempVault, Runtime<State>) {
+    runtime_with_density(scene, size, lang, Density::Comfortable)
+}
+
+fn runtime_with_density(
+    scene: Scene,
+    size: (f32, f32),
+    lang: Lang,
+    density: Density,
+) -> (TempVault, Runtime<State>) {
     let vault = TempVault::new(&[
         ("Alpha.md", "# Alpha\n\nA note with some body text.\n"),
         ("Board.md", BOARD),
@@ -107,6 +118,7 @@ fn runtime(scene: Scene, size: (f32, f32), lang: Lang) -> (TempVault, Runtime<St
         // so the harness runs all three. A German worst-string fixture for
         // #195 belongs here, beside this setting, once its pack exists.
         ui_language: LanguageChoice::Language(lang),
+        density,
         ..Settings::default()
     };
     let state = State::with_settings(vault.path().to_path_buf(), state_home, config, settings);
@@ -316,6 +328,56 @@ fn every_copy_heavy_screen_fits_its_clips_at_both_sizes() {
                     lang.tag(),
                     report(scene, size, &found)
                 );
+            }
+        }
+    }
+}
+
+/// Issue #432: density scales content padding and gaps only. For the same
+/// scene, size and language, Compact and Spacious must report exactly the
+/// findings Comfortable does; the spacing may move text, but it must never
+/// make a box clip a string that fits at Comfortable.
+#[test]
+fn density_only_changes_spacing_not_which_text_fits() {
+    let scenes = [
+        Scene::Editor,
+        Scene::Help,
+        Scene::Palette,
+        Scene::Kanban,
+        Scene::Settings(SettingsTab::Vaults),
+        Scene::Settings(SettingsTab::Editor),
+        Scene::Settings(SettingsTab::Appearance),
+        Scene::Settings(SettingsTab::Graph),
+        Scene::Settings(SettingsTab::Sync),
+        Scene::Settings(SettingsTab::Kanban),
+        Scene::LockPrompt,
+    ];
+    let signature = |found: &[Clipped]| {
+        let mut rows: Vec<(String, Option<String>, &'static str)> = found
+            .iter()
+            .map(|finding| (finding.text.clone(), finding.key.clone(), finding.why))
+            .collect();
+        rows.sort();
+        rows
+    };
+    for lang in [Lang::EnUs, Lang::Pseudo] {
+        for size in WINDOW_SIZES {
+            for scene in scenes {
+                let (_vault, rt) = runtime_with_density(scene, size, lang, Density::Comfortable);
+                let baseline = signature(&clipped_text(&rt.elements(), size));
+                for density in [Density::Compact, Density::Spacious] {
+                    let (_vault, rt) = runtime_with_density(scene, size, lang, density);
+                    let found = signature(&clipped_text(&rt.elements(), size));
+                    assert_eq!(
+                        found,
+                        baseline,
+                        "[{}] {} at {}×{} changed its clipped text under {density:?}",
+                        lang.tag(),
+                        scene.name(),
+                        size.0,
+                        size.1
+                    );
+                }
             }
         }
     }

@@ -184,6 +184,13 @@ pub(crate) fn text(key: Key) -> &'static str {
             "La opción Sistema sigue el idioma de tu sistema operativo y recurre al inglés cuando ningún paquete de idioma coincide."
         }
         Key::SettingsAppearanceLanguageSystem => "Sistema",
+        Key::SettingsAppearanceDensityTitle => "Densidad",
+        Key::SettingsAppearanceDensityCaption => {
+            "Elige cuánto espacio usa la interfaz en cada modo."
+        }
+        Key::SettingsDensityCompact => "Compacta",
+        Key::SettingsDensityComfortable => "Cómoda",
+        Key::SettingsDensitySpacious => "Amplia",
         Key::SettingsAppearanceUnavailable => "Aún no está disponible en macOS.",
         Key::SettingsAppearanceStateOn => "Activado.",
         Key::SettingsAppearanceStateOff => "Desactivado.",

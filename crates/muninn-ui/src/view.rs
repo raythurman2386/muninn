@@ -25,8 +25,8 @@ use muninn_i18n::{login_item_error, tray_error, update_available};
 
 use crate::accent::AccentChoice;
 use crate::{
-    BurnSpace, DeleteConfirm, GraphEffectIntensity, GraphEffects, LanguageChoice, LockPromptKind,
-    MenuTarget, Mode, PaletteItem, ReduceMotion, SettingsTab, State, ThemeMode,
+    BurnSpace, DeleteConfirm, Density, GraphEffectIntensity, GraphEffects, LanguageChoice,
+    LockPromptKind, MenuTarget, Mode, PaletteItem, ReduceMotion, SettingsTab, State, ThemeMode,
 };
 
 pub(crate) const SIDEBAR: f32 = 258.0;
@@ -607,8 +607,8 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
         .key(format!("folder-header-{slug}"))
         .w_full()
         .h(if s.compact() { 48.0 } else { 30.0 })
-        .px(6.0)
-        .gap(6.0)
+        .px(s.spaced(6.0))
+        .gap(s.spaced(6.0))
         .radius(6.0)
         .center_y()
         // #293: the hover colour is the whole highlight: no new animation and
@@ -866,8 +866,8 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
         } else {
             el()
         })
-        .px(10.0)
-        .pl(20.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
         // #135: publish the row's window rect so a delete can burn it in place.
         .drawn_rect_into(&s.note_row_rect(id))
 }
@@ -1044,7 +1044,7 @@ fn sync_section(s: &State, k: &Kit) -> El {
                 |state| &mut state.sync_ui.google_client_id,
             ))
     };
-    settings_card(k)
+    settings_card(s, k)
         .key("settings-sync")
         .child(settings_heading(
             k,
@@ -1292,7 +1292,7 @@ const SETTINGS_PAD_X: f32 = 28.0;
 /// section (sync, graph effects) lands by editing one function rather than
 /// the page shell.
 fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
-    let pad = if s.compact() { 16.0 } else { SETTINGS_PAD_X };
+    let pad = s.spaced(if s.compact() { 16.0 } else { SETTINGS_PAD_X });
     let bottom = if s.compact() {
         s.keyboard_inset.get().max(s.safe_area.get()[2])
     } else {
@@ -1323,8 +1323,8 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 .w_full()
                 .min_w(0.0)
                 .px(pad)
-                .pt(if s.compact() { 10.0 } else { 14.0 })
-                .pb(if s.compact() { 10.0 } else { 6.0 })
+                .pt(s.spaced(if s.compact() { 10.0 } else { 14.0 }))
+                .pb(s.spaced(if s.compact() { 10.0 } else { 6.0 }))
                 .child(settings_tab_bar(s, k)),
         )
         // One inner scroll for every tab, the way `help-scroll` fills its
@@ -1345,9 +1345,9 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                         .w_full()
                         .min_w(0.0)
                         .px(pad)
-                        .pt(if s.compact() { 12.0 } else { 16.0 })
-                        .pb(32.0 + bottom)
-                        .gap(if s.compact() { 12.0 } else { 16.0 })
+                        .pt(s.spaced(if s.compact() { 12.0 } else { 16.0 }))
+                        .pb(s.spaced(32.0) + bottom)
+                        .gap(s.spaced(if s.compact() { 12.0 } else { 16.0 }))
                         .child(
                             col()
                                 .key("settings-tab-content")
@@ -1447,17 +1447,17 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
 
 /// The card surface one Settings group sits on, matching the Help page's
 /// section cards: `layer_02`, a hairline border and the kit's large radius.
-pub(crate) fn settings_card(k: &Kit) -> El {
+pub(crate) fn settings_card(s: &State, k: &Kit) -> El {
     col()
         .w_full()
         .min_w(0.0)
-        .gap(12.0)
+        .gap(s.spaced(12.0))
         .radius(k.radius.lg)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
-        .px(16.0)
-        .pt(14.0)
-        .pb(16.0)
+        .px(s.spaced(16.0))
+        .pt(s.spaced(14.0))
+        .pb(s.spaced(16.0))
 }
 
 /// A card's heading: the group title, then its explanation in muted caption
@@ -1481,8 +1481,14 @@ pub(crate) fn settings_heading(k: &Kit, title: &str, explanation: Option<&str>) 
 
 /// One titled group inside a Settings tab: a card with a heading, an optional
 /// caption, then the control.
-pub(crate) fn settings_section(k: &Kit, title: &str, caption: Option<&str>, control: El) -> El {
-    settings_card(k)
+pub(crate) fn settings_section(
+    s: &State,
+    k: &Kit,
+    title: &str,
+    caption: Option<&str>,
+    control: El,
+) -> El {
+    settings_card(s, k)
         .child(settings_heading(k, title, caption))
         .child(control)
 }
@@ -1491,10 +1497,11 @@ pub(crate) fn settings_section(k: &Kit, title: &str, caption: Option<&str>, cont
 /// host-owned storage explanation on Android and web.
 fn vault_storage_section(s: &State, k: &Kit) -> El {
     match vault_storage_copy(vault_storage()) {
-        Some((title, body)) => settings_card(k)
+        Some((title, body)) => settings_card(s, k)
             .key("settings-vault-storage")
             .child(settings_heading(k, t(title), Some(t(body)))),
         None => settings_section(
+            s,
             k,
             t(TextKey::SettingsVaultsOpenTitle),
             Some(t(TextKey::SettingsVaultsOpenCaption)),
@@ -1593,6 +1600,7 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     // Host-owned vaults have no user-selected paths to revisit.
     if cfg!(feature = "native") {
         tab = tab.child(settings_section(
+            s,
             k,
             t(TextKey::SettingsVaultsRecentTitle),
             Some(t(TextKey::SettingsVaultsRecentCaption)),
@@ -1647,12 +1655,14 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
         .w_full()
         .gap(18.0)
         .child(settings_section(
+            s,
             k,
             t(TextKey::SettingsEditorAutosaveTitle),
             Some(t(TextKey::SettingsEditorAutosaveCaption)),
             stepper,
         ))
         .child(settings_section(
+            s,
             k,
             t(TextKey::SettingsEditorTemplateTitle),
             Some(t(TextKey::SettingsEditorTemplateCaption)),
@@ -1674,6 +1684,7 @@ fn settings_appearance_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .gap(14.0)
         .child(settings_language_section(s, k, layer))
+        .child(settings_density_section(s, k))
         .child(pair);
     // native: tray icon and close-to-tray. No phone analogue exists.
     #[cfg(feature = "native")]
@@ -1733,6 +1744,7 @@ fn settings_appearance_pair(s: &State, k: &Kit, omarchy: bool, theme: El) -> El 
         .center_y()
         .child(theme.w_full());
     let theme_card = settings_section(
+        s,
         k,
         t(TextKey::SettingsAppearanceThemeTitle),
         None,
@@ -1743,6 +1755,7 @@ fn settings_appearance_pair(s: &State, k: &Kit, omarchy: bool, theme: El) -> El 
         return theme_card.w_full();
     }
     let accent_card = settings_section(
+        s,
         k,
         t(TextKey::SettingsAppearanceAccentTitle),
         Some(t(TextKey::SettingsAppearanceAccentCaption)),
@@ -1890,10 +1903,69 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .min_w(0.0)
         .child(trigger);
     settings_section(
+        s,
         k,
         title,
         Some(t(TextKey::SettingsAppearanceLanguageCaption)),
         control,
+    )
+}
+
+/// Appearance › Density: Compact, Comfortable, Spacious. The same raised lane
+/// and wrapped radiogroup the tab bar uses, so both pickers read alike. Touch
+/// targets keep their 48 pt floor on a phone; only content spacing changes.
+fn settings_density_section(s: &State, k: &Kit) -> El {
+    let mut group = row()
+        .key("settings-density")
+        .w_full()
+        .min_w(0.0)
+        .padding(3.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_muted)
+        .gap(if s.compact() { 8.0 } else { 2.0 })
+        .flex_wrap()
+        .role("radiogroup")
+        .focus_group()
+        .label(t(TextKey::SettingsAppearanceDensityTitle));
+    for (index, density) in Density::ALL.iter().enumerate() {
+        let selected = s.density() == *density;
+        group = group.child(
+            pressable(k, format!("option{index}"))
+                .h(if s.compact() { 48.0 } else { 30.0 })
+                .px(if s.compact() { 12.0 } else { 14.0 })
+                .center_y()
+                .radius(k.radius.md)
+                .fill(if selected {
+                    k.c.bg_base
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(if selected { 1.0 } else { 0.0 }, k.c.border_base)
+                .role("radio")
+                .focusable(true)
+                .focus_selected(selected)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .label(density.label())
+                .position_in_set(index + 1, Density::ALL.len())
+                .on_press(move |s: &mut State| s.set_density(*density))
+                .child(
+                    text(density.label())
+                        .font(k.ty.ui_compact)
+                        .color(if selected {
+                            k.c.text_base
+                        } else {
+                            k.c.text_muted
+                        }),
+                ),
+        );
+    }
+    settings_section(
+        s,
+        k,
+        t(TextKey::SettingsAppearanceDensityTitle),
+        Some(t(TextKey::SettingsAppearanceDensityCaption)),
+        group,
     )
 }
 
@@ -1944,6 +2016,7 @@ fn settings_tray_section(s: &State, k: &Kit) -> El {
         t(TextKey::SettingsAppearanceCloseToTrayNoIcon)
     };
     settings_section(
+        s,
         k,
         t(TextKey::SettingsAppearanceTrayTitle),
         Some(t(TextKey::SettingsAppearanceTrayCaption)),
@@ -2016,6 +2089,7 @@ fn settings_startup_section(s: &State, k: &Kit) -> El {
         ));
     }
     settings_section(
+        s,
         k,
         t(TextKey::SettingsAppearanceStartupTitle),
         None,
@@ -2045,6 +2119,7 @@ fn settings_updates_section(s: &State, k: &Kit) -> El {
         t(TextKey::SettingsAppearanceUpdateOff)
     };
     settings_section(
+        s,
         k,
         t(TextKey::SettingsAppearanceUpdateTitle),
         Some(t(TextKey::SettingsAppearanceUpdateCaption)),
@@ -2127,6 +2202,7 @@ fn settings_graph_tab(s: &State, k: &Kit) -> El {
         .w_full()
         .gap(18.0)
         .child(settings_section(
+            s,
             k,
             t(TextKey::SettingsGraphReduceMotionTitle),
             Some(t(TextKey::SettingsGraphReduceMotionCaption)),
@@ -2139,12 +2215,14 @@ fn settings_graph_tab(s: &State, k: &Kit) -> El {
             ),
         ))
         .child(settings_section(
+            s,
             k,
             t(TextKey::SettingsGraphEffectsTitle),
             Some(t(TextKey::SettingsGraphEffectsCaption)),
             col().w_full().gap(8.0).child(effects),
         ))
         .child(settings_section(
+            s,
             k,
             t(TextKey::SettingsGraphIntensityTitle),
             Some(t(TextKey::SettingsGraphIntensityCaption)),
@@ -2192,7 +2270,7 @@ fn settings_sync_tab(s: &State, k: &Kit) -> El {
 /// `android_sync` hooks.
 #[cfg(all(feature = "android-sync", any(test, not(feature = "native"))))]
 fn android_sync_section(s: &State, k: &Kit) -> El {
-    settings_card(k)
+    settings_card(s, k)
         .key("settings-sync-android")
         .child(settings_heading(k, t(TextKey::SyncProviderDriveName), None))
         .child(
@@ -2351,7 +2429,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
                     .wrap(),
             ),
     };
-    settings_card(k)
+    settings_card(s, k)
         .key("settings-sync")
         .child(settings_heading(
             k,
@@ -5976,8 +6054,13 @@ fn editor(s: &State, k: &Kit) -> El {
     if let Some(mark) = s.focus_caret_mark() {
         input = input.text_highlight(mark);
     }
-    let pad = if s.compact() { 16.0 } else { 52.0 };
-    let mut body = col().w_full().max_w(780.0).px(pad).py(36.0).child(input);
+    let pad = s.spaced(if s.compact() { 16.0 } else { 52.0 });
+    let mut body = col()
+        .w_full()
+        .max_w(780.0)
+        .px(pad)
+        .py(s.spaced(36.0))
+        .child(input);
     if let Some(complete) = &s.complete
         && !complete.items.is_empty()
     {
@@ -6165,8 +6248,8 @@ fn preview(s: &State, k: &Kit) -> El {
                 col()
                     .w_full()
                     .max_w(744.0)
-                    .px(if s.compact() { 16.0 } else { 52.0 })
-                    .py(36.0)
+                    .px(s.spaced(if s.compact() { 16.0 } else { 52.0 }))
+                    .py(s.spaced(36.0))
                     .child(body)
                     .child(attachment_strip(s, id, k)),
             ),

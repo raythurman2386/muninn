@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{Mode, Settings, State, TEXT, ThemeMode, meets, on_key, poll, resolve_kit, view};
+use muninn_ui::{
+    Density, Mode, Settings, State, TEXT, ThemeMode, meets, on_key, poll, resolve_kit, view,
+};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TouchPhase};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -24,6 +26,10 @@ fn unique_dir(tag: &str) -> PathBuf {
 }
 
 fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
+    runtime_with_density(size, Density::Comfortable)
+}
+
+fn runtime_with_density(size: (f32, f32), density: Density) -> (TempVault, Runtime<State>) {
     let vault = TempVault::new(&[
         ("Alpha.md", "# Alpha\n\nA note.\n"),
         (
@@ -35,7 +41,10 @@ fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
         vault.path().to_path_buf(),
         unique_dir("state"),
         unique_dir("config"),
-        Settings::default(),
+        Settings {
+            density,
+            ..Settings::default()
+        },
     );
     let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.poll = Some(poll);
@@ -963,4 +972,94 @@ fn keyboard_modes_still_work_on_a_phone_sized_window() {
         },
     );
     assert_eq!(rt.state.mode, Mode::Graph);
+}
+
+/// Issue #432: density changes content spacing only. Every choice keeps the
+/// 48 pt phone floor, the safe area and the keyboard lift, and the desktop
+/// shell at 1180 pt has the same frame in every density.
+#[test]
+fn every_density_keeps_phone_targets_and_insets_and_the_desktop_shell() {
+    for density in Density::ALL {
+        for size in [(320.0, 700.0), (360.0, 780.0), (568.0, 320.0)] {
+            let (_vault, mut rt) = runtime_with_density(size, density);
+
+            // The safe area and keyboard own the bottom bar before Settings
+            // replaces the main column (the page has no phone nav of its own).
+            rt.set_safe_area([12.0, 8.0, 16.0, 4.0]);
+            rt.set_keyboard_inset(80.0);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            let nav = rt.presented("phone-nav").expect("bottom bar").0;
+            assert!(
+                nav[1] + nav[3] <= size.1 - 80.0 + 1.0,
+                "the bar ignores the IME at {size:?} {density:?}: {nav:?}"
+            );
+            rt.set_safe_area([0.0; 4]);
+            rt.set_keyboard_inset(0.0);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+
+            click(&mut rt, "phone-settings");
+            let (x, y) = rt
+                .find("settings-tabs/segment2")
+                .unwrap_or_else(|| panic!("Appearance tab at {size:?} {density:?}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+            for key in [
+                "settings-close",
+                "settings-tabs/segment0",
+                "settings-density/option0",
+                "settings-density/option1",
+                "settings-density/option2",
+            ] {
+                let rect = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("{key} at {size:?} {density:?}"))
+                    .0;
+                assert!(
+                    rect[2] >= 47.5 && rect[3] >= 47.5,
+                    "{key} lost its 48 pt target at {size:?} {density:?}: {rect:?}"
+                );
+            }
+            for element in rt.elements() {
+                if element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("settings-"))
+                {
+                    assert!(
+                        element.rect[0] + element.rect[2] <= size.0 + 1.0,
+                        "{:?} overflows at {size:?} {density:?}: {:?}",
+                        element.key,
+                        element.rect
+                    );
+                }
+            }
+        }
+    }
+
+    // The desktop frame is the reference; density scales content inside it,
+    // never the sidebar or main column.
+    let mut baseline = None;
+    for density in Density::ALL {
+        let (_vault, rt) = runtime_with_density((1180.0, 780.0), density);
+        assert!(!rt.state.compact(), "1180 pt is not a phone width");
+        assert!(rt.find("phone-nav").is_none(), "desktop keeps its chrome");
+        assert!(rt.find("sidebar").is_some(), "desktop keeps its sidebar");
+        let frame = (
+            rt.presented("sidebar").expect("sidebar").0,
+            rt.presented("main").expect("main column").0,
+        );
+        match baseline {
+            None => baseline = Some(frame),
+            Some(expected) => {
+                assert_eq!(frame, expected, "the desktop shell moved under {density:?}")
+            }
+        }
+    }
 }
