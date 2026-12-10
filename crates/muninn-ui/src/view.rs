@@ -6603,7 +6603,9 @@ fn status_bar(s: &State, k: &Kit) -> El {
     let mut bar = row()
         .key("status-bar")
         .h(36.0)
-        .px(20.0)
+        // At 200% text the right-hand count is the last thing to fit; tighter
+        // side padding keeps it inside the window on wider Windows metrics.
+        .px(if text_scale(k) > 1.5 { 8.0 } else { 20.0 })
         .gap(7.0)
         .center_y()
         .child(indicator);
@@ -6728,6 +6730,7 @@ fn status_meta(s: &State, k: &Kit) -> El {
     text(status_counts(s.words(), count, back))
         .font(caption(k))
         .color(k.c.text_faint)
+        .truncate()
 }
 
 fn status_button(k: &Kit, label: &str, key: &str, action: fn(&mut State) -> bool) -> El {
