@@ -177,6 +177,13 @@ pub enum PaletteAction {
     /// #134: open the selected locked note with its password. Offered only
     /// over a locked note, so it is not in [`PaletteAction::ALL`].
     UnlockNote,
+    /// #433: write today's date at the caret. Note-specific like
+    /// [`PaletteAction::ConvertToKanban`], so it is not in
+    /// [`PaletteAction::ALL`].
+    InsertDate,
+    /// #433: write the current time at the caret. Note-specific, so it is not
+    /// in [`PaletteAction::ALL`].
+    InsertTime,
 }
 
 impl PaletteAction {
@@ -232,6 +239,8 @@ impl PaletteAction {
             PaletteAction::ConvertToKanban => TextKey::PaletteActionConvertToKanban,
             PaletteAction::LockNote => TextKey::PaletteActionLockNote,
             PaletteAction::UnlockNote => TextKey::PaletteActionUnlockNote,
+            PaletteAction::InsertDate => TextKey::PaletteActionInsertDate,
+            PaletteAction::InsertTime => TextKey::PaletteActionInsertTime,
         })
     }
 
@@ -264,6 +273,8 @@ impl PaletteAction {
             // #134: the lock actions have no chord; their prompt asks for a
             // password, so the field's label is the affordance shown.
             PaletteAction::LockNote | PaletteAction::UnlockNote => t(TextKey::LockPassword),
+            PaletteAction::InsertDate => crate::insert_date::INSERT_DATE_CHORD,
+            PaletteAction::InsertTime => crate::insert_date::INSERT_TIME_CHORD,
         }
     }
 
@@ -291,6 +302,8 @@ impl PaletteAction {
             PaletteAction::ConvertToKanban => TextKey::PaletteKeywordsConvertToKanban,
             PaletteAction::LockNote => TextKey::PaletteKeywordsLockNote,
             PaletteAction::UnlockNote => TextKey::PaletteKeywordsUnlockNote,
+            PaletteAction::InsertDate => TextKey::PaletteKeywordsInsertDate,
+            PaletteAction::InsertTime => TextKey::PaletteKeywordsInsertTime,
         })
     }
 
@@ -727,6 +740,8 @@ mod tests {
             PaletteAction::UnlockNote,
             PaletteAction::ExportVault,
             PaletteAction::ImportVault,
+            PaletteAction::InsertDate,
+            PaletteAction::InsertTime,
         ]);
         for action in actions {
             assert!(!action.label().is_empty(), "{action:?} has no label");
@@ -759,6 +774,8 @@ mod tests {
             PaletteAction::UnlockNote,
             PaletteAction::ExportVault,
             PaletteAction::ImportVault,
+            PaletteAction::InsertDate,
+            PaletteAction::InsertTime,
         ]);
         for action in actions {
             let keyword = action

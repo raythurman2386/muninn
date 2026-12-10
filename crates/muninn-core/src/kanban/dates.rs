@@ -8,7 +8,7 @@
 //! [`muninn_i18n::DateNames`], which is `EN_US` today. A translated UI never
 //! changes what a board writes.
 
-use muninn_i18n::DateNames;
+use muninn_i18n::{DateNames, Lang, date_names};
 use serde_json::{Map, Value};
 
 use super::archive::{
@@ -80,6 +80,106 @@ const FILE_NAMES: DateNames = DateNames {
     am: "AM",
     pm: "PM",
 };
+
+/// Month and weekday names a user supplied in Settings › Editor.
+///
+/// Index 0 is January and Sunday, matching [`DateNames`] and
+/// [`CivilDate::weekday`]. `None` keeps the app language's name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DateNameOverrides {
+    pub months: [Option<String>; 12],
+    pub weekdays: [Option<String>; 7],
+}
+
+/// An owned copy of the date words the display formatters read.
+///
+/// The formatters borrow names from a table; a settings field supplies owned
+/// strings, so this is the owned table they can borrow from. It always holds a
+/// complete set: [`DateWords::with_overrides`] starts from a [`DateNames`] and
+/// replaces only the names the user set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DateWords {
+    months: [String; 12],
+    weekdays: [String; 7],
+    am: String,
+    pm: String,
+}
+
+impl DateWords {
+    /// The app language's names with no overrides.
+    #[must_use]
+    pub fn new(names: &DateNames) -> Self {
+        Self::with_overrides(names, &DateNameOverrides::default())
+    }
+
+    /// The app language's names with each set override replacing its name.
+    #[must_use]
+    pub fn with_overrides(names: &DateNames, overrides: &DateNameOverrides) -> Self {
+        let mut months = std::array::from_fn(|index| names.months[index].to_owned());
+        for (name, replacement) in months.iter_mut().zip(&overrides.months) {
+            if let Some(replacement) = replacement {
+                name.clone_from(replacement);
+            }
+        }
+        let mut weekdays = std::array::from_fn(|index| names.weekdays[index].to_owned());
+        for (name, replacement) in weekdays.iter_mut().zip(&overrides.weekdays) {
+            if let Some(replacement) = replacement {
+                name.clone_from(replacement);
+            }
+        }
+        Self {
+            months,
+            weekdays,
+            am: names.am.to_owned(),
+            pm: names.pm.to_owned(),
+        }
+    }
+}
+
+/// The word table a formatter reads. Both the borrowed locale table and the
+/// owned [`DateWords`] supply it, so the token code has one shape.
+trait NameTable {
+    fn month(&self, index: usize) -> &str;
+    fn weekday(&self, index: usize) -> &str;
+    fn am(&self) -> &str;
+    fn pm(&self) -> &str;
+}
+
+impl NameTable for DateNames {
+    fn month(&self, index: usize) -> &str {
+        self.months[index]
+    }
+
+    fn weekday(&self, index: usize) -> &str {
+        self.weekdays[index]
+    }
+
+    fn am(&self) -> &str {
+        self.am
+    }
+
+    fn pm(&self) -> &str {
+        self.pm
+    }
+}
+
+impl NameTable for DateWords {
+    fn month(&self, index: usize) -> &str {
+        &self.months[index]
+    }
+
+    fn weekday(&self, index: usize) -> &str {
+        &self.weekdays[index]
+    }
+
+    fn am(&self) -> &str {
+        &self.am
+    }
+
+    fn pm(&self) -> &str {
+        &self.pm
+    }
+}
 
 /// One day in the proleptic Gregorian calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -260,6 +360,17 @@ pub fn format_date_for_display(date: CivilDate, format: &str, names: &DateNames)
 }
 
 fn format_date_with(date: CivilDate, format: &str, names: &DateNames) -> String {
+    format_date_table(date, format, names)
+}
+
+/// [`format_date_for_display`] with owned [`DateWords`], for names a settings
+/// field supplied.
+#[must_use]
+pub fn format_date_with_names(date: CivilDate, format: &str, names: &DateWords) -> String {
+    format_date_table(date, format, names)
+}
+
+fn format_date_table<T: NameTable>(date: CivilDate, format: &str, names: &T) -> String {
     let mut out = String::new();
     let mut rest = format;
     while let Some(ch) = rest.chars().next() {
@@ -303,6 +414,17 @@ pub fn format_time_for_display(time: CivilTime, format: &str, names: &DateNames)
 }
 
 fn format_time_with(time: CivilTime, format: &str, names: &DateNames) -> String {
+    format_time_table(time, format, names)
+}
+
+/// [`format_time_for_display`] with owned [`DateWords`], for names a settings
+/// field supplied.
+#[must_use]
+pub fn format_time_with_names(time: CivilTime, format: &str, names: &DateWords) -> String {
+    format_time_table(time, format, names)
+}
+
+fn format_time_table<T: NameTable>(time: CivilTime, format: &str, names: &T) -> String {
     let mut out = String::new();
     let mut rest = format;
     while let Some(ch) = rest.chars().next() {
@@ -338,14 +460,14 @@ fn literal_escape(rest: &str) -> Option<(&str, usize)> {
     Some((&inside[..close], 1 + close + 1))
 }
 
-fn date_token(date: CivilDate, rest: &str, names: &DateNames) -> Option<(String, usize)> {
+fn date_token<T: NameTable>(date: CivilDate, rest: &str, names: &T) -> Option<(String, usize)> {
     // Longest first; `Do` before `D`, and every `d` form before `d`.
     for token in [
         "YYYY", "MMMM", "dddd", "MMM", "ddd", "Do", "YY", "MM", "DD", "dd", "M", "D", "d",
     ] {
         if rest.starts_with(token) {
-            let month = names.months[(date.month - 1) as usize];
-            let weekday = names.weekdays[date.weekday() as usize];
+            let month = names.month((date.month - 1) as usize);
+            let weekday = names.weekday(date.weekday() as usize);
             let text = match token {
                 "YYYY" => format!("{:04}", date.year),
                 "YY" => format!("{:02}", date.year.rem_euclid(100)),
@@ -368,7 +490,7 @@ fn date_token(date: CivilDate, rest: &str, names: &DateNames) -> Option<(String,
     None
 }
 
-fn time_token(time: CivilTime, rest: &str, names: &DateNames) -> Option<(String, usize)> {
+fn time_token<T: NameTable>(time: CivilTime, rest: &str, names: &T) -> Option<(String, usize)> {
     for token in ["HH", "hh", "mm", "ss", "H", "h", "m", "s", "A", "a"] {
         if rest.starts_with(token) {
             let hour12 = if time.hour.is_multiple_of(12) {
@@ -376,7 +498,11 @@ fn time_token(time: CivilTime, rest: &str, names: &DateNames) -> Option<(String,
             } else {
                 time.hour % 12
             };
-            let meridiem = if time.hour < 12 { names.am } else { names.pm };
+            let meridiem = if time.hour < 12 {
+                names.am()
+            } else {
+                names.pm()
+            };
             let text = match token {
                 "HH" => format!("{:02}", time.hour),
                 "H" => time.hour.to_string(),
@@ -889,6 +1015,135 @@ impl DateSettings {
     pub fn parse_time(&self, text: &str) -> Option<CivilTime> {
         parse_time_with(text, &self.time_format)
     }
+}
+
+/// Settings › Editor: the formats and names the Insert date and Insert time
+/// commands use.
+///
+/// This is not a board setting: the date written into a note is the user's
+/// choice, so this table is app-wide `settings.json` data. Empty format strings
+/// fall back to `YYYY-MM-DD`/`HH:mm`; empty name strings fall back to the app
+/// language. Names are comma-separated, weekdays Sunday first and months
+/// January first; names past the seventh (or twelfth) are ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InsertDateSettings {
+    pub date_format: String,
+    pub time_format: String,
+    /// Seven names, Sunday first, comma-separated.
+    pub weekday_names: String,
+    /// Twelve names, January first, comma-separated.
+    pub month_names: String,
+}
+
+impl Default for InsertDateSettings {
+    fn default() -> Self {
+        Self {
+            date_format: "YYYY-MM-DD".to_owned(),
+            time_format: "HH:mm".to_owned(),
+            weekday_names: String::new(),
+            month_names: String::new(),
+        }
+    }
+}
+
+impl InsertDateSettings {
+    /// Read `insert_dates`. A missing key keeps the built-in value; a
+    /// non-string value is ignored.
+    #[must_use]
+    pub fn from_json(value: Option<&Value>) -> Self {
+        let Some(value) = value else {
+            return Self::default();
+        };
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map_or_else(String::new, str::to_owned)
+        };
+        let format = |key: &str, fallback: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map_or_else(|| fallback.to_owned(), str::to_owned)
+        };
+        Self {
+            date_format: format("date_format", "YYYY-MM-DD"),
+            time_format: format("time_format", "HH:mm"),
+            weekday_names: text("weekday_names"),
+            month_names: text("month_names"),
+        }
+    }
+
+    /// The object written to `settings.json` under `insert_dates`.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let mut object = Map::new();
+        object.insert(
+            "date_format".to_owned(),
+            Value::String(self.date_format.clone()),
+        );
+        object.insert(
+            "time_format".to_owned(),
+            Value::String(self.time_format.clone()),
+        );
+        object.insert(
+            "weekday_names".to_owned(),
+            Value::String(self.weekday_names.clone()),
+        );
+        object.insert(
+            "month_names".to_owned(),
+            Value::String(self.month_names.clone()),
+        );
+        Value::Object(object)
+    }
+
+    /// The date written by Insert date, in the app language unless a name was
+    /// supplied.
+    #[must_use]
+    pub fn date_text(&self, date: CivilDate) -> String {
+        format_date_with_names(
+            date,
+            &trimmed_format(&self.date_format, "YYYY-MM-DD"),
+            &self.words(),
+        )
+    }
+
+    /// The time written by Insert time, in the app language unless a name was
+    /// supplied.
+    #[must_use]
+    pub fn time_text(&self, time: CivilTime) -> String {
+        format_time_with_names(
+            time,
+            &trimmed_format(&self.time_format, "HH:mm"),
+            &self.words(),
+        )
+    }
+
+    /// The complete name table: the app language, with each supplied name on
+    /// its slot.
+    fn words(&self) -> DateWords {
+        DateWords::with_overrides(
+            date_names(Lang::current()),
+            &DateNameOverrides {
+                months: name_overrides(&self.month_names, 12),
+                weekdays: name_overrides(&self.weekday_names, 7),
+            },
+        )
+    }
+}
+
+/// The first `count` comma-separated, non-empty names from `text`.
+fn name_overrides<const N: usize>(text: &str, count: usize) -> [Option<String>; N] {
+    let mut names: [Option<String>; N] = std::array::from_fn(|_| None);
+    for (slot, name) in names.iter_mut().zip(
+        text.split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .take(count),
+    ) {
+        *slot = Some(name.to_owned());
+    }
+    names
 }
 
 /// A format with surrounding whitespace removed. An all-whitespace format
@@ -1911,5 +2166,151 @@ mod tests {
         assert_eq!(settings.date_link_token(date), "due:[[12.11.2026]]");
         assert_eq!(settings.parse_date("12.11.2026"), Some(date));
         assert_eq!(settings.parse_time("02:30 PM"), Some(time));
+    }
+
+    #[test]
+    fn insert_date_text_falls_back_to_the_built_in_formats_and_plain_names() {
+        let settings = InsertDateSettings::default();
+        let date = CivilDate::new(2026, 11, 12).unwrap();
+        let time = CivilTime::new(14, 5, 9).unwrap();
+        assert_eq!(settings.date_text(date), "2026-11-12");
+        assert_eq!(settings.time_text(time), "14:05");
+    }
+
+    #[test]
+    fn insert_date_names_override_only_the_slots_they_fill() {
+        let settings = InsertDateSettings {
+            weekday_names: "Sunny".to_owned(),
+            month_names: "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov".to_owned(),
+            ..InsertDateSettings::default()
+        };
+        // 2026-11-15 is a Sunday, 2026-11-16 a Monday.
+        let sunday = InsertDateSettings {
+            date_format: "dddd ddd d".to_owned(),
+            ..settings.clone()
+        };
+        assert_eq!(
+            sunday.date_text(CivilDate::new(2026, 11, 15).unwrap()),
+            "Sunny Sun 0"
+        );
+        assert_eq!(
+            sunday.date_text(CivilDate::new(2026, 11, 16).unwrap()),
+            "Monday Mon 1"
+        );
+        // November is the eleventh supplied month; December stays English.
+        let months = InsertDateSettings {
+            date_format: "MMMM MMM".to_owned(),
+            ..settings
+        };
+        assert_eq!(
+            months.date_text(CivilDate::new(2026, 11, 12).unwrap()),
+            "Nov Nov"
+        );
+        assert_eq!(
+            months.date_text(CivilDate::new(2026, 12, 12).unwrap()),
+            "December Dec"
+        );
+    }
+
+    #[test]
+    fn insert_date_names_ignore_entries_past_the_seventh_and_twelfth() {
+        let settings = InsertDateSettings {
+            date_format: "dddd MMMM".to_owned(),
+            weekday_names: "Sun0,Mon0,Tue0,Wed0,Thu0,Fri0,Sat0,EXTRA".to_owned(),
+            month_names: "Jan0,Feb0,Mar0,Apr0,May0,Jun0,Jul0,Aug0,Sep0,Oct0,Nov0,Dec0,EXTRA"
+                .to_owned(),
+            ..InsertDateSettings::default()
+        };
+        assert_eq!(
+            settings.date_text(CivilDate::new(2026, 11, 16).unwrap()),
+            "Mon0 Nov0"
+        );
+        assert_eq!(
+            settings.date_text(CivilDate::new(2026, 12, 14).unwrap()),
+            "Mon0 Dec0"
+        );
+        assert!(
+            !settings
+                .date_text(CivilDate::new(2026, 12, 14).unwrap())
+                .contains("EXTRA"),
+            "names past the table are ignored"
+        );
+    }
+
+    #[test]
+    fn insert_date_text_uses_the_app_language_when_names_are_empty() {
+        let before = Lang::current();
+        muninn_i18n::set_lang(Lang::Es);
+        let settings = InsertDateSettings {
+            date_format: "D MMMM YYYY".to_owned(),
+            ..InsertDateSettings::default()
+        };
+        assert_eq!(
+            settings.date_text(CivilDate::new(2026, 11, 12).unwrap()),
+            "12 noviembre 2026"
+        );
+        muninn_i18n::set_lang(before);
+    }
+
+    #[test]
+    fn insert_date_is_display_only_and_leaves_the_file_path_english() {
+        let settings = InsertDateSettings {
+            date_format: "MMMM dddd".to_owned(),
+            weekday_names: "Domingo".to_owned(),
+            month_names: "Noviembre".to_owned(),
+            ..InsertDateSettings::default()
+        };
+        let date = CivilDate::new(2026, 1, 4).unwrap();
+        assert_eq!(settings.date_text(date), "Noviembre Domingo");
+        assert_eq!(
+            format_date_for_file(date, "MMMM dddd"),
+            "January Sunday",
+            "a note's file text never takes the display names"
+        );
+        assert_eq!(
+            DateSettings {
+                date_format: "MMMM dddd".to_owned(),
+                ..DateSettings::default()
+            }
+            .date_token(date),
+            "@{January Sunday}"
+        );
+    }
+
+    #[test]
+    fn blank_insert_date_formats_fall_back_to_the_built_ins() {
+        let settings = InsertDateSettings {
+            date_format: "   ".to_owned(),
+            time_format: String::new(),
+            ..InsertDateSettings::default()
+        };
+        let date = CivilDate::new(2026, 11, 12).unwrap();
+        let time = CivilTime::new(14, 5, 0).unwrap();
+        assert_eq!(settings.date_text(date), "2026-11-12");
+        assert_eq!(settings.time_text(time), "14:05");
+    }
+
+    #[test]
+    fn insert_date_settings_round_trip_through_json() {
+        let settings = InsertDateSettings {
+            date_format: "DD.MM.YYYY".to_owned(),
+            time_format: "hh:mm A".to_owned(),
+            weekday_names: "Sun,Mon,Tue".to_owned(),
+            month_names: "Jan,Feb".to_owned(),
+        };
+        let json = settings.to_json();
+        assert_eq!(InsertDateSettings::from_json(Some(&json)), settings);
+        // A missing object or a missing field keeps the built-in value.
+        assert_eq!(
+            InsertDateSettings::from_json(None),
+            InsertDateSettings::default()
+        );
+        assert_eq!(
+            InsertDateSettings::from_json(Some(&json!({"month_names": "Mai"}))),
+            InsertDateSettings {
+                month_names: "Mai".to_owned(),
+                ..InsertDateSettings::default()
+            }
+        );
     }
 }

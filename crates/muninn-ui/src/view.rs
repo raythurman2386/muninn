@@ -6,7 +6,8 @@ use rune::{
     text_input,
 };
 use rune_kit::{
-    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, Select, Switch, TextArea,
+    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, Select, Switch,
+    TextArea, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -1668,6 +1669,76 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
             Some(t(TextKey::SettingsEditorTemplateCaption)),
             template,
         ))
+        .child(settings_section(
+            s,
+            k,
+            t(TextKey::SettingsEditorInsertTitle),
+            Some(t(TextKey::SettingsEditorInsertCaption)),
+            insert_dates_section(s, k),
+        ))
+}
+
+/// #433: the Insert date/time formats and name lists. Each field persists as
+/// it is typed; an empty name list follows the app language and a blank
+/// format keeps the built-in one.
+fn insert_dates_section(s: &State, k: &Kit) -> El {
+    let date_format = TextInput::new(&s.insert_date_format_field)
+        .label(t(TextKey::SettingsEditorInsertDateFormatLabel))
+        .placeholder("YYYY-MM-DD")
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.insert_date_format_field)
+        .on_change(|s: &mut State, _| {
+            let text = s.insert_date_format_field.text.clone();
+            s.set_insert_date_format(&text);
+        })
+        .build(k)
+        .key("settings-insert-date-format");
+    let time_format = TextInput::new(&s.insert_time_format_field)
+        .label(t(TextKey::SettingsEditorInsertTimeFormatLabel))
+        .placeholder("HH:mm")
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.insert_time_format_field)
+        .on_change(|s: &mut State, _| {
+            let text = s.insert_time_format_field.text.clone();
+            s.set_insert_time_format(&text);
+        })
+        .build(k)
+        .key("settings-insert-time-format");
+    let weekdays = TextInput::new(&s.insert_weekday_names_field)
+        .label(t(TextKey::SettingsEditorWeekdayNamesLabel))
+        .placeholder(t(TextKey::SettingsEditorWeekdayNamesPlaceholder))
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.insert_weekday_names_field)
+        .on_change(|s: &mut State, _| {
+            let text = s.insert_weekday_names_field.text.clone();
+            s.set_insert_weekday_names(&text);
+        })
+        .build(k)
+        .key("settings-insert-weekday-names");
+    let months = TextInput::new(&s.insert_month_names_field)
+        .label(t(TextKey::SettingsEditorMonthNamesLabel))
+        .placeholder(t(TextKey::SettingsEditorMonthNamesPlaceholder))
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.insert_month_names_field)
+        .on_change(|s: &mut State, _| {
+            let text = s.insert_month_names_field.text.clone();
+            s.set_insert_month_names(&text);
+        })
+        .build(k)
+        .key("settings-insert-month-names");
+    let help = |key: TextKey| text(t(key)).font(caption(k)).color(k.c.text_faint).w_full();
+    col()
+        .key("settings-insert-dates")
+        .w_full()
+        .gap(10.0)
+        .child(date_format)
+        .child(help(TextKey::SettingsEditorInsertDateFormatHelp))
+        .child(time_format)
+        .child(help(TextKey::SettingsEditorInsertTimeFormatHelp))
+        .child(weekdays)
+        .child(help(TextKey::SettingsEditorWeekdayNamesHelp))
+        .child(months)
+        .child(help(TextKey::SettingsEditorMonthNamesHelp))
 }
 
 /// Appearance tab: language, theme and accent side by side, the optional tray
@@ -3941,6 +4012,8 @@ fn shortcut_groups() -> [(TextKey, &'static [(&'static str, TextKey)]); 6] {
                 ("⌘I / Ctrl+I", TextKey::HelpEditImportDocument),
                 ("⌘S / Ctrl+S", TextKey::HelpEditSaveNow),
                 ("⌘E / Ctrl+E", TextKey::HelpEditToggleWriteRead),
+                ("⌘+⇧+D / Ctrl+Shift+D", TextKey::HelpEditInsertDate),
+                ("⌘+⇧+T / Ctrl+Shift+T", TextKey::HelpEditInsertTime),
                 ("[[", TextKey::HelpEditWikilinkCompletion),
                 ("# (card editor)", TextKey::HelpEditVaultTagCompletion),
                 ("Tab (editor)", TextKey::HelpEditIndentFourSpaces),

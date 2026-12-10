@@ -53,6 +53,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::HelpEditRenameSelectedNote => "Rename the selected note (on Board: the board)",
         Key::HelpEditDeleteSelectedNote => "Delete the selected note",
+        Key::HelpEditInsertDate => "Insert today's date",
+        Key::HelpEditInsertTime => "Insert the current time",
         Key::HelpGroupKanban => "Kanban",
         Key::HelpKanbanMoveThroughControls => "Move through the board's controls",
         Key::HelpKanbanMoveBetweenLaneCards => "Move between the focused lane's cards",
@@ -138,6 +140,28 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsEditorTemplateLabel => "Default note template",
         Key::SettingsEditorTemplatePlaceholder => "Markdown inserted at the top of each new note",
+        Key::SettingsEditorInsertTitle => "Date and time insert",
+        Key::SettingsEditorInsertCaption => {
+            "Formats and names used by Insert date and Insert time."
+        }
+        Key::SettingsEditorInsertDateFormatLabel => "Date format",
+        Key::SettingsEditorInsertDateFormatHelp => {
+            "Tokens: YYYY YY MMMM MMM MM M DD D Do dddd ddd dd d. [text] is literal."
+        }
+        Key::SettingsEditorInsertTimeFormatLabel => "Time format",
+        Key::SettingsEditorInsertTimeFormatHelp => {
+            "Tokens: HH H hh h mm m ss s A a. [text] is literal."
+        }
+        Key::SettingsEditorWeekdayNamesLabel => "Weekday names",
+        Key::SettingsEditorWeekdayNamesHelp => {
+            "Seven names, Sunday first, comma-separated. Empty uses the app language."
+        }
+        Key::SettingsEditorWeekdayNamesPlaceholder => "Sunday, Monday, Tuesday",
+        Key::SettingsEditorMonthNamesLabel => "Month names",
+        Key::SettingsEditorMonthNamesHelp => {
+            "Twelve names, January first, comma-separated. Empty uses the app language."
+        }
+        Key::SettingsEditorMonthNamesPlaceholder => "January, February, March",
         Key::SettingsAppearanceThemeTitle => "Theme",
         Key::SettingsAppearanceThemeFollowing => "Following Omarchy system theme",
         Key::SettingsAppearanceAccentTitle => "Accent colour",
@@ -440,6 +464,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteActionToggleFocusMode => "Toggle focus mode",
         Key::PaletteActionNewKanban => "New Kanban",
         Key::PaletteActionConvertToKanban => "Convert empty note to Kanban",
+        Key::PaletteActionInsertDate => "Insert date",
+        Key::PaletteActionInsertTime => "Insert time",
         Key::PaletteActionImportDocument => "Import document…",
         Key::PaletteActionExportVault => "Export vault…",
         Key::PaletteActionImportVault => "Import vault…",
@@ -460,6 +486,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::PaletteKeywordsNewKanban => "kanban create add lanes cards tasks",
         Key::PaletteKeywordsConvertToKanban => "kanban empty blank turn lanes cards tasks",
+        Key::PaletteKeywordsInsertDate => "today date stamp",
+        Key::PaletteKeywordsInsertTime => "time clock now",
         Key::PaletteKeywordsImportDocument => {
             "import document docx doc word pdf office odt rtf epub csv"
         }

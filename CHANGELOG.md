@@ -9,6 +9,7 @@ All notable changes to Muninn are documented here. The format is based on
 ### Added
 
 - **Interface density:** Settings › Appearance now offers Compact, Comfortable and Spacious spacing. The choice is persisted per install and translated in all five locales.
+- **Insert date and time:** Shift+Command+D and Shift+Command+T write today's date or the current time at the caret. Settings › Editor sets each format and optional weekday and month names, with the app language as the fallback.
 
 ### Fixed
 

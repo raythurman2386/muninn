@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "native")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use muninn_core::{KanbanDefaults, StateHome};
+use muninn_core::{InsertDateSettings, KanbanDefaults, StateHome};
 use serde_json::{Value, json};
 
 use muninn_i18n::{Key as TextKey, Lang, LocaleTag, t};
@@ -826,6 +826,10 @@ pub struct Settings {
     /// footer does not set a key. The object is absent until the user sets
     /// one, which means every built-in default.
     pub kanban_defaults: KanbanDefaults,
+    /// Settings › Editor: the date/time formats and month/weekday names the
+    /// Insert date and Insert time commands use. Empty names follow the app
+    /// language; empty formats keep the built-in ones.
+    pub insert_dates: InsertDateSettings,
     /// Settings › Graph › Graph effects. Defaults to [`GraphEffects::Classic`]
     /// so existing files and fresh installs keep today's look.
     pub graph_effects: GraphEffects,
@@ -889,6 +893,7 @@ impl Default for Settings {
             kanban: None,
             kanban_autosave: true,
             kanban_defaults: KanbanDefaults::default(),
+            insert_dates: InsertDateSettings::default(),
             graph_effects: GraphEffects::Classic,
             graph_effect_intensity: GraphEffectIntensity::Balanced,
             ui_language: LanguageChoice::System,
@@ -997,6 +1002,7 @@ impl Settings {
             "board_autosave": self.board_autosave,
             "kanban": self.kanban,
             "kanban_autosave": self.kanban_autosave,
+            "insert_dates": self.insert_dates.to_json(),
             "graph_effects": self.graph_effects.as_key(),
             "graph_effect_intensity": self.graph_effect_intensity.as_key(),
             "ui_language": self.ui_language.as_key(),
@@ -1112,6 +1118,7 @@ impl Settings {
             .filter(|rel| !rel.is_empty())
             .map(str::to_owned);
         settings.kanban_defaults = KanbanDefaults::from_json(value.get("kanban_defaults"));
+        settings.insert_dates = InsertDateSettings::from_json(value.get("insert_dates"));
         settings.graph_effects =
             GraphEffects::from_key(value.get("graph_effects").and_then(Value::as_str));
         settings.graph_effect_intensity = GraphEffectIntensity::from_key(
@@ -1358,6 +1365,12 @@ mod tests {
                 hide_date_in_title: Some(false),
                 ..muninn_core::KanbanDefaults::default()
             },
+            insert_dates: InsertDateSettings {
+                date_format: "D MMMM YYYY".to_owned(),
+                time_format: "hh:mm A".to_owned(),
+                weekday_names: "dimanche, lundi".to_owned(),
+                month_names: "janvier, février".to_owned(),
+            },
             graph_effects: GraphEffects::Electric,
             graph_effect_intensity: GraphEffectIntensity::Intense,
             ui_language: LanguageChoice::Language(Lang::EnUs),
@@ -1373,6 +1386,28 @@ mod tests {
         settings.save_to(&home).expect("save");
         assert_eq!(Settings::load_from(&home), settings);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn insert_dates_default_and_round_trip_for_old_files() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.insert_dates, InsertDateSettings::default());
+        assert_eq!(
+            Settings::from_value(&serde_json::json!({ "theme": "dark" })).insert_dates,
+            InsertDateSettings::default(),
+            "a file written before the setting existed reads the built-ins"
+        );
+        // A saved object round-trips byte for byte through the shared format.
+        let settings = Settings {
+            insert_dates: InsertDateSettings {
+                date_format: "DD.MM.YYYY".to_owned(),
+                time_format: "hh:mm A".to_owned(),
+                weekday_names: "Sonntag, Montag".to_owned(),
+                month_names: "Januar, Februar".to_owned(),
+            },
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_value(&settings.to_value()), settings);
     }
 
     #[test]

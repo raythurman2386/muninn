@@ -65,6 +65,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::HelpEditRenameSelectedNote => "Renomear a nota selecionada (no Quadro: o quadro)",
         Key::HelpEditDeleteSelectedNote => "Excluir a nota selecionada",
+        Key::HelpEditInsertDate => "Inserir a data de hoje",
+        Key::HelpEditInsertTime => "Inserir a hora atual",
         Key::HelpGroupKanban => "Kanban",
         Key::HelpKanbanMoveThroughControls => "Navegar pelos controles do quadro",
         Key::HelpKanbanMoveBetweenLaneCards => "Navegar entre os cartões da coluna em foco",
@@ -166,6 +168,28 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsEditorTemplateLabel => "Modelo de nota padrão",
         Key::SettingsEditorTemplatePlaceholder => "Markdown inserido no topo de cada nota nova",
+        Key::SettingsEditorInsertTitle => "Inserção de data e hora",
+        Key::SettingsEditorInsertCaption => {
+            "Formatos e nomes usados por Inserir data e Inserir hora."
+        }
+        Key::SettingsEditorInsertDateFormatLabel => "Formato de data",
+        Key::SettingsEditorInsertDateFormatHelp => {
+            "Tokens: YYYY YY MMMM MMM MM M DD D Do dddd ddd dd d. [texto] é literal."
+        }
+        Key::SettingsEditorInsertTimeFormatLabel => "Formato de hora",
+        Key::SettingsEditorInsertTimeFormatHelp => {
+            "Tokens: HH H hh h mm m ss s A a. [texto] é literal."
+        }
+        Key::SettingsEditorWeekdayNamesLabel => "Nomes dos dias",
+        Key::SettingsEditorWeekdayNamesHelp => {
+            "Sete nomes, domingo primeiro, separados por vírgulas. Vazio usa o idioma do aplicativo."
+        }
+        Key::SettingsEditorWeekdayNamesPlaceholder => "domingo, segunda-feira, terça-feira",
+        Key::SettingsEditorMonthNamesLabel => "Nomes dos meses",
+        Key::SettingsEditorMonthNamesHelp => {
+            "Doze nomes, janeiro primeiro, separados por vírgulas. Vazio usa o idioma do aplicativo."
+        }
+        Key::SettingsEditorMonthNamesPlaceholder => "janeiro, fevereiro, março",
         Key::SettingsAppearanceThemeTitle => "Tema",
         Key::SettingsAppearanceThemeFollowing => "Seguindo o tema do sistema Omarchy",
         Key::SettingsAppearanceAccentTitle => "Cor de destaque",
@@ -500,6 +524,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteActionToggleFocusMode => "Alternar o modo de foco",
         Key::PaletteActionNewKanban => "Novo Kanban",
         Key::PaletteActionConvertToKanban => "Converter uma nota vazia em Kanban",
+        Key::PaletteActionInsertDate => "Inserir data",
+        Key::PaletteActionInsertTime => "Inserir hora",
         Key::PaletteActionImportDocument => "Importar documento…",
         Key::PaletteActionExportVault => "Exportar o cofre…",
         Key::PaletteActionImportVault => "Importar o cofre…",
@@ -522,6 +548,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteKeywordsConvertToKanban => {
             "kanban vazia em branco converter colunas cartões tarefas"
         }
+        Key::PaletteKeywordsInsertDate => "hoje data",
+        Key::PaletteKeywordsInsertTime => "hora relógio agora",
         Key::PaletteKeywordsImportDocument => {
             "importar documento docx doc word pdf office odt rtf epub csv"
         }

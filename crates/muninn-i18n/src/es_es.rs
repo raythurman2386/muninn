@@ -63,6 +63,8 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Cambiar el nombre de la nota seleccionada (en Tablero: el del tablero)"
         }
         Key::HelpEditDeleteSelectedNote => "Eliminar la nota seleccionada",
+        Key::HelpEditInsertDate => "Insertar la fecha de hoy",
+        Key::HelpEditInsertTime => "Insertar la hora actual",
         Key::HelpGroupKanban => "Kanban",
         Key::HelpKanbanMoveThroughControls => "Moverse por los controles del tablero",
         Key::HelpKanbanMoveBetweenLaneCards => "Moverse entre las tarjetas de la columna enfocada",
@@ -168,6 +170,28 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsEditorTemplatePlaceholder => {
             "Markdown insertado al principio de cada nota nueva"
         }
+        Key::SettingsEditorInsertTitle => "Inserción de fecha y hora",
+        Key::SettingsEditorInsertCaption => {
+            "Formatos y nombres que usan Insertar fecha e Insertar hora."
+        }
+        Key::SettingsEditorInsertDateFormatLabel => "Formato de fecha",
+        Key::SettingsEditorInsertDateFormatHelp => {
+            "Tokens: YYYY YY MMMM MMM MM M DD D Do dddd ddd dd d. [texto] es literal."
+        }
+        Key::SettingsEditorInsertTimeFormatLabel => "Formato de hora",
+        Key::SettingsEditorInsertTimeFormatHelp => {
+            "Tokens: HH H hh h mm m ss s A a. [texto] es literal."
+        }
+        Key::SettingsEditorWeekdayNamesLabel => "Nombres de los días",
+        Key::SettingsEditorWeekdayNamesHelp => {
+            "Siete nombres, domingo primero, separados por comas. Vacío usa el idioma de la aplicación."
+        }
+        Key::SettingsEditorWeekdayNamesPlaceholder => "domingo, lunes, martes",
+        Key::SettingsEditorMonthNamesLabel => "Nombres de los meses",
+        Key::SettingsEditorMonthNamesHelp => {
+            "Doce nombres, enero primero, separados por comas. Vacío usa el idioma de la aplicación."
+        }
+        Key::SettingsEditorMonthNamesPlaceholder => "enero, febrero, marzo",
         Key::SettingsAppearanceThemeTitle => "Tema",
         Key::SettingsAppearanceThemeFollowing => "Siguiendo el tema del sistema de Omarchy",
         Key::SettingsAppearanceAccentTitle => "Color de acento",
@@ -504,6 +528,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteActionToggleFocusMode => "Alternar el modo de concentración",
         Key::PaletteActionNewKanban => "Nuevo Kanban",
         Key::PaletteActionConvertToKanban => "Convertir una nota vacía en Kanban",
+        Key::PaletteActionInsertDate => "Insertar fecha",
+        Key::PaletteActionInsertTime => "Insertar hora",
         Key::PaletteActionImportDocument => "Importar documento…",
         Key::PaletteActionExportVault => "Exportar el cofre…",
         Key::PaletteActionImportVault => "Importar el cofre…",
@@ -526,6 +552,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteKeywordsConvertToKanban => {
             "kanban vacía en blanco convertir columnas tarjetas tareas"
         }
+        Key::PaletteKeywordsInsertDate => "hoy fecha",
+        Key::PaletteKeywordsInsertTime => "hora reloj ahora",
         Key::PaletteKeywordsImportDocument => {
             "importar documento docx doc word pdf office odt rtf epub csv"
         }

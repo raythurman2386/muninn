@@ -973,6 +973,12 @@ pub struct State {
     /// mirrors [`Settings::note_template`]; edits persist through
     /// [`State::set_note_template`].
     pub note_template_field: TextEdit,
+    /// #433: Settings › Editor's Insert date/time text fields. They mirror
+    /// `settings.insert_dates`; edits persist through the same setters.
+    pub insert_date_format_field: TextEdit,
+    pub insert_time_format_field: TextEdit,
+    pub insert_weekday_names_field: TextEdit,
+    pub insert_month_names_field: TextEdit,
     /// v0.5: command palette (notes and actions in one input).
     pub palette: Option<PaletteState>,
     /// The palette's persistent input field; focused while it is open.
@@ -1153,6 +1159,10 @@ impl State {
         let reduced_motion_env = reduced_motion_from_env();
         let log_path = state_home.join("muninn").join("session.log");
         let note_template_field = TextEdit::new(&settings.note_template);
+        let insert_date_format_field = TextEdit::new(&settings.insert_dates.date_format);
+        let insert_time_format_field = TextEdit::new(&settings.insert_dates.time_format);
+        let insert_weekday_names_field = TextEdit::new(&settings.insert_dates.weekday_names);
+        let insert_month_names_field = TextEdit::new(&settings.insert_dates.month_names);
         // Slice 14: one text field per text setting, in both settings surfaces.
         let app_effective = muninn_core::KanbanEffective::resolve(None, &settings.kanban_defaults);
         let mut kanban_app_text = BTreeMap::new();
@@ -1397,6 +1407,10 @@ impl State {
             settings_return_editor: false,
             settings_return_search: false,
             note_template_field,
+            insert_date_format_field,
+            insert_time_format_field,
+            insert_weekday_names_field,
+            insert_month_names_field,
             palette: None,
             palette_field: TextEdit::new(""),
             palette_focus: (false, false),
@@ -2393,6 +2407,16 @@ impl State {
         if self.can_convert_to_kanban() {
             actions.push(PaletteAction::ConvertToKanban);
         }
+        // #433: Insert date/time are note commands, so they are offered only
+        // while a readable note is open.
+        if self
+            .selected
+            .and_then(|id| self.vault.notes.get(id))
+            .is_some_and(|note| note.readable_source().is_some())
+        {
+            actions.push(PaletteAction::InsertDate);
+            actions.push(PaletteAction::InsertTime);
+        }
         // #134: lock/unlock is note-specific, so it is offered only while the
         // selected note can take it. A locked note that is unlocked in this
         // window can be locked again; only a locked note with no session asks
@@ -2581,6 +2605,8 @@ impl State {
                     self.begin_unlock_note(id);
                 }
             }
+            PaletteAction::InsertDate => crate::insert_date::insert_date(self),
+            PaletteAction::InsertTime => crate::insert_date::insert_time(self),
         }
     }
 
