@@ -269,8 +269,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.camera_gliding() {
             tx.wake_after(std::time::Duration::ZERO);
         }
-        // DES-03: `graph_step` honours `State::reduced_motion` (heat pinned to
-        // zero, no movement); pan, zoom and the initial fit still work.
+        // DES-03: `graph_step` honours `State::reduced_motion` (the same settle,
+        // run in quiet batches with only its landing frame painted); pan, zoom
+        // and the initial fit still work.
         let moved = s.graph_step();
         // #303: once the layout is cool and still, project the drawn card set
         // onto card spacing. It is an instant one-shot adjustment (not motion),
@@ -278,6 +279,13 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let packed = s.graph_cards_tick(moved);
         if moved || packed {
             changed = true;
+        }
+        // A reduced-motion quiet settle is not painted while it runs, so heat
+        // alone must not report a change, but the poll still has to come back
+        // until it lands. Ask for the next frame while the settle or its card
+        // pack is owed; a dormant graph asks for nothing.
+        if s.graph_busy() {
+            tx.wake_after(std::time::Duration::ZERO);
         }
         // Refit only when the layout moved, a card pack landed, or a fit is
         // pending. Heat alone (positions static) must not recompute bounds or

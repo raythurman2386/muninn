@@ -462,6 +462,14 @@ pub struct FolderRenameConfirm {
 /// reading path, bounded so a long-running window cannot grow without limit.
 pub(crate) const HISTORY_CAP: usize = 100;
 
+/// DES-03: layout steps a reduced-motion poll frame spends on the quiet
+/// settle. Reduced motion does not paint the motion, so the identical settle
+/// runs in batches instead of one step per frame: a normal 60 Hz frame is 16.7
+/// ms and the heat cap is 250 steps, so 12 steps a frame lands the whole
+/// settle in about 21 frames (well under half a second) while the poll keeps
+/// asking for frames. The batch changes pacing, not the trajectory or bound.
+const QUIET_BATCH: usize = 12;
+
 /// M2 EDT-02: how many notes keep their editor state (text, caret and Rune's
 /// undo stack). Rune bounds one note's history at 128 steps or 1 MiB, so this
 /// caps the aggregate snapshot cache at about 24 MiB worst case while covering
@@ -993,6 +1001,12 @@ pub struct State {
     /// Whether the last layout tick ran with reduced motion, so
     /// [`State::graph_step`] can reheat once when it turns off.
     graph_was_reduced: bool,
+    /// A reduced-motion quiet settle still has steps to spend. Heat can reach
+    /// zero before the forces are quiet (a small vault has no pack to run, so
+    /// it never becomes dormant), and those remaining sub-threshold steps must
+    /// finish before the one painted frame. Kept apart from `graph.heat` so
+    /// `poll` keeps asking for frames and the #303 pack waits for the real end.
+    graph_quiet_busy: bool,
     /// native: sync session (worker, credentials, transports).
     #[cfg(feature = "native")]
     pub sync_ui: crate::sync_ui::SyncUi,
@@ -1395,6 +1409,7 @@ impl State {
             keyboard_inset: std::cell::Cell::new(0.0),
             touch: std::cell::Cell::new(false),
             graph_was_reduced: false,
+            graph_quiet_busy: false,
             // native: sync session.
             #[cfg(feature = "native")]
             sync_ui: crate::sync_ui::SyncUi::memory(),
@@ -3604,27 +3619,49 @@ impl State {
         crate::paste::paste_into(&mut self.editor, content)
     }
 
-    /// DES-03: one layout tick. Reduced motion pins heat to zero and never
-    /// moves a node; the deterministic seed positions stay where they are.
+    /// DES-03: one layout tick. Reduced motion does not animate the settle, so
+    /// it runs the same steps in a quiet batch and paints only the frame that
+    /// lands: the graph leaves its golden-angle seed spiral (which overlapped
+    /// its cards) and reaches the same settled layout a normal settle reaches,
+    /// without repainting the intermediate motion.
     ///
     /// When the resolved value turns off (the Settings choice, or the OS
     /// preference under System), the layout is reheated once. Without that, a
-    /// vault over the dense-layout limit would stay dormant on its seed
-    /// positions, because pinned heat and zero velocity read as "settled".
+    /// vault over the dense-layout limit could stay dormant on its settled
+    /// positions instead of taking the normal motion path again.
     pub(crate) fn graph_step(&mut self) -> bool {
         let reduced = self.reduced_motion();
         let resumed = self.graph_was_reduced && !reduced;
         self.graph_was_reduced = reduced;
         if reduced {
-            self.graph.heat = 0.0;
-            false
-        } else {
-            if resumed {
-                self.graph.reheat();
-                self.graph_cards_changed();
+            // A reheat (entering the graph, a scope switch, a reset, a sync)
+            // always starts the quiet schedule again. `heat` alone is not the
+            // end marker: a small vault can reach zero heat and still spend a
+            // few sub-pixel steps before its forces go quiet, and those must
+            // finish before the one painted frame.
+            if self.graph.heat > 0.0 {
+                self.graph_quiet_busy = true;
             }
-            self.graph.step()
+            if !self.graph_quiet_busy {
+                return false;
+            }
+            self.graph.settle_quietly(QUIET_BATCH);
+            if self.graph.is_quiet() {
+                // The quiet settle just landed. The drawn card set owes its
+                // #303 pack, and this is the one frame that paints the settled
+                // layout; every earlier batched frame reported nothing.
+                self.graph_quiet_busy = false;
+                self.graph_cards_changed();
+                return true;
+            }
+            return false;
         }
+        self.graph_quiet_busy = false;
+        if resumed {
+            self.graph.reheat();
+            self.graph_cards_changed();
+        }
+        self.graph.step()
     }
 
     /// Set the palette source and persist the choice. The theme button calls
@@ -4442,6 +4479,17 @@ impl State {
         self.graph_cards_dirty = true;
     }
 
+    /// True while the graph still owes quiet work: heat left to cool, sub-pixel
+    /// steps left in a reduced-motion quiet settle, or the drawn card set still
+    /// waiting for a pack. Heat alone is not visible, so [`crate::poll`] reads
+    /// this to keep asking for frames (not to report a change): a reduced-motion
+    /// settle runs in batches and only its landing frame repaints, so without
+    /// the wake it would stop after the first unbatched frame. Once dormant this
+    /// is false, so the window sleeps.
+    pub(crate) fn graph_busy(&self) -> bool {
+        self.graph.heat != 0.0 || self.graph_cards_dirty || self.graph_quiet_busy
+    }
+
     /// #303: pack the drawn card set to card spacing, once the layout has
     /// stopped for it.
     ///
@@ -4450,15 +4498,15 @@ impl State {
     /// give them something new to pull back into overlap. The flag therefore
     /// survives until a cool, quiet frame: `moved` is this frame's
     /// [`State::graph_step`] result, so a frame that moved anything is still
-    /// settling. Reduced motion pins heat to zero and never steps, so the pack
-    /// lands immediately — it is an instant adjustment, not an animation.
-    /// Returns whether a node moved, so `poll` redraws the one frame it lands
-    /// on.
+    /// settling. A reduced-motion quiet settle runs in batches and reports only
+    /// its landing frame; the pack then lands on the following still frame, on
+    /// the same schedule as a normal settle. Returns whether a node moved, so
+    /// `poll` redraws the one frame it lands on.
     pub(crate) fn graph_cards_tick(&mut self, moved: bool) -> bool {
         if !self.graph_cards_dirty || self.mode != Mode::Graph {
             return false;
         }
-        if self.graph.heat != 0.0 || moved {
+        if self.graph.heat != 0.0 || moved || self.graph_quiet_busy {
             return false;
         }
         self.graph_cards_dirty = false;

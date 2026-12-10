@@ -172,17 +172,92 @@ fn positions(rt: &Runtime<State>) -> Vec<[f32; 2]> {
     rt.state.graph.nodes.iter().map(|node| node.pos).collect()
 }
 
-/// Enter the global graph with a hot layout and run a few frames. Returns
-/// whether any node moved.
-fn graph_layout_moves(rt: &mut Runtime<State>) -> bool {
+/// The drawn rect of every visible node, notes and tag nodes both.
+fn footprints(s: &State) -> Vec<(usize, [f32; 2], [f32; 2])> {
+    s.visible_nodes()
+        .into_iter()
+        .filter_map(|id| muninn_ui::node_footprint(s, id).map(|(pos, size)| (id, pos, size)))
+        .collect()
+}
+
+/// How many drawn node pairs overlap, and the smallest gap between two rects
+/// (positive when apart, negative when they overlap). A pair is apart when
+/// either axis has clearance.
+fn overlap_report(s: &State) -> (usize, f32) {
+    let nodes = footprints(s);
+    let mut overlapping = 0;
+    let mut min_gap = f32::INFINITY;
+    for (i, &(_, pos_a, size_a)) in nodes.iter().enumerate() {
+        for &(_, pos_b, size_b) in &nodes[i + 1..] {
+            let gap_x = (pos_a[0] - pos_b[0]).abs() - (size_a[0] + size_b[0]) / 2.0;
+            let gap_y = (pos_a[1] - pos_b[1]).abs() - (size_a[1] + size_b[1]) / 2.0;
+            let gap = gap_x.max(gap_y);
+            min_gap = min_gap.min(gap);
+            if gap < 0.0 {
+                overlapping += 1;
+            }
+        }
+    }
+    (overlapping, if nodes.len() < 2 { 0.0 } else { min_gap })
+}
+
+/// Run frames until the layout has cooled to zero heat and holds still for
+/// thirty frames (Rune's warning threshold), or fail. Both motion paths reach
+/// the same dormancy; reduced motion just gets there in quiet batches, so a
+/// normal settle and a quiet one are held to the same bound.
+fn settle(rt: &mut Runtime<State>) {
+    let mut last = positions(rt);
+    let mut quiet = 0;
+    for _ in 0..6000 {
+        rt.frame(1.0 / 60.0);
+        let now = positions(rt);
+        if now == last && rt.state.graph.heat == 0.0 {
+            quiet += 1;
+            if quiet == 30 {
+                return;
+            }
+        } else {
+            quiet = 0;
+        }
+        last = now;
+    }
+    panic!("the graph must settle within 6,000 frames");
+}
+
+/// Enter the global graph and hold the layout to what reduced motion must do
+/// since #429: leave the seed spiral, cool to zero heat, reach card spacing,
+/// then never move again. Used for both motion choices, because a quiet settle
+/// and an animated one must land on the same drawn graph.
+fn assert_settles_on_entry(rt: &mut Runtime<State>) -> Vec<[f32; 2]> {
     rt.update(|s, _| {
         s.scope = Scope::Global;
         s.set_mode(Mode::Graph);
-        s.graph.reheat();
     });
-    let before = positions(rt);
-    frames(rt, 10);
-    positions(rt) != before
+    let seeds = positions(rt);
+    assert_eq!(rt.state.graph.heat, 1.0, "entering the graph reheats it");
+    settle(rt);
+    let settled = positions(rt);
+    assert_ne!(
+        settled, seeds,
+        "the graph must settle on entry, not stay on its seed spiral"
+    );
+    assert_eq!(rt.state.graph.heat, 0.0, "the settle runs heat to zero");
+    let (overlapping, min_gap) = overlap_report(&rt.state);
+    assert_eq!(
+        overlapping, 0,
+        "drawn nodes still overlap after settling (min gap {min_gap:.2} pt)"
+    );
+    assert!(
+        min_gap >= 0.9,
+        "drawn nodes are only {min_gap:.2} pt apart, expected at least 1"
+    );
+    frames(rt, 60);
+    assert_eq!(
+        positions(rt),
+        settled,
+        "a settled graph must never move again without a reheat"
+    );
+    settled
 }
 
 fn screen_gap(rt: &Runtime<State>, world: [f32; 2]) -> f32 {
@@ -302,10 +377,7 @@ fn the_environment_flag_forces_reduced_motion_even_over_off() {
             rt.state.reduced_motion(),
             "MUNINN_REDUCED_MOTION wins over {mode:?}"
         );
-        assert!(
-            !graph_layout_moves(&mut rt),
-            "and the layout stays still under {mode:?}"
-        );
+        assert_settles_on_entry(&mut rt);
     }
     for (mode, os) in [(ReduceMotion::System, true), (ReduceMotion::On, false)] {
         let rt = runtime(&tmp, &config, mode, os);
@@ -318,31 +390,28 @@ fn the_environment_flag_forces_reduced_motion_even_over_off() {
 }
 
 #[test]
-fn reduced_motion_freezes_the_layout_and_off_lets_it_settle() {
+fn reduced_motion_settles_the_layout_and_off_keeps_it_moving() {
     let tmp = temp_vault();
     let config = unique_dir("layout");
 
+    // #429: reduced motion must not freeze the golden-angle seeds. It runs the
+    // identical settle in quiet batches and holds the result, so both choices
+    // end on the same drawn graph and a lost wake cannot leave it mid-settle.
     let mut on = runtime(&tmp, &config, ReduceMotion::On, false);
-    assert!(!graph_layout_moves(&mut on), "On: no node moves");
-    assert_eq!(on.state.graph.heat, 0.0, "On: nothing left to settle");
+    assert!(on.state.reduced_motion());
+    assert_settles_on_entry(&mut on);
 
     let mut system = runtime(&tmp, &config, ReduceMotion::System, true);
-    assert!(
-        !graph_layout_moves(&mut system),
-        "System + OS reduce: no node moves"
-    );
+    assert!(system.state.reduced_motion());
+    assert_settles_on_entry(&mut system);
 
     let mut off = runtime(&tmp, &config, ReduceMotion::Off, true);
-    assert!(
-        graph_layout_moves(&mut off),
-        "Off beats the OS: the layout steps"
-    );
+    assert!(!off.state.reduced_motion());
+    assert_settles_on_entry(&mut off);
 
     let mut normal = runtime(&tmp, &config, ReduceMotion::System, false);
-    assert!(
-        graph_layout_moves(&mut normal),
-        "System + OS normal: the layout steps"
-    );
+    assert!(!normal.state.reduced_motion());
+    assert_settles_on_entry(&mut normal);
     let _ = fs::remove_dir_all(&config);
 }
 
@@ -480,9 +549,9 @@ fn reduced_motion_makes_ui_transitions_land_at_once() {
 /// heat and zero velocity is treated as settled and stops stepping.
 const DENSE_NOTES: usize = 240;
 
-/// Finish the (chunked) startup scan, enter the global graph and run a few
-/// frames under whatever motion setting is active. No manual reheat.
-fn dense_graph(rt: &mut Runtime<State>) {
+/// Finish the (chunked) startup scan, record the seed positions and enter the
+/// global graph. Returns the seeds, so a test can assert the layout left them.
+fn dense_graph(rt: &mut Runtime<State>) -> Vec<[f32; 2]> {
     for _ in 0..400 {
         if !rt.state.loading() {
             break;
@@ -491,11 +560,13 @@ fn dense_graph(rt: &mut Runtime<State>) {
     }
     assert!(!rt.state.loading(), "the dense vault finished scanning");
     assert!(rt.state.vault.notes.len() > 200, "the fixture is dense");
+    let seeds = positions(rt);
     rt.update(|s, _| {
         s.scope = Scope::Global;
         s.set_mode(Mode::Graph);
     });
     frames(rt, 30);
+    seeds
 }
 
 #[test]
@@ -503,21 +574,27 @@ fn turning_reduce_motion_off_resumes_a_dense_layout() {
     let tmp = big_vault(DENSE_NOTES);
     let config = unique_dir("dense-toggle");
     let mut rt = runtime(&tmp, &config, ReduceMotion::On, false);
-    dense_graph(&mut rt);
-    let frozen = positions(&rt);
-    frames(&mut rt, 30);
+    let seeds = dense_graph(&mut rt);
+    settle(&mut rt);
+    let settled = positions(&rt);
+    assert_ne!(
+        settled, seeds,
+        "On: the dense layout settles instead of staying on its seeds"
+    );
+    assert_eq!(rt.state.graph.heat, 0.0, "On: heat runs to zero");
+    frames(&mut rt, 60);
     assert_eq!(
         positions(&rt),
-        frozen,
-        "On: the dense layout stays on its seeds"
+        settled,
+        "On: the quiet settle holds once dormant"
     );
 
     rt.update(|s, _| s.set_reduce_motion(ReduceMotion::Off));
     frames(&mut rt, 30);
     assert_ne!(
         positions(&rt),
-        frozen,
-        "Off: the dense layout starts settling without a manual reheat"
+        settled,
+        "Off: the dense layout starts settling again without a manual reheat"
     );
     let _ = fs::remove_dir_all(&config);
 }
@@ -527,21 +604,27 @@ fn an_os_flip_under_system_resumes_a_dense_layout() {
     let tmp = big_vault(DENSE_NOTES);
     let config = unique_dir("dense-os");
     let mut rt = runtime(&tmp, &config, ReduceMotion::System, true);
-    dense_graph(&mut rt);
-    let frozen = positions(&rt);
-    frames(&mut rt, 30);
+    let seeds = dense_graph(&mut rt);
+    settle(&mut rt);
+    let settled = positions(&rt);
+    assert_ne!(
+        settled, seeds,
+        "OS reduce on: the dense layout settles instead of staying on its seeds"
+    );
+    assert_eq!(rt.state.graph.heat, 0.0, "OS reduce on: heat runs to zero");
+    frames(&mut rt, 60);
     assert_eq!(
         positions(&rt),
-        frozen,
-        "OS reduce on: the dense layout is frozen"
+        settled,
+        "OS reduce on: the quiet settle holds once dormant"
     );
 
     rt.set_system_reduced_motion(false);
     frames(&mut rt, 30);
     assert_ne!(
         positions(&rt),
-        frozen,
-        "OS reduce off: the dense layout starts settling without a manual reheat"
+        settled,
+        "OS reduce off: the dense layout starts settling again without a manual reheat"
     );
     let _ = fs::remove_dir_all(&config);
 }
