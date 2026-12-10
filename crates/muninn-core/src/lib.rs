@@ -80,7 +80,7 @@ pub use store::{
     EntryKind, FsStore, MemoryStore, StoreEntry, StoreMeta, VaultStore, atomic_copy, atomic_write,
 };
 pub use tags::{note_tags, tag_key, unclosed_tag};
-pub use vault::{BrokenLink, NoteSource, ScanJob, TagEntry, Vault, board_name};
+pub use vault::{BrokenLink, NoteSource, ScanJob, TagEntry, Vault, VaultFile, board_name};
 pub use wikilink::{
     WikiLink, block_anchors, block_offset, heading_offset, headings, jump_offset, parse_links,
     unclosed_link,

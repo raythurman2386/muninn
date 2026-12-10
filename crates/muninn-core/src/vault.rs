@@ -69,6 +69,21 @@ pub struct BrokenLink {
     pub referrers: Vec<usize>,
 }
 
+/// One file in the vault, whatever its kind: a note, a board, an attachment.
+///
+/// Built by [`Vault::files`] from the same walk the note scan uses. Only the
+/// path is read — no body, no parse — so a locked note is listed by path and
+/// display name like any other file and its contents never leak.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultFile {
+    /// The path relative to the vault root, with `/` separators.
+    pub rel: String,
+    /// The file name, including its extension.
+    pub name: String,
+    /// The vault-relative folder, or empty at the vault root.
+    pub folder: String,
+}
+
 /// A folder of notes plus the index its links resolve through.
 pub struct Vault {
     pub root: PathBuf,
@@ -301,7 +316,7 @@ impl Vault {
         prepare_root(&*store, &root)?;
         let mut paths = Vec::new();
         let mut dirs = Vec::new();
-        walk(&*store, &root, &mut paths, &mut dirs, &root, 0, "md");
+        walk(&*store, &root, &mut paths, &mut dirs, &root, 0, Some("md"));
         dirs.sort_by(|a, b| {
             a.to_lowercase()
                 .cmp(&b.to_lowercase())
@@ -696,6 +711,48 @@ impl Vault {
         });
         folders.dedup();
         folders
+    }
+
+    /// Every visible file in the vault, whatever its kind, sorted by
+    /// case-insensitive path: notes, boards and attachments in one list.
+    ///
+    /// The walk is the note scan's own: at most 12 levels, dot-entries skipped,
+    /// symlinks not followed, and the same case-insensitive path order. Only
+    /// each path is read; a locked note is listed by its path and display name
+    /// alone, never by its contents. Callers that need a fresh listing after a
+    /// write can call this again — it is a metadata walk, not a cached index.
+    #[must_use]
+    pub fn files(&self) -> Vec<VaultFile> {
+        let mut paths = Vec::new();
+        let mut dirs = Vec::new();
+        walk(
+            &*self.store,
+            &self.root,
+            &mut paths,
+            &mut dirs,
+            &self.root,
+            0,
+            None,
+        );
+        sort_paths(&mut paths);
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.file_name()?.to_str()?.to_owned();
+                if name.is_empty() {
+                    return None;
+                }
+                let rel = path
+                    .strip_prefix(&self.root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let folder = match rel.rfind('/') {
+                    Some(at) => rel[..at].to_owned(),
+                    None => String::new(),
+                };
+                Some(VaultFile { rel, name, folder })
+            })
+            .collect()
     }
 
     /// Group note ids by folder: groups sorted root-first then by folder, ids
@@ -2164,10 +2221,11 @@ pub(crate) fn sort_paths(paths: &mut [PathBuf]) {
     });
 }
 
-/// Collect files with extension `ext` (case-insensitive) and every visible
-/// folder under `dir`. Notes use `md`; boards use
-/// [`BOARD_EXTENSION`](crate::BOARD_EXTENSION). Both share these rules: at most
-/// 12 levels, dot-entries skipped, symlinks not followed.
+/// Collect files with an optional extension filter (case-insensitive) and
+/// every visible folder under `dir`. Notes pass `Some("md")`; boards pass
+/// [`BOARD_EXTENSION`](crate::BOARD_EXTENSION); a whole-vault listing passes
+/// `None`. All callers share these rules: at most 12 levels, dot-entries
+/// skipped, symlinks not followed.
 pub(crate) fn walk(
     store: &dyn VaultStore,
     dir: &Path,
@@ -2175,7 +2233,7 @@ pub(crate) fn walk(
     dirs: &mut Vec<String>,
     root: &Path,
     depth: usize,
-    ext: &str,
+    ext: Option<&str>,
 ) {
     if depth > 12 {
         return;
@@ -2202,11 +2260,12 @@ pub(crate) fn walk(
                 dirs.push(rel.to_string_lossy().replace('\\', "/"));
             }
             walk(store, &entry.path, out, dirs, root, depth + 1, ext);
-        } else if entry
-            .path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-        {
+        } else if ext.is_none_or(|ext| {
+            entry
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        }) {
             out.push(entry.path);
         }
     }
@@ -2358,6 +2417,40 @@ mod tests {
             assert_eq!(a.backlinks, b.backlinks);
         }
         assert_eq!(chunked.display_label(0), full.display_label(0));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn files_lists_every_kind_and_skips_hidden_and_symlinks() {
+        let tmp = TempVault::new(&[
+            ("Zeta.md", "# Zeta"),
+            ("alpha.md", "# alpha"),
+            ("folder/Beta.excalidraw", "{}"),
+            ("folder/pic.png", "png"),
+            (".hidden.md", "# hidden"),
+            (".obsidian/config.json", "{}"),
+        ]);
+        // A symlink is visible to read_dir but must never be followed or listed.
+        std::os::unix::fs::symlink(tmp.path().join("alpha.md"), tmp.path().join("leaves.md"))
+            .expect("symlink");
+
+        let files = tmp.load().files();
+        assert_eq!(
+            files.iter().map(|f| f.rel.as_str()).collect::<Vec<_>>(),
+            vec![
+                "alpha.md",
+                "folder/Beta.excalidraw",
+                "folder/pic.png",
+                "Zeta.md",
+            ],
+            "case-insensitive path order, no dot-entries and no symlinks"
+        );
+        let board = &files[1];
+        assert_eq!(board.name, "Beta.excalidraw");
+        assert_eq!(board.folder, "folder");
+        let root_note = &files[0];
+        assert_eq!(root_note.name, "alpha.md");
+        assert_eq!(root_note.folder, "");
     }
 
     #[test]

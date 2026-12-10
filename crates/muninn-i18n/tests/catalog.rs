@@ -6,11 +6,40 @@
 
 use std::collections::BTreeSet;
 
-use muninn_i18n::{DateNames, EN_US, Key, Lang, files_skipped, notes, relative_day, t, t_in};
+use muninn_i18n::{
+    DateNames, EN_US, Key, Lang, files, files_skipped, notes, relative_day, t, t_in,
+};
 
 #[test]
 fn the_catalog_is_not_empty() {
     assert!(!Key::ALL.is_empty(), "the catalog must seed some keys");
+}
+
+#[test]
+fn vault_index_copy_is_present_in_every_language() {
+    for &lang in Lang::SHIPPED {
+        for key in [
+            Key::VaultIndexTitle,
+            Key::VaultIndexOpen,
+            Key::VaultIndexHint,
+            Key::VaultIndexKeywords,
+            Key::VaultIndexSubtitle,
+            Key::VaultIndexEmpty,
+            Key::VaultIndexRefresh,
+            Key::VaultIndexOpenFile,
+        ] {
+            let text = t_in(lang, key);
+            assert!(
+                !text.trim().is_empty(),
+                "{} has no text in {}",
+                key.id(),
+                lang.tag()
+            );
+        }
+    }
+    assert_eq!(files(0), "0 files");
+    assert_eq!(files(1), "1 file");
+    assert_eq!(files(2), "2 files");
 }
 
 /// A file-format token is part of the on-disk contract, not display copy: every

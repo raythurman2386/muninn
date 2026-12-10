@@ -15,8 +15,8 @@
 //! [`FrenchGuard`] restores it even after a panic.
 
 use muninn_i18n::{
-    EN_US, ES, FR, Key, Lang, MsgKey, date_names, files_skipped, notes, phrase, relative_day,
-    set_lang, t_in,
+    EN_US, ES, FR, Key, Lang, MsgKey, date_names, files, files_skipped, notes, phrase,
+    relative_day, set_lang, t_in,
 };
 
 /// Ties the thread override to one language and restores it on drop.
@@ -146,6 +146,9 @@ fn plural_helpers_treat_zero_as_singular_and_two_as_plural() {
     assert_eq!(muninn_i18n::targets(2), "2 cibles");
     assert_eq!(muninn_i18n::archived_cards(1), "1 carte archivée");
     assert_eq!(muninn_i18n::archived_cards(3), "3 cartes archivées");
+    assert_eq!(files(0), "0 fichier");
+    assert_eq!(files(1), "1 fichier");
+    assert_eq!(files(2), "2 fichiers");
 }
 
 #[test]

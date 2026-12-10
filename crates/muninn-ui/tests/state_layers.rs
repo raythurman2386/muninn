@@ -40,6 +40,7 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
         }
         Layer::Settings => state.settings_open = on,
         Layer::Help => state.help = on,
+        Layer::VaultIndex => state.vault_index_open = on,
         // #134: the prompt is written directly, so setting the layer does not
         // run `begin_lock_note` (which dismisses the palette and the menu).
         Layer::NoteLock => {
@@ -191,11 +192,12 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
     }
 }
 
-const ESCAPE_ORDER: [Layer; 26] = [
+const ESCAPE_ORDER: [Layer; 27] = [
     Layer::Palette,
     Layer::SettingsLanguageSelect,
     Layer::Settings,
     Layer::Help,
+    Layer::VaultIndex,
     Layer::NoteLock,
     Layer::Complete,
     Layer::Find,

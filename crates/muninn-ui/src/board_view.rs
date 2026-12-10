@@ -490,6 +490,9 @@ impl State {
     /// section, a note's `![[Board.excalidraw]]` embed): switch to Board and
     /// pick it, as a click in Board's own list does.
     pub fn open_board_at(&mut self, path: PathBuf) {
+        // #439: a board picked from the Vault index enters Board, so the page
+        // does not stay behind the canvas.
+        self.close_vault_index();
         self.set_mode(Mode::Board);
         if self.mode == Mode::Board {
             self.select_board(path);

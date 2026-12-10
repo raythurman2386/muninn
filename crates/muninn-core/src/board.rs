@@ -611,7 +611,15 @@ pub fn list_boards(root: &Path) -> Vec<BoardFile> {
 pub(crate) fn list_boards_in(store: &dyn VaultStore, root: &Path) -> Vec<BoardFile> {
     let mut paths = Vec::new();
     let mut dirs = Vec::new();
-    walk(store, root, &mut paths, &mut dirs, root, 0, BOARD_EXTENSION);
+    walk(
+        store,
+        root,
+        &mut paths,
+        &mut dirs,
+        root,
+        0,
+        Some(BOARD_EXTENSION),
+    );
     sort_paths(&mut paths);
     paths
         .into_iter()

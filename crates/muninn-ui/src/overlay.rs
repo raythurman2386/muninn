@@ -29,6 +29,9 @@ pub enum Layer {
     SettingsLanguageSelect,
     Settings,
     Help,
+    /// #439: the read-only Vault index page. A page like Help: below Help and
+    /// Settings in the stack, above every prompt and menu over the note.
+    VaultIndex,
     Complete,
     Find,
     KanbanFind,
@@ -141,6 +144,10 @@ pub enum PaletteAction {
     SwitchVault,
     /// Opens the Settings page (v0.5).
     OpenSettings,
+    /// #439: opens the read-only Vault index page listing every file with its
+    /// folder path. It is a page, not a sixth mode, so the phone bottom bar
+    /// keeps its five destinations.
+    OpenVaultIndex,
     NewNote,
     TogglePreview,
     ToggleGraph,
@@ -190,10 +197,11 @@ impl PaletteAction {
     /// Every action always offered, in the order shown before a query is
     /// typed. [`PaletteAction::ConvertToKanban`] follows them when offered.
     #[cfg(feature = "native")]
-    pub const ALL: [PaletteAction; 11] = [
+    pub const ALL: [PaletteAction; 12] = [
         PaletteAction::OpenLocalGraph,
         PaletteAction::SwitchVault,
         PaletteAction::OpenSettings,
+        PaletteAction::OpenVaultIndex,
         PaletteAction::NewNote,
         PaletteAction::ImportDocument,
         PaletteAction::TogglePreview,
@@ -206,9 +214,10 @@ impl PaletteAction {
 
     /// The same list without native document import or a folder to switch to.
     #[cfg(not(feature = "native"))]
-    pub const ALL: [PaletteAction; 9] = [
+    pub const ALL: [PaletteAction; 10] = [
         PaletteAction::OpenLocalGraph,
         PaletteAction::OpenSettings,
+        PaletteAction::OpenVaultIndex,
         PaletteAction::NewNote,
         PaletteAction::TogglePreview,
         PaletteAction::ToggleGraph,
@@ -225,6 +234,7 @@ impl PaletteAction {
             PaletteAction::OpenLocalGraph => TextKey::PaletteActionOpenLocalGraph,
             PaletteAction::SwitchVault => TextKey::PaletteActionSwitchVault,
             PaletteAction::OpenSettings => TextKey::PaletteActionOpenSettings,
+            PaletteAction::OpenVaultIndex => TextKey::VaultIndexOpen,
             PaletteAction::NewNote => TextKey::PaletteActionNewNote,
             #[cfg(feature = "native")]
             PaletteAction::ImportDocument => TextKey::PaletteActionImportDocument,
@@ -254,6 +264,7 @@ impl PaletteAction {
             PaletteAction::OpenLocalGraph => t(TextKey::PaletteHintGraphLocal),
             PaletteAction::SwitchVault => t(TextKey::PaletteHintVaults),
             PaletteAction::OpenSettings => t(TextKey::PaletteHintHelp),
+            PaletteAction::OpenVaultIndex => t(TextKey::VaultIndexHint),
             PaletteAction::NewNote => "⌘N",
             #[cfg(feature = "native")]
             PaletteAction::ImportDocument => crate::import_document::IMPORT_CHORD,
@@ -288,6 +299,7 @@ impl PaletteAction {
             PaletteAction::OpenLocalGraph => TextKey::PaletteKeywordsOpenLocalGraph,
             PaletteAction::SwitchVault => TextKey::PaletteKeywordsSwitchVault,
             PaletteAction::OpenSettings => TextKey::PaletteKeywordsOpenSettings,
+            PaletteAction::OpenVaultIndex => TextKey::VaultIndexKeywords,
             PaletteAction::NewNote => TextKey::PaletteKeywordsNewNote,
             #[cfg(feature = "native")]
             PaletteAction::ImportDocument => TextKey::PaletteKeywordsImportDocument,
@@ -400,6 +412,7 @@ impl State {
         // #372: the Help button lives in the sidebar, which is a drawer on a
         // phone. Help is a page behind it, so the phone surfaces go with it.
         self.close_phone_surfaces_for_navigation();
+        self.close_vault_index();
         self.help = true;
         self.dismiss_palette();
         self.menu = None;
@@ -433,6 +446,7 @@ impl State {
         // can be pressed again with the drawer or Links sheet open over the
         // page.
         self.close_phone_surfaces_for_navigation();
+        self.close_vault_index();
         if self.settings_open {
             return;
         }
@@ -602,6 +616,9 @@ impl State {
         if self.help {
             return Some(Layer::Help);
         }
+        if self.vault_index_open {
+            return Some(Layer::VaultIndex);
+        }
         // #134: the password prompt outranks the menu it was opened from, and
         // the page it covers; Settings and Help replace that page entirely.
         if self.lock_prompt.is_some() {
@@ -696,6 +713,7 @@ impl State {
             Layer::SettingsLanguageSelect => self.close_language_select(),
             Layer::Settings => self.close_settings(),
             Layer::Help => self.close_help(),
+            Layer::VaultIndex => self.close_vault_index(),
             Layer::Complete => self.dismiss_complete(),
             Layer::Find => self.close_find(),
             Layer::KanbanFind => self.close_kanban_find(),

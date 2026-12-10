@@ -598,6 +598,57 @@ fn escape_closes_the_phone_drawer() {
 }
 
 #[test]
+fn vault_index_opens_from_the_phone_palette_with_touch_rows() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    click(&mut rt, "phone-palette");
+    assert!(rt.state.palette_open(), "the phone palette opens");
+    for ch in "vault index".chars() {
+        key_and_settle(
+            &mut rt,
+            KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            },
+        );
+    }
+    key_and_settle(
+        &mut rt,
+        KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        },
+    );
+    assert!(rt.state.vault_index_open, "the index page opens");
+    assert!(rt.find("vault-index-panel").is_some());
+
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("vault-index-note-"))
+        })
+        .expect("a note row");
+    assert!(
+        row.rect[3] >= 48.0,
+        "a phone row is a touch target: {:?}",
+        row.rect
+    );
+
+    for key in [
+        "mode-editor",
+        "mode-preview",
+        "mode-graph",
+        "mode-board",
+        "mode-kanban",
+    ] {
+        assert!(rt.find(key).is_some(), "bottom bar keeps {key}");
+    }
+}
+
+#[test]
 fn phone_bottom_bar_has_five_readable_destinations_at_320() {
     let (_vault, rt) = runtime((320.0, 700.0));
     let modes = [
