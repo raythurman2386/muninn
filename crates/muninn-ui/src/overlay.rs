@@ -385,8 +385,8 @@ impl State {
     /// DES-01: help overlay.
     pub fn open_help(&mut self) {
         // #372: the Help button lives in the sidebar, which is a drawer on a
-        // phone. Help is a page behind it, so the drawer must go with it.
-        self.close_phone_drawer_for_navigation();
+        // phone. Help is a page behind it, so the phone surfaces go with it.
+        self.close_phone_surfaces_for_navigation();
         self.help = true;
         self.dismiss_palette();
         self.menu = None;
@@ -416,9 +416,10 @@ impl State {
     /// back on [`Self::close_settings`].
     pub fn open_settings(&mut self) {
         // #372: the gear lives in the sidebar, which is a drawer on a phone.
-        // Dismiss it even when Settings is already up: the gear can be pressed
-        // again with the drawer open over the page.
-        self.close_phone_drawer_for_navigation();
+        // Dismiss the phone surfaces even when Settings is already up: the gear
+        // can be pressed again with the drawer or Links sheet open over the
+        // page.
+        self.close_phone_surfaces_for_navigation();
         if self.settings_open {
             return;
         }

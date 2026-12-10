@@ -2635,8 +2635,8 @@ impl State {
 
     pub fn load_note(&mut self, id: usize, focus: bool) {
         // #372: a pick from the phone drawer loads the note behind it; dismiss
-        // the drawer so the page it opened is actually on screen.
-        self.close_phone_drawer_for_navigation();
+        // the drawer and the Links sheet so the page is actually on screen.
+        self.close_phone_surfaces_for_navigation();
         // Opening or switching notes is the next note action: a pending Undo
         // toast expires here (the file stays in the trash).
         self.trash_undo = None;
@@ -2748,9 +2748,10 @@ impl State {
     }
 
     pub fn open_from_list(&mut self, id: usize) {
-        // #372: the drawer covers whatever the pick opens. Do this before the
-        // kanban branch too, as that one returns without loading a note.
-        self.close_phone_drawer_for_navigation();
+        // #372: the drawer and sheet cover whatever the pick opens. Do this
+        // before the kanban branch too, as that one returns without loading a
+        // note.
+        self.close_phone_surfaces_for_navigation();
         // Kanban slice 3 (F6): on the Kanban page a kanban note picked from
         // the list is shown there; any other note leaves it as below.
         if self.mode == Mode::Kanban
@@ -2777,8 +2778,8 @@ impl State {
     /// the keyboard on the page; any other note opens as from the list.
     pub fn open_from_search(&mut self, id: usize) {
         // #372: a result picked from the drawer opens a kanban note without
-        // going through `load_note`, so dismiss the drawer here as well.
-        self.close_phone_drawer_for_navigation();
+        // going through `load_note`, so dismiss the phone surfaces here too.
+        self.close_phone_surfaces_for_navigation();
         if self
             .vault
             .notes

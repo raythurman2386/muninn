@@ -32,6 +32,13 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return changed;
     }
     let mut changed = false;
+    // The phone's Links sheet belongs to the note it lists. A vanished
+    // selection or a window that grew back to the desktop shell must not leave
+    // it armed for the next note. The sheet is not drawn in either case, so
+    // this is a quiet state fix rather than a wake.
+    if s.links_sheet && (s.selected.is_none() || !s.compact()) {
+        s.links_sheet = false;
+    }
     // Math renders on a worker. The host's setup installed the waker that
     // wakes this window, and `changed` is true only when a render actually
     // finished since the last poll: then the rows that waited on it rebuild
