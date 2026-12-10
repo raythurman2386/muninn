@@ -6,6 +6,17 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-10
+
+### Fixed
+
+- **Android safe areas:** the phone notes drawer and Links sheet now respect status-bar, cutout, gesture-nav and keyboard insets. The drawer body no longer overflows below the window, and the Links Close control stays visible in landscape.
+- **Kanban on phones:** header actions wrap at 320 to 390 dp so Open markdown and Board settings remain reachable with 48 pt targets. Desktop and tablet headers keep their single row.
+- **Lock prompt:** password fields and buttons stay above the keyboard, with 48 pt controls on phones and unchanged desktop targets.
+- **Text scale:** titles, editor and copy-heavy screens derive line heights from scaled roles, so text does not clip at 200 percent.
+- **Mode bar:** the Kanban chip is icon-only below 1100 pt so the bar fits at every width.
+- **Web startup:** a blocked third-party resource no longer replaces the OPFS loading text with an error, and compact controls are keyboard focusable.
+
 ## [0.17.0] - 2026-12-09
 
 ### Added
