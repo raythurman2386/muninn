@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{Mode, Settings, State, on_key, poll, view};
+use muninn_ui::{Mode, Settings, State, TEXT, ThemeMode, meets, on_key, poll, resolve_kit, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TouchPhase};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -57,6 +57,35 @@ fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
             "first frame must not mount the desktop sidebar"
         );
     }
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    (vault, rt)
+}
+
+/// Issue #382: the light kit paints the drawer's title with `text_base` on
+/// `bg_base`, not the inherited ink, so the header stays readable.
+fn light_runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
+    let vault = TempVault::new(&[
+        ("Alpha.md", "# Alpha\n\nA note.\n"),
+        (
+            "Board.md",
+            "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] Ship\n",
+        ),
+    ]);
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        unique_dir("light-state"),
+        unique_dir("light-config"),
+        Settings {
+            theme: ThemeMode::Light,
+            ..Settings::default()
+        },
+    );
+    let mut rt = Runtime::new(state, view, size, Env::new(false, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }
@@ -215,6 +244,34 @@ fn notes_button_opens_and_closes_the_drawer() {
     assert!(
         rt.find("phone-drawer").is_none(),
         "close control hides it again"
+    );
+}
+
+#[test]
+fn the_drawer_title_is_readable_on_the_light_kit() {
+    let (_vault, mut rt) = light_runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    assert_eq!(rt.state.theme, ThemeMode::Light, "the light kit is in use");
+    let kit = resolve_kit(&rt.state, false);
+    let elements = rt.elements();
+    let drawer = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("phone-drawer"))
+        .expect("the drawer is drawn");
+    let title = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("phone-drawer-title"))
+        .expect("the drawer title is drawn");
+    assert_eq!(drawer.fill, kit.c.bg_base, "the drawer keeps its surface");
+    let ink = title.text_color.expect("the title paints a colour");
+    assert_eq!(ink, kit.c.text_base, "the title uses the kit's text colour");
+    assert_ne!(ink, drawer.fill, "the title is not the drawer background");
+    assert!(
+        meets(ink, drawer.fill, TEXT),
+        "the title {} on {} is {:.2}:1",
+        ink.hex(),
+        drawer.fill.hex(),
+        muninn_ui::contrast_ratio(ink, drawer.fill)
     );
 }
 

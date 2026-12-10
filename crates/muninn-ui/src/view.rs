@@ -3466,7 +3466,9 @@ fn phone_drawer(s: &State, k: &Kit) -> El {
                 .center_y()
                 .child(
                     text(t(TextKey::PaletteSectionNotes))
+                        .key("phone-drawer-title")
                         .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
                         .grow(1.0),
                 )
                 .child(

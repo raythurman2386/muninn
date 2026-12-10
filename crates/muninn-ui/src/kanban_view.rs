@@ -1506,7 +1506,7 @@ fn collapsed_lane(
                 .font(k.ty.ui_compact)
                 .color(k.c.text_base)
                 .w_full()
-                .wrap_anywhere(),
+                .truncate(),
         )
 }
 
