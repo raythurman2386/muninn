@@ -271,8 +271,12 @@ fn math_renders_in_light_and_dark() {
     let tmp = TempVault::new(&[("Math.md", MATH)]);
     for theme in [ThemeMode::Light, ThemeMode::Dark] {
         let mut rt = runtime(&tmp, "Math.md", theme);
-        wait_for(&mut rt, "a rendered equation", |rt| {
-            !math_labels(rt).is_empty()
+        // Inline equations can finish first; wait for the display fence itself
+        // so a ready inline span cannot satisfy this theme check early.
+        wait_for(&mut rt, "the rendered latex fence", |rt| {
+            math_labels(rt)
+                .iter()
+                .any(|label| label.contains("E = mc^2"))
         });
         assert!(
             math_labels(&rt)
