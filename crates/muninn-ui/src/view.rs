@@ -4685,6 +4685,16 @@ fn help_header(k: &Kit, compact: bool) -> El {
         .child(close)
 }
 
+/// A chord the browser owns is not advertised in Help on wasm32; the palette
+/// still offers the Insert date/time actions.
+fn chord_is_unavailable(action: TextKey) -> bool {
+    cfg!(target_arch = "wasm32")
+        && matches!(
+            action,
+            TextKey::HelpEditInsertDate | TextKey::HelpEditInsertTime
+        )
+}
+
 fn help_section(
     k: &Kit,
     index: usize,
@@ -4694,7 +4704,11 @@ fn help_section(
 ) -> El {
     let title = t(title);
     let mut rows = col().w_full().min_w(0.0).gap(2.0);
-    for (row_index, (keys, action)) in shortcuts.iter().enumerate() {
+    for (row_index, (keys, action)) in shortcuts
+        .iter()
+        .filter(|(_, action)| !chord_is_unavailable(*action))
+        .enumerate()
+    {
         rows = rows.child(help_row(k, index, row_index, keys, t(*action), layout));
     }
     let slug: String = title

@@ -328,16 +328,20 @@ fn tag_nodes(
     old: &HashMap<String, ([f32; 2], [f32; 2])>,
     note_count: usize,
     count: usize,
-) -> (Vec<GNode>, Vec<(usize, usize)>) {
+) -> (Vec<GNode>, Vec<(usize, usize)>, bool) {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
+    let mut reseeded = false;
     for (ordinal, entry) in vault.tag_index().values().enumerate() {
         let index = note_count + ordinal;
         let rel = format!("#{}", entry.tag);
-        let (pos, vel) = old
-            .get(&rel)
-            .copied()
-            .unwrap_or_else(|| (seed(index, &rel, count), [0.0; 2]));
+        let (pos, vel) = match old.get(&rel).copied() {
+            Some(kept) => kept,
+            None => {
+                reseeded = true;
+                (seed(index, &rel, count), [0.0; 2])
+            }
+        };
         nodes.push(GNode {
             note: None,
             title: rel.clone(),
@@ -351,7 +355,7 @@ fn tag_nodes(
             edges.push((id.min(index), id.max(index)));
         }
     }
-    (nodes, edges)
+    (nodes, edges, reseeded)
 }
 
 /// Add link-spring forces to `force` (one pass over the deduplicated edges).
@@ -498,11 +502,19 @@ impl Graph {
         self.nodes.clear();
         let note_count = vault.notes.len();
         let count = note_count + vault.tag_index().len();
+        // A renamed note (or a tag whose rel changed) has no old position, so
+        // it starts again on the seed spiral. The counts and edges can be
+        // identical, so they alone cannot decide whether to reheat; without
+        // this flag a rename would leave the moved node overlapping at heat 0.
+        let mut reseeded = false;
         for note in &vault.notes {
-            let (pos, vel) = old
-                .get(&note.rel)
-                .copied()
-                .unwrap_or_else(|| (seed(note.id, &note.rel, note_count), [0.0; 2]));
+            let (pos, vel) = match old.get(&note.rel).copied() {
+                Some(kept) => kept,
+                None => {
+                    reseeded = true;
+                    (seed(note.id, &note.rel, note_count), [0.0; 2])
+                }
+            };
             self.nodes.push(GNode {
                 note: Some(note.id),
                 title: note.title.clone(),
@@ -526,10 +538,10 @@ impl Graph {
         // #294: one tag node per index entry, appended after every note, with
         // an edge to each note carrying it. A note id is already a node index,
         // so the physics needs no special case for the new endpoints.
-        let (tags, tag_edges) = tag_nodes(vault, &old, note_count, count);
+        let (tags, tag_edges, tags_reseeded) = tag_nodes(vault, &old, note_count, count);
         self.nodes.extend(tags);
         self.edges.extend(tag_edges);
-        if old_len != self.nodes.len() || old_edges != self.edges {
+        if old_len != self.nodes.len() || old_edges != self.edges || reseeded || tags_reseeded {
             self.heat = 1.0;
             self.packed = false;
             self.probe.clear();
@@ -864,7 +876,16 @@ impl Graph {
         if self.frozen {
             return true;
         }
-        self.packed && !self.nodes.iter().any(|node| node.fixed)
+        if self.nodes.iter().any(|node| node.fixed) {
+            return false;
+        }
+        // A cooled small layout that owes no packing is done. `packed` alone
+        // is not enough: the final pack may have moved nothing (so `pack`
+        // leaves it false) while the forces keep tugging at a layout that no
+        // longer overlaps. The old poller stopped at heat zero anyway; making
+        // the layout dormant here lets the quiet signal say so, instead of
+        // waking forever on an invisible limit cycle.
+        self.packed || !self.overlaps_owed()
     }
 
     /// Bounds of the given **node indices** (notes and tags), for the camera.
@@ -1821,6 +1842,30 @@ mod tests {
             );
             assert!((a.pos[1] - b.pos[1]).abs() < 1e-4);
         }
+    }
+
+    /// A rename keeps the note and link counts, so only the reseed flag can
+    /// tell `sync` that the node has a new rel and a fresh seed position.
+    #[test]
+    fn a_rename_reseeds_and_reheats_at_equal_counts() {
+        let tmp = TempVault::new(&[("Old.md", "# Old\n"), ("Other.md", "# Other\n")]);
+        let v = tmp.load();
+        let mut g = Graph::new(&v);
+        while !g.is_quiet() {
+            g.settle_quietly(64);
+        }
+        assert_eq!(g.heat, 0.0, "the fixture starts settled");
+
+        std::fs::rename(tmp.path().join("Old.md"), tmp.path().join("New.md"))
+            .expect("rename fixture");
+        let v2 = tmp.load();
+        assert_eq!(v2.notes.len(), v.notes.len());
+        g.sync(&v2);
+        assert_eq!(g.nodes.len(), v2.notes.len(), "same node count");
+        assert!(
+            g.heat > 0.0,
+            "the reseeded node must reheat instead of staying frozen at its old position"
+        );
     }
 
     /// #429: the reduced-motion quiet settle must land exactly where the

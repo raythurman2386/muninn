@@ -13,14 +13,24 @@
 
 use crate::{Mode, State};
 
-/// The Insert date chord as this platform labels it.
+/// The Insert date chord as this platform labels it. A browser tab has no
+/// chord: Ctrl/Cmd+Shift+D is a browser global, so the palette action is the
+/// only way in on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub const INSERT_DATE_CHORD: &str = "";
+#[cfg(not(target_arch = "wasm32"))]
 pub const INSERT_DATE_CHORD: &str = if cfg!(target_os = "macos") {
     "⇧⌘D"
 } else {
     "Ctrl+Shift+D"
 };
 
-/// The Insert time chord as this platform labels it.
+/// The Insert time chord as this platform labels it. A browser tab has no
+/// chord: Ctrl/Cmd+Shift+T is a browser global, so the palette action is the
+/// only way in on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub const INSERT_TIME_CHORD: &str = "";
+#[cfg(not(target_arch = "wasm32"))]
 pub const INSERT_TIME_CHORD: &str = if cfg!(target_os = "macos") {
     "⇧⌘T"
 } else {
@@ -29,15 +39,26 @@ pub const INSERT_TIME_CHORD: &str = if cfg!(target_os = "macos") {
 
 /// Unix milliseconds from the host's wall clock.
 ///
-/// On wasm32 the registered state home answers from `Date.now()`; elsewhere
-/// `SystemTime` does. A clock before 1970 or an unrepresentable value maps to
-/// zero, the same harmless fallback the Kanban clock uses.
+/// On wasm32 the registered state home answers from `Date.now()`; if the state
+/// home failed to mount, the browser clock is still available directly, so a
+/// writable OPFS vault does not insert 1970. Elsewhere `SystemTime` does. A
+/// clock before 1970 or an unrepresentable value maps to zero, the same
+/// harmless fallback the Kanban clock uses.
 #[must_use]
 pub fn now_epoch_ms() -> i64 {
     #[cfg(target_arch = "wasm32")]
     {
-        let millis =
-            crate::state_home::registered().map_or(0, |home| home.now_secs().saturating_mul(1000));
+        let millis = match crate::state_home::registered() {
+            Some(home) => home.now_secs().saturating_mul(1000),
+            None => {
+                let now = js_sys::Date::now();
+                if now.is_finite() && now >= 0.0 {
+                    now as u64
+                } else {
+                    0
+                }
+            }
+        };
         i64::try_from(millis).unwrap_or(i64::MAX)
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -88,6 +109,11 @@ fn prepare(s: &mut State) -> Option<(muninn_core::CivilDate, muninn_core::CivilT
     }
     if s.settings_open {
         s.close_settings();
+    }
+    // #439: the vault index is a page over the note; the timestamp lands in
+    // the note behind it, which has to be the visible page again.
+    if s.vault_index_open {
+        s.close_vault_index();
     }
     Some(crate::kanban_dates::local_now())
 }

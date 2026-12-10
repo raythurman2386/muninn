@@ -2565,6 +2565,7 @@ version = "0.17.1"
 dependencies = [
  "flate2",
  "hex",
+ "js-sys",
  "muninn-core",
  "muninn-graph",
  "muninn-i18n",

@@ -35,6 +35,11 @@ semver = { version = "1", optional = true }
 sha2 = { version = "0.11", optional = true }
 tar = { version = "0.4", optional = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The browser wall clock when no state home is registered (a writable OPFS
+# vault whose state-home mount failed must still insert the real date/time).
+js-sys = "0.3"
+
 [features]
 # The desktop application: tray, autostart, native dialogs, sync transports,
 # crash recovery and self-update. `--no-default-features` is the browser

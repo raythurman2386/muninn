@@ -463,12 +463,21 @@ pub struct FolderRenameConfirm {
 pub(crate) const HISTORY_CAP: usize = 100;
 
 /// DES-03: layout steps a reduced-motion poll frame spends on the quiet
-/// settle. Reduced motion does not paint the motion, so the identical settle
-/// runs in batches instead of one step per frame: a normal 60 Hz frame is 16.7
-/// ms and the heat cap is 250 steps, so 12 steps a frame lands the whole
-/// settle in about 21 frames (well under half a second) while the poll keeps
-/// asking for frames. The batch changes pacing, not the trajectory or bound.
-const QUIET_BATCH: usize = 12;
+/// settle, scaled by the graph's node count. A step's cost grows with the
+/// nodes (measured p95 about 4.8 ms on the 2,000-note vault), so a fixed 12
+/// steps would spend about 58 ms on one unpainted frame there. Small graphs
+/// keep the old 12-step batch (the whole settle lands in about 21 frames at
+/// 60 Hz); 200–1,000 notes take 3; over 1,000 take 1, so a frame stays near a
+/// normal step's budget. The batch changes pacing, not the trajectory or bound.
+fn quiet_batch(nodes: usize) -> usize {
+    if nodes > 1000 {
+        1
+    } else if nodes > 200 {
+        3
+    } else {
+        12
+    }
+}
 
 /// M2 EDT-02: how many notes keep their editor state (text, caret and Rune's
 /// undo stack). Rune bounds one note's history at 128 steps or 1 MiB, so this
@@ -2416,11 +2425,13 @@ impl State {
             actions.push(PaletteAction::ConvertToKanban);
         }
         // #433: Insert date/time are note commands, so they are offered only
-        // while a readable note is open.
-        if self
-            .selected
-            .and_then(|id| self.vault.notes.get(id))
-            .is_some_and(|note| note.readable_source().is_some())
+        // on a note page with a readable note. Preview switches to Write;
+        // Graph, Board and Kanban have no Write buffer to insert into.
+        if self.mode.is_note_mode()
+            && self
+                .selected
+                .and_then(|id| self.vault.notes.get(id))
+                .is_some_and(|note| note.readable_source().is_some())
         {
             actions.push(PaletteAction::InsertDate);
             actions.push(PaletteAction::InsertTime);
@@ -2955,6 +2966,9 @@ impl State {
             if let Some(id) = self.note_at_path(&path) {
                 self.history_index = cursor as usize;
                 if self.selected != Some(id) {
+                    // History lands on a note behind the vault index page; the
+                    // page would cover the editor it just loaded.
+                    self.close_vault_index();
                     self.flush();
                     self.stash_editor();
                     self.load_note_at(id, true);
@@ -3680,13 +3694,14 @@ impl State {
             // end marker: a small vault can reach zero heat and still spend a
             // few sub-pixel steps before its forces go quiet, and those must
             // finish before the one painted frame.
-            if self.graph.heat > 0.0 {
+            if !self.graph.is_quiet() {
                 self.graph_quiet_busy = true;
             }
             if !self.graph_quiet_busy {
                 return false;
             }
-            self.graph.settle_quietly(QUIET_BATCH);
+            let batch = quiet_batch(self.graph.nodes.len());
+            self.graph.settle_quietly(batch);
             if self.graph.is_quiet() {
                 // The quiet settle just landed. The drawn card set owes its
                 // #303 pack, and this is the one frame that paints the settled
@@ -4540,15 +4555,24 @@ impl State {
         self.graph_cards_dirty = true;
     }
 
-    /// True while the graph still owes quiet work: heat left to cool, sub-pixel
-    /// steps left in a reduced-motion quiet settle, or the drawn card set still
-    /// waiting for a pack. Heat alone is not visible, so [`crate::poll`] reads
-    /// this to keep asking for frames (not to report a change): a reduced-motion
-    /// settle runs in batches and only its landing frame repaints, so without
-    /// the wake it would stop after the first unbatched frame. Once dormant this
-    /// is false, so the window sleeps.
+    /// True while the graph still owes quiet work: a layout that has not
+    /// reached its quiet tail (heat cooling, sub-pixel steps left in a
+    /// reduced-motion quiet settle), or the drawn card set waiting for a pack.
+    /// Heat alone is not visible, so [`crate::poll`] reads this to keep asking
+    /// for frames (not to report a change): a reduced-motion settle runs in
+    /// batches and only its landing frame repaints, so without the wake it
+    /// would stop after the first unbatched frame. Once quiet this is false, so
+    /// the window sleeps.
     pub(crate) fn graph_busy(&self) -> bool {
-        self.graph.heat != 0.0 || self.graph_cards_dirty || self.graph_quiet_busy
+        !self.graph.is_quiet() || self.graph_cards_dirty || self.graph_quiet_busy
+    }
+
+    /// True while a reduced-motion quiet settle is batching; its intermediate
+    /// positions are not painted, so an initial fit waits for the landing
+    /// frame.
+    #[must_use]
+    pub(crate) fn graph_quiet_settling(&self) -> bool {
+        self.graph_quiet_busy
     }
 
     /// #303: pack the drawn card set to card spacing, once the layout has
@@ -5841,6 +5865,58 @@ impl State {
         }
     }
 
+    /// #439 Refresh: re-read the vault through the path-safe reload path.
+    ///
+    /// Note ids are positional, so an external add, delete or rename can make
+    /// the old id point at another file. Saves the buffer first, then reloads
+    /// and re-resolves the selection by path; a failed save leaves the old
+    /// vault and buffer untouched. A vault over [`SCAN_SYNC_LIMIT`] uses the
+    /// chunked startup scan instead of reading every body on this frame.
+    pub(crate) fn rescan_vault_index_from_disk(&mut self) {
+        self.flush();
+        if self.dirty() {
+            return;
+        }
+        if self.vault.notes.len() > SCAN_SYNC_LIMIT {
+            self.start_index_rescan();
+            return;
+        }
+        self.reload(self.selected_path.clone());
+    }
+
+    /// Begin the chunked scan behind a large vault's index refresh, keeping the
+    /// open note by path for the install. A scan whose walk now fits under
+    /// [`SCAN_SYNC_LIMIT`] falls back to the ordinary synchronous reload.
+    fn start_index_rescan(&mut self) -> bool {
+        if !self.save_board() {
+            self.error = Some(t(TextKey::ErrorSaveBoardBeforeRescan).to_owned());
+            return false;
+        }
+        let started = ScanTimer::now();
+        let restore = self.selected_rel().map(str::to_owned);
+        match Vault::scan_start_with(self.vault.store()) {
+            Ok(job) => {
+                let total = job.total();
+                let walk_ms = started.elapsed_ms();
+                if total <= SCAN_SYNC_LIMIT {
+                    self.reload(self.selected_path.clone());
+                    return true;
+                }
+                self.restore_after_scan = restore;
+                self.scan_field.focused = true;
+                self.scan = Some(job);
+                self.scan_work_ms = walk_ms;
+                self.scan_started = Some(started);
+                self.log_event("scan-start", &format!("total={total}"));
+                true
+            }
+            Err(e) => {
+                self.error = Some(could_not_read_vault(e));
+                false
+            }
+        }
+    }
+
     pub(crate) fn flush(&mut self) {
         self.save_now();
     }
@@ -6176,6 +6252,9 @@ impl State {
     /// Open the inline name field for `folder`, expanding it so the field
     /// stays visible.
     pub fn begin_new_note(&mut self, folder: &str) {
+        // #439: the index page is a surface over the note; creating one has to
+        // leave it so the inline field and the new note are on screen.
+        self.close_vault_index();
         self.begin_inline_prompt();
         self.collapsed.remove(folder);
         self.new_note_field.replace_text("");
@@ -7246,6 +7325,9 @@ impl State {
 
     /// Create `title` directly in `folder`, then open it in the editor.
     pub fn create_note_named_in(&mut self, title: &str, folder: &str) {
+        // The new note becomes the visible page; the index must not cover the
+        // editor it opens.
+        self.close_vault_index();
         self.flush();
         match self.vault.create_note_in(title, folder) {
             Ok(path) => {

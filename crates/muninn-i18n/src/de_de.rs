@@ -1003,6 +1003,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultIndexEmpty => "Noch keine Dateien in diesem Tresor.",
         Key::VaultIndexRefresh => "Aktualisieren",
         Key::VaultIndexOpenFile => "Datei öffnen",
+        Key::VaultIndexCannotOpen => "Diese Datei kann auf diesem Gerät nicht geöffnet werden",
         Key::SettingsSection => "Einstellungsbereich",
         Key::SettingsAutosave => "Automatisches Speichern",
         Key::SettingsDiagnostics => "Diagnose",

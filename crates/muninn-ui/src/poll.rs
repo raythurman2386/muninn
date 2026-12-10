@@ -7,8 +7,10 @@
 //! error), an external edit that raised a conflict, a vault reload, a graph
 //! node that actually moved, a camera glide that moved the view, or a camera
 //! fit that actually moved the view.
-//! Merely being dirty, writing a recovery copy, or having layout heat left is
-//! not a visible change and must not wake the window.
+//! Merely being dirty, writing a recovery copy, or a layout that is not yet
+//! quiet (including heat left to cool) is not a visible change and must not
+//! wake the window for a repaint; a quiet settle asks for frames without
+//! reporting one.
 
 use rune::Tx;
 
@@ -291,7 +293,10 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // pending. Heat alone (positions static) must not recompute bounds or
         // wake the view. A scope switch eases; entering the graph still fits at
         // once so the first frame (and snapshots) lands on the settled framing.
-        if s.auto_fit && (moved || packed || s.needs_fit) {
+        // A reduced-motion quiet settle is deferred: its intermediate positions
+        // are never painted, so the first fit has to use the batch's landing
+        // frame instead of the overlapping seed spiral.
+        if s.auto_fit && !s.graph_quiet_settling() && (moved || packed || s.needs_fit) {
             let fit_changed = if s.smooth_fit {
                 s.refit_glide()
             } else {
