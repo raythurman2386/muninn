@@ -692,7 +692,7 @@ impl Graph {
     /// The end of a settle as the motion the eye can see: the last step spent
     /// the heat, moved nothing visible, and no packed pair is still owed.
     ///
-    /// [`Graph::dormant`] is narrower: a small vault that was already clean at
+    /// `Graph::dormant` is narrower: a small vault that was already clean at
     /// heat zero never runs a pack that sets `packed`, so it is never dormant
     /// even though its residual creep is invisible (and a node clamped against
     /// a wall can carry a stale outward velocity without moving). A
