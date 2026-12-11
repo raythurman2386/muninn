@@ -1,7 +1,7 @@
 # Published W7 media
 
-Optimized stills and loops from the v0.17.1 Tidepool captures
-(`site/scripts/capture/`, captured from the v0.17.1 linux x86_64 release
+Optimized stills and loops from the v0.17.2 Tidepool captures
+(`site/scripts/capture/`, captured from the v0.17.2 linux x86_64 release
 binary). PNG masters and GIFs are not in this tree: the site uses AVIF/WebP
 stills and WebM+MP4 loops with AVIF/WebP posters.
 
