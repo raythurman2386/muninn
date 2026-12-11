@@ -1,7 +1,7 @@
 # Maintainer: Raymond Thurman <raythurman2386@users.noreply.github.com>
 
 pkgname=muninn-bin
-pkgver=0.17.1
+pkgver=0.17.2
 pkgrel=1
 pkgdesc='Local-first Markdown vault with a wikilink graph'
 arch=('x86_64')
@@ -12,7 +12,7 @@ provides=('muninn')
 conflicts=('muninn')
 options=('!strip')
 source=("muninn_v${pkgver}_linux_x86_64.tar.gz::https://github.com/raythurman2386/muninn/releases/download/v${pkgver}/muninn_v${pkgver}_linux_x86_64.tar.gz")
-sha256sums=('0508e7dd0ff3b0529b9a4b25314449e371c3cd624f67a48941123e8c7340b900')
+sha256sums=('3b0b96a4e9242ebb1651e8e8d2f7461640118bbcd646b90917901c29f5840614')
 
 package() {
   local src="${srcdir}/muninn_v${pkgver}_linux_x86_64"
