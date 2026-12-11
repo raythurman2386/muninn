@@ -152,7 +152,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nueva bóveda",
         Key::SettingsVaultsAndroidTitle => "Almacenamiento de la bóveda en Android",
         Key::SettingsVaultsAndroidBody => {
-            "Tu bóveda pertenece a Muninn y es privada. No es una carpeta visible en la aplicación Archivos y se elimina al desinstalar la aplicación. Exportar en Ajustes crea una copia duradera."
+            "Tu bóveda pertenece a Muninn y es privada. No es una carpeta visible en la aplicación Archivos y se elimina al desinstalar la aplicación. Copia tus notas a otro lugar antes de desinstalar."
         }
         Key::SettingsVaultsWebTitle => "Almacenamiento de la bóveda en este navegador",
         Key::SettingsVaultsWebBody => {

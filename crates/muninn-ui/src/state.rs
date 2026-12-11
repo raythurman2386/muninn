@@ -2996,6 +2996,22 @@ impl State {
         self.search_results_for(&self.search.text)
     }
 
+    /// Drop the query typed into the phone drawer's search field.
+    ///
+    /// The drawer is the phone's whole notes surface, so its filter belongs to
+    /// that surface: closing it must not leave a stale query behind to filter
+    /// the next open. Desktop keeps its sidebar search through Escape and its
+    /// own toggle, so this is a no-op there. The tag filter is a separate
+    /// control and stays untouched.
+    pub(crate) fn clear_drawer_search(&mut self) {
+        if !self.compact() {
+            return;
+        }
+        self.search.replace_text("");
+        self.search_query.clear();
+        self.search_selected = None;
+    }
+
     /// #294: filter the sidebar's note list by a tag (without `#`). The
     /// summary row above the list names it and offers Clear; clicking a tag
     /// link in Read or a tag node in the graph calls this.

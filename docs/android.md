@@ -19,7 +19,8 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   directories. Android Auto Backup is disabled so notes are not uploaded by
   default. Atomic writes, mtime guarded saves, the watcher and the file lease
   keep their POSIX semantics. The vault is deliberately *not* a user-visible
-  folder of `.md` files in this slice; export from Settings is the durable copy.
+  folder of `.md` files in this slice, and there is no in-app export on Android
+  yet. Copy your notes elsewhere before uninstalling; see issue #445.
   The path comes from Android's `HOME` for the app; a future slice should ask
   the host for `getFilesDir()` through JNI to cover secondary users/work
   profiles explicitly. Settings › Vaults therefore shows a short storage note

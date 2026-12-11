@@ -3,8 +3,9 @@
 //! Rune owns the Android `Activity`/`SurfaceView` and the JNI bridge; this
 //! crate supplies the app state and the shared `muninn-ui` view. The vault is
 //! app-private POSIX storage under the Android app's home directory — notes
-//! are not a user-visible folder in this first native slice, and export from
-//! Settings is the durable copy. See `docs/research/android/05-mobile-plan.md`.
+//! are not a user-visible folder in this first native slice. In-app export is
+//! web-only; Android users must copy notes elsewhere before uninstalling
+//! (issue #445). See `docs/research/android/05-mobile-plan.md`.
 //!
 //! Deliberately absent here: desktop tray/autostart/self-update and the shared
 //! native UI. Google authorization goes through Play services'

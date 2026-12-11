@@ -96,7 +96,7 @@ use crate::{DiskState, MenuTarget, Mode, State};
 const STRIP_W: f32 = 52.0;
 /// Horizontal page inset on a phone. The lanes use the same measure to stay
 /// inside the viewport when they wrap onto their own rows.
-const PHONE_BODY_PAD_X: f32 = 12.0;
+pub(crate) const PHONE_BODY_PAD_X: f32 = 12.0;
 /// Opacity of a card or lane while it is dragged (slice 6).
 const DRAGGED: f32 = 0.45;
 

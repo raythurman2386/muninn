@@ -126,7 +126,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "New vault",
         Key::SettingsVaultsAndroidTitle => "Vault storage on Android",
         Key::SettingsVaultsAndroidBody => {
-            "Your vault belongs to Muninn and stays private. It is not a folder in the Files app and is deleted when you uninstall the app. Export in Settings makes a durable copy."
+            "Your vault belongs to Muninn and stays private. It is not a folder in the Files app and is deleted when you uninstall the app. Copy your notes elsewhere before uninstalling."
         }
         Key::SettingsVaultsWebTitle => "Vault storage in this browser",
         Key::SettingsVaultsWebBody => {

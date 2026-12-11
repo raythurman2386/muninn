@@ -83,19 +83,26 @@ fn state_at(root: &Path, config: &Path, state_home: &Path) -> State {
     )
 }
 
-fn runtime(state: State) -> Runtime<State> {
-    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 2.0));
+fn runtime(state: State, width: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(state, view, (width, 780.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
     rt
 }
 
-fn fresh(tmp: &TempVault) -> (Runtime<State>, PathBuf, PathBuf) {
+fn fresh(tmp: &TempVault, width: f32) -> (Runtime<State>, PathBuf, PathBuf) {
     let config = unique_dir("config");
     let state_home = unique_dir("state");
-    let rt = runtime(state_at(tmp.path(), &config, &state_home));
+    let rt = runtime(state_at(tmp.path(), &config, &state_home), width);
     (rt, config, state_home)
+}
+
+/// A keyed element's laid-out rect, as Rune presented it.
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .0
 }
 
 fn frame(rt: &mut Runtime<State>) {
@@ -215,7 +222,7 @@ fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn the_files_plugin_value_picks_the_view() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
 
     show(&mut rt, "List");
     assert!(has(&rt, "kanban-list"), "list opens as a list");
@@ -240,7 +247,7 @@ fn the_files_plugin_value_picks_the_view() {
 #[test]
 fn list_and_table_show_the_same_lanes_and_cards() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
 
     show(&mut rt, "List");
     assert_eq!(
@@ -337,7 +344,7 @@ fn list_and_table_show_the_same_lanes_and_cards() {
 fn switching_views_keeps_every_byte_and_the_boards_cards() {
     let tmp = views_vault();
     let before = snapshot(tmp.path());
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "Board");
     assert!(has(&rt, "kanban-scroll"));
     settle(&mut rt);
@@ -381,7 +388,7 @@ fn switching_views_keeps_every_byte_and_the_boards_cards() {
 #[test]
 fn a_collapsed_lane_keeps_its_header_and_hides_its_cards() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "Collapsed");
     assert!(has(&rt, "kanban-list-lane-1-title"));
     assert_eq!(
@@ -407,7 +414,7 @@ fn a_collapsed_lane_keeps_its_header_and_hides_its_cards() {
 #[test]
 fn a_table_row_selects_its_card_and_its_link_opens_the_note() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "Table");
     settle(&mut rt);
     click(&mut rt, "kanban-table-0-0");
@@ -429,7 +436,7 @@ fn a_table_row_selects_its_card_and_its_link_opens_the_note() {
 fn the_checkbox_still_toggles_done_from_the_table() {
     let tmp = views_vault();
     let before = snapshot(tmp.path());
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "Table");
     settle(&mut rt);
     click(&mut rt, "kanban-card-0-0-mark");
@@ -443,7 +450,7 @@ fn the_checkbox_still_toggles_done_from_the_table() {
 #[test]
 fn an_empty_board_says_so_in_both_views() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "Empty");
     assert_eq!(
         text_of(&rt, "kanban-list-empty-text").as_deref(),
@@ -460,7 +467,7 @@ fn an_empty_board_says_so_in_both_views() {
 #[test]
 fn another_board_opens_in_its_own_view_and_the_switcher_is_not_saved() {
     let tmp = views_vault();
-    let (mut rt, config, state_home) = fresh(&tmp);
+    let (mut rt, config, state_home) = fresh(&tmp, 1180.0);
     show(&mut rt, "Board");
     click(&mut rt, "kanban-view-list");
     frame(&mut rt);
@@ -474,7 +481,7 @@ fn another_board_opens_in_its_own_view_and_the_switcher_is_not_saved() {
 
     // A restart forgets the switch too: Board.md is a board.
     drop(rt);
-    let rt = runtime(state_at(tmp.path(), &config, &state_home));
+    let rt = runtime(state_at(tmp.path(), &config, &state_home), 1180.0);
     assert_eq!(rt.state.mode, Mode::Kanban);
     assert!(has(&rt, "kanban-scroll"));
     assert!(!has(&rt, "kanban-list"));
@@ -509,7 +516,7 @@ fn lane_menu(rt: &mut Runtime<State>, lane: usize, action: &str) {
 #[test]
 fn a_list_card_menu_starts_editors_on_the_board() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "List");
     settle(&mut rt);
     click(&mut rt, "kanban-card-0-0");
@@ -539,7 +546,7 @@ fn a_list_card_menu_starts_editors_on_the_board() {
 #[test]
 fn a_list_lane_menu_starts_its_editors_on_the_board() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
 
     // Add card.
     show_view(&mut rt, "List", KanbanView::List);
@@ -572,7 +579,7 @@ fn a_list_lane_menu_starts_its_editors_on_the_board() {
 #[test]
 fn a_list_card_menu_add_date_switches_to_the_board_picker() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "List");
     settle(&mut rt);
     card_menu(&mut rt, "kanban-card-0-0-menu", "menu-add_date");
@@ -584,7 +591,7 @@ fn a_list_card_menu_add_date_switches_to_the_board_picker() {
 #[test]
 fn a_table_card_right_click_edits_on_the_board() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "Table");
     settle(&mut rt);
     card_menu(&mut rt, "kanban-table-0-0", "menu-edit");
@@ -597,7 +604,7 @@ fn a_table_card_right_click_edits_on_the_board() {
 fn switching_views_with_an_open_changed_editor_commits_it_and_writes_nothing() {
     let tmp = views_vault();
     let before = snapshot(tmp.path());
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "Board");
     settle(&mut rt);
     card_menu(&mut rt, "kanban-card-0-0-menu", "menu-edit");
@@ -627,7 +634,7 @@ fn switching_views_with_an_open_changed_editor_commits_it_and_writes_nothing() {
 #[test]
 fn find_marks_every_match_in_the_list_and_the_table() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "List");
     rt.key(command('f'));
     frame(&mut rt);
@@ -663,7 +670,7 @@ fn find_marks_every_match_in_the_list_and_the_table() {
 fn filters_and_tag_chips_work_in_the_list_and_the_table() {
     let tmp = views_vault();
     let before = snapshot(tmp.path());
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
 
     // List: the text filter hides the other lane's card.
     show(&mut rt, "List");
@@ -696,7 +703,7 @@ fn filters_and_tag_chips_work_in_the_list_and_the_table() {
 #[test]
 fn two_empty_lanes_get_their_own_table_keys() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "TwoEmpty");
     assert!(has(&rt, "kanban-table"));
     assert_eq!(
@@ -722,7 +729,7 @@ fn two_empty_lanes_get_their_own_table_keys() {
 #[test]
 fn the_list_and_table_draw_the_same_card_rows() {
     let tmp = views_vault();
-    let (mut rt, _, _) = fresh(&tmp);
+    let (mut rt, _, _) = fresh(&tmp, 1180.0);
     show(&mut rt, "List");
     let list = card_rows(&rt, "kanban-card-", "listitem");
     assert!(!list.is_empty(), "the list draws card rows");
@@ -745,4 +752,113 @@ fn the_list_and_table_draw_the_same_card_rows() {
     let list: Vec<String> = list.iter().map(|label| first_line(label)).collect();
     let table: Vec<String> = table.iter().map(|label| first_line(label)).collect();
     assert_eq!(table, list, "the same cards in the same order");
+}
+
+/// Issue #386: the table is a horizontal viewport whose rows name their own
+/// width. At a phone's 320–390 dp that width used to stay 1080, so the Card
+/// column began at x≈168 and ran past the right edge. Compact now sizes the
+/// table to the body and keeps only the columns a scanner needs — Card and
+/// Date — so the card and its text are wholly inside the window.
+#[test]
+fn the_table_keeps_the_card_and_its_text_inside_a_phone() {
+    for width in [320.0, 360.0, 390.0] {
+        let tmp = views_vault();
+        let (mut rt, _, _) = fresh(&tmp, width);
+        show(&mut rt, "Table");
+        settle(&mut rt);
+
+        let table = rect(&rt, "kanban-table");
+        assert!(
+            (table[2] - (width - 24.0)).abs() < 1.0,
+            "the table fills the padded body at {width}: {table:?}"
+        );
+        // The compact columns are Card and Date, in that order.
+        assert!(has(&rt, "kanban-table-head-card"), "card header at {width}");
+        let card_head = rect(&rt, "kanban-table-head-card");
+        let date_head = rect(&rt, "kanban-table-head-date");
+        assert!(
+            card_head[0] < date_head[0],
+            "Card comes before Date at {width}: {card_head:?} {date_head:?}"
+        );
+        for key in [
+            "kanban-table-head-lane",
+            "kanban-table-head-tags",
+            "kanban-table-head-progress",
+        ] {
+            assert!(!has(&rt, key), "{key} is dropped at {width}");
+        }
+        for key in [
+            "kanban-table-0-0-lane",
+            "kanban-table-0-0-tags",
+            "kanban-table-0-0-progress",
+        ] {
+            assert!(!has(&rt, key), "{key} is dropped at {width}");
+        }
+        assert!(has(&rt, "kanban-table-0-0-date"), "date stays at {width}");
+
+        let card = rect(&rt, "kanban-table-0-0");
+        assert!(
+            card[0] >= 0.0 && card[0] + card[2] <= width + 0.5,
+            "the card row is inside the {width} dp window: {card:?}"
+        );
+        let text = rect(&rt, "kanban-table-0-0-text");
+        assert!(
+            text[0] >= 0.0 && text[0] + text[2] <= width + 0.5,
+            "the card text is inside the {width} dp window: {text:?}"
+        );
+        assert!(
+            text[2] >= 60.0,
+            "the card text keeps a readable width at {width}: {text:?}"
+        );
+        let date = rect(&rt, "kanban-table-0-0-date");
+        assert!(
+            date[0] + date[2] <= width + 0.5,
+            "the date is inside the {width} dp window: {date:?}"
+        );
+        assert!(
+            text_of(&rt, "kanban-table-0-0-text").is_some_and(|text| text.contains("Write")),
+            "the card still draws its text at {width}"
+        );
+    }
+}
+
+/// The phone branch must not leak into the desktop and tablet tables: 840 and
+/// 1180 keep the original five columns at the original widths.
+#[test]
+fn the_desktop_table_columns_are_unchanged_at_840_and_1180() {
+    for width in [840.0, 1180.0] {
+        let tmp = views_vault();
+        let (mut rt, _, _) = fresh(&tmp, width);
+        show(&mut rt, "Table");
+        settle(&mut rt);
+
+        let table = rect(&rt, "kanban-table");
+        assert!(
+            (table[2] - 1080.0).abs() < 0.5,
+            "the desktop table keeps TABLE_W at {width}: {table:?}"
+        );
+        for (key, column) in [
+            ("kanban-table-head-lane", 150.0),
+            ("kanban-table-head-date", 150.0),
+            ("kanban-table-head-tags", 180.0),
+            ("kanban-table-head-progress", 76.0),
+        ] {
+            let cell = rect(&rt, key);
+            assert!(
+                (cell[2] - column).abs() < 0.5,
+                "{key} keeps its {column} pt width at {width}: {cell:?}"
+            );
+        }
+        assert!(has(&rt, "kanban-table-0-0-lane"), "lane at {width}");
+        assert!(has(&rt, "kanban-table-0-0-date"), "date at {width}");
+        assert!(has(&rt, "kanban-table-0-0-tag-0"), "tags at {width}");
+        assert!(has(&rt, "kanban-table-0-0-progress"), "progress at {width}");
+        // Same content origin inside the table at both widths: only the empty
+        // right side of the viewport differs, so the cards have not shifted.
+        let offset = rect(&rt, "kanban-table-head-card")[0] - table[0];
+        assert!(
+            (offset - 168.0).abs() < 1.0,
+            "the card column keeps its offset from the table at {width}: {offset}"
+        );
+    }
 }

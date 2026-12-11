@@ -194,6 +194,7 @@ impl State {
         self.phone_drawer = !self.phone_drawer;
         if !self.phone_drawer {
             self.release_sidebar_fields();
+            self.clear_drawer_search();
         }
     }
 
@@ -225,6 +226,7 @@ impl State {
         if self.phone_drawer {
             self.phone_drawer = false;
             self.release_sidebar_fields();
+            self.clear_drawer_search();
         }
     }
 

@@ -11,7 +11,10 @@
 //!   lane says so.
 //! - **Table** draws a header row (Lane, Card, Date, Tags, Progress) and one
 //!   row per card, grouped by lane in file order, in a viewport that scrolls
-//!   both ways. A card's multi-line text is flattened to one line.
+//!   both ways. A card's multi-line text is flattened to one line. On a phone
+//!   the table keeps only Card and Date and fits the window; Lane names the
+//!   grouping the rows are already in, and Tags and Progress stay on the Board
+//!   and List, so the Card column is never pushed off-screen.
 //!
 //! Neither view writes: the card's checkbox (toggle done, Cmd/Ctrl-click to
 //! archive), its menu, its links and a tag chip's filter work as on the board,
@@ -58,6 +61,71 @@ const PROGRESS_COL: f32 = 76.0;
 /// squeezing the card column away. A horizontal viewport lays content at its
 /// natural width, so every row names this width rather than `w_full`.
 const TABLE_W: f32 = 1080.0;
+/// Compact table: the date column only, next to the card. The lane column
+/// repeats the grouping the rows are already built under (and the card label
+/// still names the lane), while Tags and Progress are secondary card views
+/// that the Board and List keep. At 320–390 dp this leaves the card the
+/// readable share of the window instead of clipping it behind a sideways
+/// scroll. A floor keeps a degenerate window from collapsing the columns.
+const COMPACT_DATE_COL: f32 = 72.0;
+const COMPACT_MIN_W: f32 = 200.0;
+
+/// The columns one table frame draws, resolved from the window. Desktop keeps
+/// the original five-column table; compact drops Lane, Tags and Progress so
+/// the Card column fits inside the window rather than past its right edge.
+#[derive(Clone, Copy, Debug)]
+struct TableLayout {
+    width: f32,
+    lane: Option<f32>,
+    date: Option<f32>,
+    tags: Option<f32>,
+    progress: Option<f32>,
+}
+
+impl TableLayout {
+    fn for_state(s: &State) -> Self {
+        if !s.compact() {
+            return Self {
+                width: TABLE_W,
+                lane: Some(LANE_COL),
+                date: Some(DATE_COL),
+                tags: Some(TAGS_COL),
+                progress: Some(PROGRESS_COL),
+            };
+        }
+        // The root pads the system's side insets and `kanban-body` pads
+        // `PHONE_BODY_PAD_X`; what is left is the width the table may use.
+        let safe = s.safe_area.get();
+        let width =
+            (s.window_width.get() - safe[1] - safe[3] - crate::kanban_view::PHONE_BODY_PAD_X * 2.0)
+                .max(COMPACT_MIN_W);
+        Self {
+            width,
+            lane: None,
+            date: Some(COMPACT_DATE_COL),
+            tags: None,
+            progress: None,
+        }
+    }
+
+    /// The memo key: a lane group drawn at another width or with another set
+    /// of columns must be built again.
+    fn key(self) -> u64 {
+        use std::hash::{Hash, Hasher};
+
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for value in [
+            Some(self.width),
+            self.lane,
+            self.date,
+            self.tags,
+            self.progress,
+        ] {
+            value.unwrap_or(-1.0).to_bits().hash(&mut h);
+        }
+        h.finish()
+    }
+}
 
 /// How a card row is marked: Find's current or other match, the selection, or
 /// nothing. The board's precedence: the current match, then any match, then
@@ -102,6 +170,7 @@ struct Context {
     today: CivilDate,
     tags: TagSettings,
     metadata: MetadataSettings,
+    table: TableLayout,
 }
 
 impl Context {
@@ -112,6 +181,7 @@ impl Context {
             today: crate::kanban_dates::local_today(),
             tags: s.kanban_tag_settings(),
             metadata: s.kanban_metadata_settings(),
+            table: TableLayout::for_state(s),
         }
     }
 }
@@ -416,7 +486,8 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
     let filter_hash = s.kanban_filter_hash();
     let find_hash = s.kanban_find_hash();
     let kit = crate::omarchy::kit_id(s, k.dark);
-    let mut rows = vec![table_head(k)];
+    let layout = ctx.table;
+    let mut rows = vec![table_head(k, layout)];
     for (i, lane) in board.lanes().iter().enumerate() {
         // A lane with its card menu open is built every frame, as on the board.
         if s.menu.as_ref().and_then(|menu| menu.target.lane()) == Some(i) {
@@ -436,6 +507,7 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
                 card_key,
                 filter_hash,
                 find_hash,
+                layout.key(),
                 rune_kit::math::version(&key),
             ),
             move || rune_kit::math::collect(&key, || table_lane_group(s, k, &lane_ctx, i, lane)),
@@ -451,7 +523,7 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
     } else {
         col()
             .key("kanban-table")
-            .w(TABLE_W)
+            .w(layout.width)
             .gap(0.0)
             .role("table")
             .label(t(TextKey::KanbanViewCardsByLane))
@@ -478,7 +550,7 @@ fn table_lane_group(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) ->
     table_lane_rows(s, k, ctx, i, lane, &mut rows);
     col()
         .key(format!("kanban-table-group-{i}"))
-        .w(TABLE_W)
+        .w(ctx.table.width)
         .gap(0.0)
         .children(rows)
 }
@@ -499,6 +571,7 @@ fn table_lane_rows(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane, row
             lane,
             collapsed_cards(lane.cards().len()),
             None,
+            ctx.table,
         ));
         return;
     }
@@ -514,6 +587,7 @@ fn table_lane_rows(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane, row
                 t(TextKey::KanbanViewNoCards).to_owned()
             },
             Some("empty"),
+            ctx.table,
         ));
         return;
     }
@@ -523,52 +597,61 @@ fn table_lane_rows(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane, row
 }
 
 /// The table's header: one label per column.
-fn table_head(k: &Kit) -> El {
-    row()
+fn table_head(k: &Kit, layout: TableLayout) -> El {
+    let mut head = row()
         .key("kanban-table-head")
-        .w(TABLE_W)
+        .w(layout.width)
         .h(32.0)
         .px(10.0)
         .gap(8.0)
         .center_y()
         .fill(k.c.layer_01)
         .role("row")
-        .label(t(TextKey::KanbanViewColumns))
-        .child(cell(
+        .label(t(TextKey::KanbanViewColumns));
+    if let Some(width) = layout.lane {
+        head = head.child(cell(
             k,
             "kanban-table-head-lane",
             t(TextKey::KanbanViewColumnLane),
-            LANE_COL,
-        ))
-        .child(
-            text(t(TextKey::KanbanViewColumnCard))
-                .key("kanban-table-head-card")
-                .font(crate::view::caption(k))
-                .color(k.c.text_muted)
-                .grow(1.0)
-                .min_w(0.0)
-                .role("columnheader")
-                .label(t(TextKey::KanbanViewColumnCard))
-                .selectable(true),
-        )
-        .child(cell(
+            width,
+        ));
+    }
+    head = head.child(
+        text(t(TextKey::KanbanViewColumnCard))
+            .key("kanban-table-head-card")
+            .font(crate::view::caption(k))
+            .color(k.c.text_muted)
+            .grow(1.0)
+            .min_w(0.0)
+            .role("columnheader")
+            .label(t(TextKey::KanbanViewColumnCard))
+            .selectable(true),
+    );
+    if let Some(width) = layout.date {
+        head = head.child(cell(
             k,
             "kanban-table-head-date",
             t(TextKey::KanbanViewColumnDate),
-            DATE_COL,
-        ))
-        .child(cell(
+            width,
+        ));
+    }
+    if let Some(width) = layout.tags {
+        head = head.child(cell(
             k,
             "kanban-table-head-tags",
             t(TextKey::KanbanViewColumnTags),
-            TAGS_COL,
-        ))
-        .child(cell(
+            width,
+        ));
+    }
+    if let Some(width) = layout.progress {
+        head = head.child(cell(
             k,
             "kanban-table-head-progress",
             t(TextKey::KanbanViewColumnProgress),
-            PROGRESS_COL,
-        ))
+            width,
+        ));
+    }
+    head
 }
 
 /// A fixed-width header label.
@@ -659,9 +742,10 @@ fn table_row(
             s.compact(),
         ));
     }
-    row()
+    let layout = ctx.table;
+    let mut el = row()
         .key(format!("kanban-table-{i}-{j}"))
-        .w(TABLE_W)
+        .w(layout.width)
         .min_h(38.0)
         .px(10.0)
         .gap(8.0)
@@ -711,43 +795,52 @@ fn table_row(
             }
         })
         .on_press(move |s: &mut State| s.select_kanban_card(i, j))
-        .on_secondary_press(move |s: &mut State, _, _| s.open_card_menu(i, j))
-        .child(
+        .on_secondary_press(move |s: &mut State, _, _| s.open_card_menu(i, j));
+    if let Some(width) = layout.lane {
+        el = el.child(
             text(lane.title().to_owned())
                 .key(format!("kanban-table-{i}-{j}-lane"))
                 .font(k.ty.ui_compact)
                 .color(k.c.text_muted)
-                .w(LANE_COL)
+                .w(width)
                 .truncate()
                 .selectable(true),
-        )
-        .child(card_cell)
-        .child(
+        );
+    }
+    el = el.child(card_cell);
+    if let Some(width) = layout.date {
+        el = el.child(
             text(date)
                 .key(format!("kanban-table-{i}-{j}-date"))
                 .font(crate::view::caption(k))
                 .color(k.c.text_faint)
-                .w(DATE_COL)
+                .w(width)
                 .truncate()
                 .selectable(true),
-        )
-        .child(crate::kanban_tags::tag_chips(
+        );
+    }
+    if let Some(width) = layout.tags {
+        el = el.child(crate::kanban_tags::tag_chips(
             k,
             &found,
             i,
             j,
             "kanban-table",
-            Some(TAGS_COL),
-        ))
-        .child(
+            Some(width),
+        ));
+    }
+    if let Some(width) = layout.progress {
+        el = el.child(
             text(progress)
                 .key(format!("kanban-table-{i}-{j}-progress"))
                 .font(crate::view::caption(k))
                 .color(k.c.text_faint)
-                .w(PROGRESS_COL)
+                .w(width)
                 .truncate()
                 .selectable(true),
-        )
+        );
+    }
+    el
 }
 
 /// A lane with no rows: its name and a reason, in the table's columns.
@@ -757,37 +850,54 @@ fn table_lane_note(
     lane: &Lane,
     words: String,
     suffix: Option<&'static str>,
+    layout: TableLayout,
 ) -> El {
-    row()
+    let mut el = row()
         .key(format!("kanban-table-lane-{i}"))
-        .w(TABLE_W)
+        .w(layout.width)
         .min_h(32.0)
         .px(10.0)
         .gap(8.0)
         .center_y()
-        .fill(k.c.layer_01)
-        .child(
+        .fill(k.c.layer_01);
+    if let Some(width) = layout.lane {
+        el = el.child(
             text(lane.title().to_owned())
                 .key(format!("kanban-table-lane-{i}-title"))
                 .font(k.ty.ui_compact)
                 .color(k.c.text_muted)
-                .w(LANE_COL)
+                .w(width)
                 .truncate()
                 .selectable(true),
-        )
-        .child(
-            text(words)
-                // A lane's own key: two empty lanes are two rows.
-                .key(format!(
-                    "kanban-table-lane-{i}-{}",
-                    suffix.unwrap_or("note")
-                ))
-                .font(crate::view::caption(k))
-                .color(k.c.text_faint)
-                .grow(1.0)
+        );
+    } else {
+        // Compact drops the Lane column, but an empty or collapsed lane still
+        // needs its name: it leads the note in the Card column instead.
+        el = el.child(
+            text(lane.title().to_owned())
+                .key(format!("kanban-table-lane-{i}-title"))
+                .font(k.ty.ui_compact)
+                .color(k.c.text_muted)
+                .shrink()
+                .min_w(0.0)
                 .truncate()
                 .selectable(true),
-        )
+        );
+    }
+    el.child(
+        text(words)
+            // A lane's own key: two empty lanes are two rows.
+            .key(format!(
+                "kanban-table-lane-{i}-{}",
+                suffix.unwrap_or("note")
+            ))
+            .font(crate::view::caption(k))
+            .color(k.c.text_faint)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate()
+            .selectable(true),
+    )
 }
 
 /// A lane's cards are empty (or the filter hides them all).

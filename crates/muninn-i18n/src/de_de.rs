@@ -151,7 +151,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Neuer Tresor",
         Key::SettingsVaultsAndroidTitle => "Tresorspeicher unter Android",
         Key::SettingsVaultsAndroidBody => {
-            "Ihr Tresor gehört zu Muninn und bleibt privat. Er ist kein Ordner in der Dateien-App und wird beim Deinstallieren der App gelöscht. Exportieren in den Einstellungen erstellt eine dauerhafte Kopie."
+            "Ihr Tresor gehört zu Muninn und bleibt privat. Er ist kein Ordner in der Dateien-App und wird beim Deinstallieren der App gelöscht. Kopieren Sie Ihre Notizen vor der Deinstallation an einen anderen Ort."
         }
         Key::SettingsVaultsWebTitle => "Tresorspeicher in diesem Browser",
         Key::SettingsVaultsWebBody => {
