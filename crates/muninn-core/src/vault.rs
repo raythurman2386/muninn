@@ -2199,10 +2199,13 @@ fn walkable_source_rel(rel: &str) -> bool {
 ///
 /// The one rule for every stored vault path: Windows separators never leak into
 /// a `rel`, and a file outside the vault has no vault path at all.
-pub(crate) fn rel_path(path: &Path, root: &Path) -> Option<String> {
-    path.strip_prefix(root)
-        .ok()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
+pub fn rel_path(path: &Path, root: &Path) -> Option<String> {
+    path.strip_prefix(root).ok().map(slash_path)
+}
+
+/// A path rendered with `/` separators on every platform.
+pub fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 /// Case-insensitive path order, then exact, so scans are deterministic.
