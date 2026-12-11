@@ -6338,7 +6338,11 @@ fn preview(s: &State, k: &Kit) -> El {
     // (link rewriting changes byte lengths), matching `Markdown::block_keys`.
     let block_keys = heading_keys(&source);
     let accent = k.c.text_accent;
-    let key = format!("preview-{id}");
+    // Note ids are positional and are renumbered on a vault reload or switch.
+    // Include the vault-relative path so `preview-0` from another vault or a
+    // different test cannot reuse a cached tree with the wrong source.
+    let rel = s.vault.notes.get(id).map_or("", |note| note.rel.as_str());
+    let key = format!("preview-{id}-{rel}");
     // Palette identity in the memo version: a theme switch rebuilds the styled
     // preview. The math version moves only when a render this preview waited on
     // finished, so a completed equation replaces its source without rebuilding
