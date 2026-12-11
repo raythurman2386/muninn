@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, row, spacer, text};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle, col, row, spacer, text};
 use rune_kit::Kit;
 
 use muninn_core::VaultFile;
@@ -169,31 +169,17 @@ fn row_slug(rel: &str) -> String {
     slug.trim_matches('-').to_owned()
 }
 
+/// The most rows the page builds. A vault with more files still says how many
+/// there are, but only the first page-length is a row, so a huge vault cannot
+/// spend a commit on an unbounded list.
+const VAULT_INDEX_LIMIT: usize = 1000;
+
 /// The page: a header with the file count and Refresh/Close, then one row per
 /// cached file. Rows are 40 pt on desktop and 48 pt on compact, and every row
 /// is a focusable button with the full path as its secondary line.
 pub(crate) fn vault_index_panel(s: &State, k: &Kit) -> El {
     let compact = s.compact();
     let pad = s.spaced(if compact { 16.0 } else { 28.0 });
-    let mut list = col()
-        .key("vault-index-list")
-        .w_full()
-        .min_w(0.0)
-        .gap(s.spaced(2.0))
-        .pb(s.spaced(24.0))
-        .role("list");
-    if s.vault_index_rows.is_empty() {
-        list = list.child(
-            text(t(TextKey::VaultIndexEmpty))
-                .key("vault-index-empty")
-                .font(k.ty.ui_compact)
-                .color(k.c.text_muted)
-                .padding(s.spaced(8.0)),
-        );
-    }
-    for (index, entry) in s.vault_index_rows.iter().enumerate() {
-        list = list.child(vault_index_row(s, k, index, entry));
-    }
     col()
         .key("vault-index-panel")
         .w_full()
@@ -212,23 +198,74 @@ pub(crate) fn vault_index_panel(s: &State, k: &Kit) -> El {
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(
-                    col()
-                        .key("vault-index-body")
-                        .w_full()
-                        .min_w(0.0)
-                        .px(pad)
-                        .pt(s.spaced(if compact { 12.0 } else { 16.0 }))
-                        .gap(s.spaced(if compact { 10.0 } else { 12.0 }))
-                        .child(
-                            text(t(TextKey::VaultIndexSubtitle))
-                                .key("vault-index-subtitle")
-                                .font(caption(k))
-                                .color(k.c.text_faint),
-                        )
-                        .child(list),
-                ),
+                .child(vault_index_body(s, k, pad)),
         )
+}
+
+fn vault_index_body(s: &State, k: &Kit, pad: f32) -> El {
+    let compact = s.compact();
+    let total = s.vault_index_rows.len();
+    let mut body = col()
+        .key("vault-index-body")
+        .w_full()
+        .min_w(0.0)
+        .px(pad)
+        .pt(s.spaced(if compact { 12.0 } else { 16.0 }))
+        .gap(s.spaced(if compact { 10.0 } else { 12.0 }))
+        .child(
+            text(t(TextKey::VaultIndexSubtitle))
+                .key("vault-index-subtitle")
+                .font(caption(k))
+                .color(k.c.text_faint),
+        );
+    if total > VAULT_INDEX_LIMIT {
+        body = body.child(vault_index_limited(k, total));
+    }
+    body.child(vault_index_list(s, k))
+}
+
+/// The notice above the list when the vault has more files than the page
+/// builds.
+fn vault_index_limited(k: &Kit, total: usize) -> El {
+    text(format!(
+        "{} {}",
+        t(TextKey::VaultIndexLimited),
+        muninn_i18n::files(total)
+    ))
+    .key("vault-index-limited")
+    .font(caption(k))
+    .color(k.c.text_faint)
+}
+
+/// The row list: empty, or a windowed list capped at [`VAULT_INDEX_LIMIT`].
+fn vault_index_list(s: &State, k: &Kit) -> El {
+    let compact = s.compact();
+    let shown = s.vault_index_rows.len().min(VAULT_INDEX_LIMIT);
+    let list = col()
+        .key("vault-index-list")
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(2.0))
+        .pb(s.spaced(24.0))
+        .role("list");
+    if shown == 0 {
+        return list.child(
+            text(t(TextKey::VaultIndexEmpty))
+                .key("vault-index-empty")
+                .font(k.ty.ui_compact)
+                .color(k.c.text_muted)
+                .padding(s.spaced(8.0)),
+        );
+    }
+    // Layout builds only the rows in the mounted window, so a long vault costs
+    // a key per row and the visible rows, not one element per file per commit.
+    let row_kit = k.clone();
+    list.growth(GrowthSpec::default()).virtual_rows(
+        shown,
+        if compact { 50.0 } else { 42.0 },
+        |s: &State, index| s.vault_index_rows[index].key.as_str().into(),
+        move |s: &State, index| vault_index_row(s, &row_kit, index, &s.vault_index_rows[index]),
+    )
 }
 
 fn vault_index_header(s: &State, k: &Kit) -> El {

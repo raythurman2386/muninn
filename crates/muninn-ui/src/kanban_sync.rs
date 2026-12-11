@@ -34,7 +34,6 @@
 //!   the reason and Save copy on the page.
 
 use std::io;
-use std::path::Path;
 use std::time::Duration;
 
 use muninn_core::Kanban;
@@ -570,7 +569,8 @@ impl State {
             shown.status = BoardStatus::Failed(kanban_could_not_save_copy(e));
             return false;
         }
-        let new = rel_of(&root, &copy);
+        let new =
+            muninn_core::rel_path(&copy, &root).unwrap_or_else(|| muninn_core::slash_path(&copy));
         let old = std::mem::replace(&mut shown.rel, new.clone());
         shown.saved = board.source().to_owned();
         shown.disk = file_state(&copy);
@@ -714,12 +714,4 @@ impl State {
             self.conflict = None;
         }
     }
-}
-
-/// `path`'s vault-relative form with `/` separators.
-fn rel_of(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }

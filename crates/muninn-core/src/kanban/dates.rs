@@ -371,23 +371,7 @@ pub fn format_date_with_names(date: CivilDate, format: &str, names: &DateWords) 
 }
 
 fn format_date_table<T: NameTable>(date: CivilDate, format: &str, names: &T) -> String {
-    let mut out = String::new();
-    let mut rest = format;
-    while let Some(ch) = rest.chars().next() {
-        if let Some((literal, used)) = literal_escape(rest) {
-            out.push_str(literal);
-            rest = &rest[used..];
-            continue;
-        }
-        if let Some((text, used)) = date_token(date, rest, names) {
-            out.push_str(&text);
-            rest = &rest[used..];
-        } else {
-            out.push(ch);
-            rest = &rest[ch.len_utf8()..];
-        }
-    }
-    out
+    format_table(format, names, |rest, names| date_token(date, rest, names))
 }
 
 /// A time in the same token language, in the **file** language (English
@@ -425,6 +409,18 @@ pub fn format_time_with_names(time: CivilTime, format: &str, names: &DateWords) 
 }
 
 fn format_time_table<T: NameTable>(time: CivilTime, format: &str, names: &T) -> String {
+    format_table(format, names, |rest, names| time_token(time, rest, names))
+}
+
+/// Walk a format string once, handing each token position to `token`.
+///
+/// `[literal]` escapes and unknown characters pass through verbatim; only the
+/// token reader differs between dates and times.
+fn format_table<T, F>(format: &str, names: &T, token: F) -> String
+where
+    T: NameTable,
+    F: Fn(&str, &T) -> Option<(String, usize)>,
+{
     let mut out = String::new();
     let mut rest = format;
     while let Some(ch) = rest.chars().next() {
@@ -433,7 +429,7 @@ fn format_time_table<T: NameTable>(time: CivilTime, format: &str, names: &T) -> 
             rest = &rest[used..];
             continue;
         }
-        if let Some((text, used)) = time_token(time, rest, names) {
+        if let Some((text, used)) = token(rest, names) {
             out.push_str(&text);
             rest = &rest[used..];
         } else {

@@ -983,6 +983,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultIndexRefresh => "Atualizar",
         Key::VaultIndexOpenFile => "Abrir arquivo",
         Key::VaultIndexCannotOpen => "Não é possível abrir este arquivo neste dispositivo",
+        Key::VaultIndexLimited => "Mostrando os primeiros 1000 de",
         Key::SettingsSection => "Seção de configurações",
         Key::SettingsAutosave => "Salvamento automático",
         Key::SettingsDiagnostics => "Diagnóstico",

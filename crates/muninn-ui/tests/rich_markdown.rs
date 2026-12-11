@@ -218,7 +218,8 @@ fn inline_math_completes_and_its_row_rebuilds() {
     let tmp = TempVault::new(&[("Inline.md", INLINE)]);
     let mut rt = runtime(&tmp, "Inline.md", ThemeMode::Light);
     let id = rt.state.selected.expect("a note is open");
-    let key = format!("preview-{id}");
+    let rel = rt.state.vault.notes[id].rel.as_str();
+    let key = format!("preview-{id}-{rel}");
     wait_for(&mut rt, "the inline equation render", |_| {
         rune_kit::math::version(&key) > 0
     });
