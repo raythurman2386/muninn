@@ -6,15 +6,22 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-11
+
 ### Added
 
 - **Interface density:** Settings › Appearance now offers Compact, Comfortable and Spacious spacing. The choice is persisted per install and translated in all five locales.
-- **Insert date and time:** Shift+Command+D and Shift+Command+T write today's date or the current time at the caret. Settings › Editor sets each format and optional weekday and month names, with the app language as the fallback.
-- **Vault index:** the command palette opens a read-only page listing every file in the vault, with each filename clickable and its full folder path beside it. Notes, boards and attachments are included, with Refresh and automatic rebuilds on vault changes.
+- **Insert date and time:** Shift+Command+D and Shift+Command+T write today's date or the current time at the caret. Settings › Editor sets each format and optional weekday and month names, with the app language as the fallback. The palette commands work on every platform.
+- **Vault index:** the command palette opens a read-only page listing every file in the vault, with each filename clickable and its full folder path beside it. Notes, boards and attachments are included, with Refresh and automatic rebuilds on vault changes. Very large vaults show the first 1000 files with a notice.
 
 ### Fixed
 
-- **Reduced-motion graph:** the graph now settles before it is drawn instead of staying on its overlapping seed spiral. The identical layout steps run in quiet batches, the window wakes until it lands, and the drawn cards keep their spacing.
+- **Reduced-motion graph:** the graph now settles before it is drawn instead of staying on its overlapping seed spiral. Quiet settling is batched by node count so large vaults stay responsive, the window wakes until the layout lands, and a renamed note reheats its node.
+- **Phone chrome:** the drawer title is readable in the light theme, and collapsed Kanban lane titles truncate instead of wrapping mid-word.
+- **Vault index review:** Refresh reloads by path with chunked scanning for large vaults, file rows are honest on hosts without an external opener, F2 and Delete no longer act on a hidden note, and creating or navigating to a note closes the page.
+- **Date insert review:** palette commands require a note mode, web uses the browser clock when no app clock is registered, and browser-global chords are dropped on web.
+- **Preview memos:** keyed by note path as well as id, so a vault reload cannot reuse a cached preview with the wrong source.
+- **CI:** AppImage tool and runtime downloads retry transient failures, and rich Markdown tests no longer share a memo cache across cases.
 
 ## [0.17.1] - 2026-12-10
 
