@@ -167,6 +167,16 @@ fn key_and_settle(rt: &mut Runtime<State>, key: KeyEvent) {
     }
 }
 
+fn type_text(rt: &mut Runtime<State>, text: &str) {
+    for ch in text.chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 #[test]
 fn phone_shell_hides_the_desktop_sidebar_and_shows_a_bottom_bar() {
     let (_vault, rt) = runtime((390.0, 780.0));
@@ -322,13 +332,7 @@ fn opening_a_search_result_from_the_drawer_closes_it() {
     let (_vault, mut rt) = runtime((390.0, 780.0));
     open_drawer(&mut rt);
     click(&mut rt, "search-box");
-    for ch in "Alpha".chars() {
-        rt.key(KeyEvent {
-            key: Key::Text(ch.to_string()),
-            mods: Mods::default(),
-        });
-        rt.frame(1.0 / 60.0);
-    }
+    type_text(&mut rt, "Alpha");
     rt.key(KeyEvent {
         key: Key::Enter,
         mods: Mods::default(),
@@ -582,6 +586,90 @@ fn escape_closes_the_phone_drawer() {
         },
     );
     assert_drawer_closed(&rt);
+}
+
+/// The drawer's search belongs to the phone surface: Escape closes it and the
+/// typed filter must not greet the next open. Android Back routes through the
+/// same Escape path (`RuneView.handleBack`).
+#[test]
+fn closing_the_drawer_drops_the_typed_filter() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    click(&mut rt, "search-box");
+    type_text(&mut rt, "Board");
+    assert_eq!(rt.state.search.text, "Board", "the drawer filters as typed");
+    assert_eq!(rt.state.sidebar_notes().len(), 1, "only Board matches");
+
+    // The first Escape gives the field back; the second dismisses the drawer.
+    key_and_settle(
+        &mut rt,
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        },
+    );
+    key_and_settle(
+        &mut rt,
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        },
+    );
+    assert_drawer_closed(&rt);
+    assert_eq!(
+        rt.state.search.text, "",
+        "the closed drawer dropped its filter"
+    );
+
+    open_drawer(&mut rt);
+    assert_eq!(
+        rt.state.search.text, "",
+        "reopening starts from an empty search"
+    );
+    assert_eq!(
+        rt.state.sidebar_notes().len(),
+        rt.state.vault.notes.len(),
+        "every note is listed again"
+    );
+}
+
+#[test]
+fn the_close_control_also_drops_the_typed_filter() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    open_drawer(&mut rt);
+    click(&mut rt, "search-box");
+    type_text(&mut rt, "Beta");
+    assert_eq!(rt.state.search.text, "Beta");
+    click(&mut rt, "phone-drawer-close");
+    assert_drawer_closed(&rt);
+    assert_eq!(rt.state.search.text, "", "the drawer dropped its filter");
+}
+
+/// Desktop keeps the sidebar's ordinary search through Escape: only the phone
+/// drawer is a surface whose dismissal resets its filter.
+#[test]
+fn desktop_escape_keeps_the_sidebar_search() {
+    let (_vault, mut rt) = runtime((1180.0, 780.0));
+    click(&mut rt, "search-box");
+    type_text(&mut rt, "Alpha");
+    assert_eq!(rt.state.search.text, "Alpha");
+    key_and_settle(
+        &mut rt,
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        },
+    );
+    assert!(!rt.state.search.focused, "Escape releases the field");
+    assert_eq!(
+        rt.state.search.text, "Alpha",
+        "desktop keeps the sidebar query"
+    );
+    assert_eq!(
+        rt.state.sidebar_notes().len(),
+        1,
+        "the filter still applies"
+    );
 }
 
 #[test]

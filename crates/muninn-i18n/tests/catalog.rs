@@ -67,6 +67,43 @@ fn file_format_tokens_stay_english() {
     }
 }
 
+/// Android has no export: the export hooks are web-only (`vault_transfer.rs`,
+/// `web_transfer.rs`), so the settings storage note must not promise an export
+/// inside Settings. It still has to name the loss on uninstall and tell the
+/// user to copy the notes elsewhere first, in every shipped language.
+#[test]
+fn the_android_vault_note_never_promises_an_in_app_export() {
+    // Lowercase stems per catalog: the word that marks the uninstall loss, and
+    // the verb in the replacement sentence that sends the user to a copy.
+    const COPY_BEFORE_UNINSTALL: &[(&str, &str, &str)] = &[
+        ("en-US", "uninstall", "copy"),
+        ("de-DE", "deinstall", "kopieren"),
+        ("es-ES", "desinstal", "copia"),
+        ("fr-FR", "désinstall", "copiez"),
+        ("pt-BR", "desinstal", "copie"),
+    ];
+    for &(tag, uninstall, copy) in COPY_BEFORE_UNINSTALL {
+        let lang = Lang::SHIPPED
+            .iter()
+            .copied()
+            .find(|lang| lang.tag() == tag)
+            .expect("the table names a shipped language");
+        let text = t_in(lang, Key::SettingsVaultsAndroidBody).to_lowercase();
+        assert!(
+            !text.contains("export"),
+            "{tag} still points Android users at an in-app export: {text:?}"
+        );
+        assert!(
+            text.contains(uninstall),
+            "{tag} no longer mentions the uninstall loss: {text:?}"
+        );
+        assert!(
+            text.contains(copy),
+            "{tag} does not tell the user to copy the notes elsewhere first: {text:?}"
+        );
+    }
+}
+
 #[test]
 fn ids_are_unique_and_dotted() {
     let mut seen = BTreeSet::new();

@@ -152,7 +152,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Novo cofre",
         Key::SettingsVaultsAndroidTitle => "Armazenamento do cofre no Android",
         Key::SettingsVaultsAndroidBody => {
-            "Seu cofre pertence ao Muninn e é privado. Ele não é uma pasta visível no aplicativo Arquivos e é excluído quando você desinstala o aplicativo. Exportar nas Configurações cria uma cópia durável."
+            "Seu cofre pertence ao Muninn e é privado. Ele não é uma pasta visível no aplicativo Arquivos e é excluído quando você desinstala o aplicativo. Copie suas notas para outro lugar antes de desinstalar."
         }
         Key::SettingsVaultsWebTitle => "Armazenamento do cofre neste navegador",
         Key::SettingsVaultsWebBody => {

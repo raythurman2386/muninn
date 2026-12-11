@@ -159,7 +159,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nouveau coffre",
         Key::SettingsVaultsAndroidTitle => "Stockage du coffre sur Android",
         Key::SettingsVaultsAndroidBody => {
-            "Votre coffre est stocké dans l’espace privé de Muninn. Il n’apparaît pas comme un dossier dans l’application Fichiers et il est supprimé à la désinstallation. Exporter dans Réglages crée une copie durable."
+            "Votre coffre est stocké dans l’espace privé de Muninn. Il n’apparaît pas comme un dossier dans l’application Fichiers et il est supprimé à la désinstallation. Copiez vos notes ailleurs avant de désinstaller."
         }
         Key::SettingsVaultsWebTitle => "Stockage du coffre dans ce navigateur",
         Key::SettingsVaultsWebBody => {
