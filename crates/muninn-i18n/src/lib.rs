@@ -182,6 +182,20 @@ impl Lang {
         }
     }
 
+    /// Whether the language reads right to left.
+    ///
+    /// This is the direction seam for Rune's `El::dir` and native menus. No
+    /// shipped pack is RTL yet, so every current language returns `false`; an
+    /// RTL pack adds its variants here. `Pseudo` follows the language it
+    /// emulates (`en-US`) and stays LTR — the RTL geometry harness sets a
+    /// direction explicitly rather than inferring one from `Lang`.
+    #[must_use]
+    pub const fn is_rtl(self) -> bool {
+        match self {
+            Lang::EnUs | Lang::Es | Lang::Fr | Lang::De | Lang::PtBr | Lang::Pseudo => false,
+        }
+    }
+
     /// The language's own name, shown untranslated in the picker.
     ///
     /// An endonym is not catalog copy: a French user looking for French must
