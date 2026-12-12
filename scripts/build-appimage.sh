@@ -79,19 +79,44 @@ sha256_file() {
 CACHE=${MUNINN_APPIMAGE_CACHE:-$ROOT/target/appimage}
 mkdir -p "$CACHE"
 
+# Fetch a pinned artifact with bounded retries. GitHub has answered release
+# downloads with transient, nonstandard statuses (issue #348 saw HTTP 618), so
+# curl is asked to retry every failure, not just its default 5xx/timeout set.
+# --retry-all-errors needs curl >= 7.71; the Ubuntu 22.04 build image has 7.81.
+# curl truncates the output file before each attempt, so an attempt never
+# appends to the previous one, and that single temp file is removed if every
+# attempt fails. The SHA-256 check below still decides what is trusted.
+download_pinned() {
+  url=$1
+  dest=$2
+  tmp="$dest.tmp.$$"
+  printf 'downloading %s\n' "$url" >&2
+  if ! curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$tmp" "$url"; then
+    rm -f "$tmp"
+    fail "failed to download $url"
+  fi
+  mv "$tmp" "$dest"
+}
+
+# A cached artifact that does not match the pin is useless to this script and
+# would fail every later run, so drop it: the next run re-downloads instead of
+# inheriting a truncated file from a flaky fetch or a stale cache entry.
+verify_pinned() {
+  actual=$(sha256_file "$1")
+  if [ "$actual" != "$2" ]; then
+    rm -f "$1"
+    fail "SHA-256 mismatch for $1: expected $2, got $actual (removed the cached file; rerun to re-download)"
+  fi
+}
+
 if [ -n "${MUNINN_APPIMAGETOOL:-}" ]; then
   TOOL=$MUNINN_APPIMAGETOOL
   [ -x "$TOOL" ] || fail "MUNINN_APPIMAGETOOL is not executable: $TOOL"
 else
   TOOL="$CACHE/$TOOL_NAME"
-  if [ ! -f "$TOOL" ]; then
-    URL="https://github.com/AppImage/appimagetool/releases/download/${TOOL_VERSION}/${TOOL_NAME}"
-    printf 'downloading %s\n' "$URL" >&2
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$TOOL.tmp.$$" "$URL" || { rm -f "$TOOL.tmp.$$"; fail "failed to download $URL"; }
-    mv "$TOOL.tmp.$$" "$TOOL"
-  fi
-  actual=$(sha256_file "$TOOL")
-  [ "$actual" = "$TOOL_SHA" ] || fail "SHA-256 mismatch for $TOOL: expected $TOOL_SHA, got $actual"
+  [ -f "$TOOL" ] ||
+    download_pinned "https://github.com/AppImage/appimagetool/releases/download/${TOOL_VERSION}/${TOOL_NAME}" "$TOOL"
+  verify_pinned "$TOOL" "$TOOL_SHA"
   chmod 755 "$TOOL"
 fi
 
@@ -100,14 +125,9 @@ if [ -n "${MUNINN_APPIMAGE_RUNTIME:-}" ]; then
   [ -f "$RUNTIME" ] || fail "MUNINN_APPIMAGE_RUNTIME does not exist: $RUNTIME"
 else
   RUNTIME="$CACHE/$RUNTIME_NAME"
-  if [ ! -f "$RUNTIME" ]; then
-    URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/${RUNTIME_NAME}"
-    printf 'downloading %s\n' "$URL" >&2
-    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$RUNTIME.tmp.$$" "$URL" || { rm -f "$RUNTIME.tmp.$$"; fail "failed to download $URL"; }
-    mv "$RUNTIME.tmp.$$" "$RUNTIME"
-  fi
-  actual=$(sha256_file "$RUNTIME")
-  [ "$actual" = "$RUNTIME_SHA" ] || fail "SHA-256 mismatch for $RUNTIME: expected $RUNTIME_SHA, got $actual"
+  [ -f "$RUNTIME" ] ||
+    download_pinned "https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/${RUNTIME_NAME}" "$RUNTIME"
+  verify_pinned "$RUNTIME" "$RUNTIME_SHA"
   chmod 755 "$RUNTIME"
 fi
 
