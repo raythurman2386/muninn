@@ -1,0 +1,7 @@
+# Fixed dark palette for the UI smoke suite (#455). The app's native test
+# override MUNINN_OMARCHY_COLORS points here so offscreen and Xvfb runs resolve
+# the same colours instead of asking the desktop portal/GSettings.
+mode = "dark"
+background = "#080808"
+foreground = "#fafafa"
+accent = "#3b5cf6"

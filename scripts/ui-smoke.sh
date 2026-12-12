@@ -395,6 +395,9 @@ isolate() {
   # Muninn's single-instance lock and socket (#42) live there, so a step can
   # never hand its launch to a Muninn running on the desktop, and the tray
   # (zbus falls back to $XDG_RUNTIME_DIR/bus) can never reach the desktop's bar.
+  # One palette for every layer: offscreen and Xvfb otherwise resolve the
+  # system appearance differently (#455).
+  export MUNINN_OMARCHY_COLORS="$root/scripts/ui-smoke/theme-dark.toml"
   export XDG_RUNTIME_DIR="$work/runtime/$BASHPID"
   unset MUNINN_VAULT MUNINN_REDUCED_MOTION WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY || true
   unset DBUS_SESSION_BUS_ADDRESS XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID || true
@@ -3848,10 +3851,12 @@ kanban_sync_points() { # the click points, from the headless_kanban_sync trees (
   local t="$out/trees"
   [ -f "$t/kanban-sync-open.json" ] && [ -f "$t/kanban-sync-changed.json" ] && [ -f "$t/kanban-sync-missing.json" ] ||
     { echo "run headless_kanban_sync first"; return 1; }
-  # The restored page is laid out as the opened one (the banner is gone).
-  [ "$(python3 "$harness" tree-center "$t/kanban-sync-open.json" kanban-title)" = \
-    "$(python3 "$harness" tree-center "$t/kanban-sync-changed.json" kanban-title)" ] ||
-    { echo "the restored page is not laid out as the opened one"; return 1; }
+  # The conflict banner is intentional (headless_kanban_sync asserts it) and
+  # narrows the title column, so do not compare title geometry across the two
+  # states. Assert the banner is present and derive click points from the
+  # changed tree itself (#455).
+  python3 "$harness" tree-center "$t/kanban-sync-changed.json" kanban-conflict >/dev/null ||
+    { echo "the conflict bar is missing from the changed tree"; return 1; }
   mark_xy="$(python3 "$harness" tree-center "$t/kanban-sync-open.json" kanban-card-1-0-mark)" &&
     keep_xy="$(python3 "$harness" tree-center "$t/kanban-sync-changed.json" kanban-keep-mine)" &&
     copy_xy="$(python3 "$harness" tree-center "$t/kanban-sync-changed.json" kanban-save-copy)" &&
