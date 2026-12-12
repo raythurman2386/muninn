@@ -3928,10 +3928,16 @@ impl State {
         let lang = self.settings.ui_language.resolve(detected);
         muninn_i18n::set_process_lang(lang);
         muninn_i18n::set_lang(lang);
-        // #160: shaping and CJK fallback follow the interface language. The
-        // pinned Rune has no `labels::set_locale`, so this is the whole Rune
-        // hook today.
+        // #160: shaping, CJK fallback and Rune's native menus follow the UI
+        // language. The direction seam is wired here (all shipped packs are
+        // LTR); no view sets `El::dir` yet, so layout is unchanged.
         rune::text::set_language(Some(lang.tag()));
+        rune::labels::set_locale(lang.tag());
+        rune::labels::set_direction(if lang.is_rtl() {
+            rune::Direction::Rtl
+        } else {
+            rune::Direction::Ltr
+        });
     }
 
     /// The Reduce motion choice from Settings (not the resolved value).

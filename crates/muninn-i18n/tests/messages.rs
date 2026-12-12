@@ -634,6 +634,11 @@ fn the_message_table_is_not_empty() {
 
 #[test]
 fn ids_are_unique_and_dotted() {
+    // The direction seam stays LTR until an RTL pack lands (#160 / #452).
+    for lang in Lang::SHIPPED {
+        assert!(!lang.is_rtl(), "{lang:?} is a shipped LTR pack");
+    }
+    assert!(!Lang::Pseudo.is_rtl());
     let mut seen = BTreeSet::new();
     for key in MsgKey::ALL {
         let id = key.id();
