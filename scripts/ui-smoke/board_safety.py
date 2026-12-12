@@ -27,6 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_pixels  # noqa: E402
 
 GREEN = "#b2f2bb"
+# The app draws the stored colour contrast-repaired to 3:1 on white paper (#455).
+GREEN_DRAWN = "#749f7a"
 
 
 def die(message):
@@ -94,7 +96,7 @@ def cmd_rect(png, tree, board_path, absent=None):
     sx1, sy1 = rect[0] + (x1 - eye[0]) * zoom - 6, rect[1] + (y1 - eye[1]) * zoom - 6
     img = Image.open(png).convert("RGB")
     area = (sx1 - sx0) * (sy1 - sy0)
-    n = board_pixels.count(img, (sx0, sy0, sx1, sy1), GREEN, 40)
+    n = board_pixels.count(img, (sx0, sy0, sx1, sy1), GREEN_DRAWN, 40)
     if absent:
         if n > 0.05 * area:
             die(f"the recovered rectangle is drawn ({n}/{area:.0f} px) but should not be")

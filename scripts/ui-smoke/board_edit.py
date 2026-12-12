@@ -38,7 +38,7 @@ ROW = "board-row-2"
 # board_edit.rs: SELECTION, OUTLINE_GAP; board_draw.py: the toolbar strip.
 OUTLINE_GAP = 4
 TOOLBAR = board_draw.TOOLBAR
-RECT_FILL = "#ffc9c9"
+RECT_FILL = "#b28c8c"  # #ffc9c9 contrast-repaired to 3:1 on white paper (#455)
 TEXT_INK = "#2f9e44"
 # The plan: drag keep-rect by DRAG window pixels; nudge keep-text with
 # Shift+Right, Shift+Right, Shift+Down, Right (5, 5, 5, 1 scene units).
