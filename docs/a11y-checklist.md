@@ -97,3 +97,10 @@ contrast in the headless harness; they are not a substitute for listening.
 File a child of #72 (or a new issue) with: the mode, the element, what Orca
 said versus what it should say, and the file:line if known. Never paste private
 note contents.
+
+## RTL
+
+- Mirrored reading order: sidebar/rail/toolbar/table/lane order follows `El::dir(Rtl)`; board and graph canvases stay physically unmirrored.
+- Keycap/chord rows and Latin paths inside RTL sentences stay LTR (`dir(Ltr)` / `El::isolate`).
+- Rune emits AccessKit `TextDirection`, but `ElementInfo` does not expose it — confirm direction reaches the accessibility tree with a real screen reader (Orca at minimum, #250) before claiming AT-verified RTL.
+- No RTL locale pack ships yet. `PseudoRtl` is the headless test-only flow for mirroring.
