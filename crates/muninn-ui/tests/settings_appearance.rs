@@ -155,6 +155,32 @@ fn options(rt: &Runtime<State>) -> (ElementInfo, ElementInfo, Vec<Choice>) {
     (picker, card, options)
 }
 
+/// #461: the header shares the Appearance cards' density-aware gutter, so
+/// the title's left edge and the Close button's right edge sit on the card's
+/// edges. Run inside the density sweeps below, on phones and wide pages.
+fn assert_header_aligned(rt: &Runtime<State>, card: [f32; 4], size: (f32, f32), density: Density) {
+    let title = rt
+        .presented("settings-title")
+        .unwrap_or_else(|| panic!("the header title at {size:?} {density:?}"))
+        .0;
+    let close = rt
+        .presented("settings-close")
+        .unwrap_or_else(|| panic!("the Close button at {size:?} {density:?}"))
+        .0;
+    let title_gutter = title[0] - card[0];
+    assert!(
+        title_gutter.abs() <= 0.5,
+        "the title sits {title_gutter} pt inside the card at {size:?} {density:?}: \
+         title {title:?} vs card {card:?}"
+    );
+    let close_gutter = (close[0] + close[2]) - (card[0] + card[2]);
+    assert!(
+        close_gutter.abs() <= 0.5,
+        "the Close button ends {close_gutter} pt inside the card at {size:?} {density:?}: \
+         close {close:?} vs card {card:?}"
+    );
+}
+
 /// #460: at 320, 360 and 390 pt, in every shipped language and every density,
 /// the three choices are one column of full-width rows inside their card,
 /// each at least 48 pt, and no translated label is cut.
@@ -168,6 +194,7 @@ fn density_choices_stack_whole_on_every_phone_and_language() {
                 assert!(rt.state.compact(), "{size:?} is a phone width");
                 let kit = resolve_kit(&rt.state, true);
                 let (picker, card, options) = options(&rt);
+                assert_header_aligned(&rt, card.rect, size, density);
                 assert!(
                     inside(picker.rect, card.rect, 0.5),
                     "the picker leaves its card at {size:?} {lang:?}: {:?} in {:?}",
@@ -290,7 +317,8 @@ fn density_choices_share_one_row_and_a_legible_selected_cell_on_wide_pages() {
                 // has to read as selected through fill, edge and ink.
                 let (_vault, rt) = appearance((1180.0, 780.0), lang, density, dark);
                 assert!(!rt.state.compact(), "1180 pt is a wide page");
-                let (picker, _card, options) = options(&rt);
+                let (picker, card, options) = options(&rt);
+                assert_header_aligned(&rt, card.rect, (1180.0, 780.0), density);
                 let kit = resolve_kit(&rt.state, dark);
                 assert_eq!(options.len(), Density::ALL.len());
                 let row = options[0].rect[1];

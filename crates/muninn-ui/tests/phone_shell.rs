@@ -83,6 +83,10 @@ fn runtime_with_density(size: (f32, f32), density: Density) -> (TempVault, Runti
         size,
         Settings {
             density,
+            // A followed Omarchy palette replaces the theme segments with a
+            // note; pin the theme so this page always renders the control the
+            // target audit measures.
+            theme: ThemeMode::Dark,
             ..Settings::default()
         },
         Env::new(true, 1.0),
@@ -1139,6 +1143,14 @@ fn every_density_keeps_phone_targets_and_insets_and_the_desktop_shell() {
             for key in [
                 "settings-close",
                 "settings-tabs/segment0",
+                // #461: the Appearance controls join the 48 pt floor: the
+                // inline Select trigger (24 pt in the kit) and the theme
+                // segmented control (28 pt in the kit) both carry it on a
+                // phone, beside the Density rows.
+                "settings-language",
+                "settings-theme/segment0",
+                "settings-theme/segment1",
+                "settings-theme/segment2",
                 "settings-density/option0",
                 "settings-density/option1",
                 "settings-density/option2",

@@ -6,8 +6,8 @@ use rune::{
     text, text_input,
 };
 use rune_kit::{
-    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, Select, Switch,
-    TextArea, TextInput,
+    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, SegmentedMetrics,
+    Select, Switch, TextArea, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -1368,7 +1368,9 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 /// dialog.
 fn settings_header(s: &State, k: &Kit) -> El {
     let compact = s.compact();
-    let pad = if compact { 16.0 } else { SETTINGS_PAD_X };
+    // #461: the header shares the tab strip's and body's density-aware gutter,
+    // so the title and the Close button line up with the cards at every density.
+    let pad = s.spaced(if compact { 16.0 } else { SETTINGS_PAD_X });
     let mut header = row()
         .h(if compact { 64.0 } else { 58.0 })
         .px(pad)
@@ -1376,6 +1378,7 @@ fn settings_header(s: &State, k: &Kit) -> El {
         .center_y()
         .child(
             text(t(TextKey::SettingsTitle))
+                .key("settings-title")
                 .font(TextStyle::new(16.0, 600.0).lh(22.0))
                 .color(k.c.text_base),
         );
@@ -1841,6 +1844,19 @@ fn settings_theme_control(s: &State, k: &Kit, omarchy: bool) -> El {
     };
     let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
     let selected = modes.iter().position(|mode| *mode == s.theme).unwrap_or(0);
+    // #461: the kit's 28 pt segmented box is below the 48 pt phone floor.
+    // Raise only this control's metrics on a phone; every other segmented
+    // control (and the desktop page) keeps the kit's own box.
+    let kit = if s.compact() {
+        let mut kit = k.clone();
+        kit.metrics.segmented = Some(SegmentedMetrics {
+            height: 48.0,
+            ..SegmentedMetrics::kit(k)
+        });
+        kit
+    } else {
+        k.clone()
+    };
     SegmentedControl::new(&labels, Some(selected))
         .label(t(TextKey::SettingsAppearanceThemeTitle))
         // Each segment as wide as its widest label, so "System" and the other
@@ -1851,7 +1867,7 @@ fn settings_theme_control(s: &State, k: &Kit, omarchy: bool) -> El {
                 s.set_theme(*mode);
             }
         })
-        .build(k)
+        .build(&kit)
         .key("settings-theme")
 }
 
@@ -1994,7 +2010,7 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let wanted = s.ui_language().label();
     let current = labels.iter().find(|label| **label == wanted).copied();
     let choose = labels.clone();
-    let trigger = Select::new("settings-language", &labels)
+    let mut trigger = Select::new("settings-language", &labels)
         .current(current)
         .label(title)
         // A flag left over from a dismissed page must not reopen the listbox.
@@ -2027,6 +2043,13 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .build(k, layer)
         // Test/a11y continuity: the trigger itself keeps the old element key.
         .key("settings-language");
+    // #461: the kit's inline trigger is 24 pt tall. On a phone the trigger
+    // element itself carries the 48 pt hit area, not a wrapper, so a press
+    // anywhere in the row opens the listbox and `settings-language-trigger`
+    // still anchors it to this control's own rect.
+    if s.compact() {
+        trigger = trigger.h(48.0);
+    }
     // `Select` anchors its listbox on `{key}-trigger` and returns focus there;
     // this transparent wrapper carries that key around the keyed trigger. It
     // must hug the trigger's width: an anchor stretched by the card's column
