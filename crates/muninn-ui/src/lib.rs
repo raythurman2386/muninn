@@ -126,10 +126,11 @@ pub use settings::{
 #[cfg(feature = "native")]
 pub use state::file_action_command;
 pub use state::{
-    BurnMark, BurnSpace, ConflictReason, ConflictState, ContextMenu, DeleteConfirm, DiskState,
-    FileAction, FindState, FolderPrompt, FolderRename, FolderRenameConfirm, HistoryEntry,
-    IMPORT_EXTENSIONS, ImportReport, LinkComplete, LockPrompt, LockPromptKind, MenuTarget,
-    MoveConfirm, NamePrompt, RenameConfirm, RenamePrompt, State, TagComplete, TrashUndo,
+    AppPrivateVault, AppPrivateVaults, BurnMark, BurnSpace, ConflictReason, ConflictState,
+    ContextMenu, DeleteConfirm, DiskState, FileAction, FindState, FolderPrompt, FolderRename,
+    FolderRenameConfirm, HistoryEntry, IMPORT_EXTENSIONS, ImportReport, LinkComplete, LockPrompt,
+    LockPromptKind, MenuTarget, MoveConfirm, NamePrompt, RenameConfirm, RenamePrompt, State,
+    TagComplete, TrashUndo,
 };
 #[cfg(feature = "native")]
 pub use tray::{

@@ -31,7 +31,7 @@ use muninn_ui::android_sync::{AndroidAuthorizeJob, AndroidSyncHooks};
 use muninn_ui::fonts::{FAMILIES, FONTS};
 #[cfg(target_os = "android")]
 use muninn_ui::state_home;
-use muninn_ui::{Settings, State, on_key, view};
+use muninn_ui::{AppPrivateVaults, Settings, State, on_key, view};
 use rune::AppSpec;
 
 pub mod credentials;
@@ -175,16 +175,46 @@ impl StateHome for AndroidStateHome {
     }
 }
 
+/// Choose the vault this boot opens (#469).
+///
+/// `last_vault` is honoured only when it is one of this app's private vaults
+/// (the seeded default, or a direct child of the named-vault parent), still
+/// exists, and can be read. Anything else — a path from another install, a
+/// deleted vault, a folder no longer readable, a file — falls back to the
+/// default. The fallback is the only folder this ever creates: a rejected
+/// stored path is never seeded, so a stale setting cannot make a junk folder.
+fn boot_root(layout: &AppPrivateVaults, last: Option<&Path>) -> PathBuf {
+    last.filter(|path| is_private_vault(layout, path))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| layout.default_root().to_path_buf())
+}
+
+/// Is `path` a readable app-private vault folder?
+///
+/// The canonical check is what keeps a symlinked named folder from opening a
+/// directory outside the host's parent, even though the lexical layout already
+/// accepted it.
+fn is_private_vault(layout: &AppPrivateVaults, path: &Path) -> bool {
+    if !layout.owns(path) || !path.is_dir() || fs::read_dir(path).is_err() {
+        return false;
+    }
+    let Ok(real) = fs::canonicalize(path) else {
+        return false;
+    };
+    if fs::canonicalize(layout.default_root()).is_ok_and(|default| default == real) {
+        return true;
+    }
+    fs::canonicalize(layout.parent()).is_ok_and(|parent| real.parent() == Some(parent.as_path()))
+}
+
 fn init() -> State {
     let home = app_home();
     let files = home.join("files");
-    let root = files.join("Muninn");
+    let layout = AppPrivateVaults::new(files.join("Muninn"), files.join("vaults"));
     let state_home = files.join("muninn-state");
     let config_home = files.join("muninn-config");
-    for dir in [&root, &state_home, &config_home.join("muninn")] {
-        if let Err(error) = fs::create_dir_all(dir) {
-            eprintln!("muninn: could not create {}: {error}", dir.display());
-        }
+    if let Err(error) = fs::create_dir_all(&files) {
+        eprintln!("muninn: could not create {}: {error}", files.display());
     }
     // The phone build routes settings, recovery and lock records through the
     // registered state home; install it before State captures the store.
@@ -193,8 +223,24 @@ fn init() -> State {
         config_home.clone(),
         state_home.clone(),
     )));
-    if !root.join("Welcome.md").exists()
-        && let Err(error) = install_starter(&root)
+    let settings = Settings::load_from(&config_home);
+    // The last chosen vault wins when it still opens; otherwise the seeded
+    // default does. `settings.last_vault` is never created here.
+    let root = boot_root(&layout, settings.last_vault.as_deref());
+    // The default is created on every boot, even while a named vault is open,
+    // so Settings › Vaults always offers a working way back. The open vault
+    // itself already passed the readable-directory check.
+    for dir in [
+        layout.default_root(),
+        &state_home,
+        &config_home.join("muninn"),
+    ] {
+        if let Err(error) = fs::create_dir_all(dir) {
+            eprintln!("muninn: could not create {}: {error}", dir.display());
+        }
+    }
+    if !layout.default_root().join("Welcome.md").exists()
+        && let Err(error) = install_starter(layout.default_root())
     {
         eprintln!("muninn: could not seed the starter vault: {error}");
     }
@@ -204,8 +250,15 @@ fn init() -> State {
     // The palette's export/import rows exist only where a host registered its
     // archive destination; the phone answers with Rune's SAF file pickers.
     export_import::install();
-    let settings = Settings::load_from(&config_home);
     let mut state = State::with_settings(root, state_home, config_home, settings);
+    // From here the shared UI draws the phone's vault list and name field, and
+    // only accepts vaults inside this layout.
+    state.install_app_private_vaults(layout);
+    // A recent entry for a vault deleted outside the app must not linger. The
+    // build above already persisted `last_vault` as the root it actually
+    // opened, so a rejected stored path is corrected even when this prunes
+    // nothing.
+    state.prune_recent_vaults();
     // Render the durable token, not just this process's first attempt.
     state.refresh_android_authorization();
     state
@@ -511,5 +564,71 @@ mod settings_tests {
         fs::create_dir_all(state_home.join("muninn/recovery/unreadable")).expect("directory");
         assert_eq!(home.get("muninn/recovery/unreadable"), None);
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::*;
+
+    /// One boot with every stored-path shape: the seeded default, a named
+    /// vault, a deleted vault, a file, and a folder outside the layout.
+    #[test]
+    fn boot_opens_a_private_vault_and_falls_back_to_the_default() {
+        let base = crate::test_support::temp_dir("boot-root");
+        let files = base.join("files");
+        let default = files.join("Muninn");
+        let parent = files.join("vaults");
+        fs::create_dir_all(&default).expect("default vault");
+        fs::create_dir_all(&parent).expect("named vault parent");
+        let layout = AppPrivateVaults::new(default.clone(), parent.clone());
+
+        assert_eq!(
+            boot_root(&layout, Some(&default)),
+            default,
+            "the seeded default survives a restart"
+        );
+
+        let named = parent.join("Work");
+        fs::create_dir_all(&named).expect("named vault");
+        assert_eq!(
+            boot_root(&layout, Some(&named)),
+            named,
+            "a named app-private vault survives a restart"
+        );
+
+        let gone = parent.join("Gone");
+        assert_eq!(
+            boot_root(&layout, Some(&gone)),
+            default,
+            "a deleted vault falls back to the default"
+        );
+        assert!(
+            !gone.exists(),
+            "a rejected last_vault must never be created as a junk folder"
+        );
+
+        assert_eq!(
+            boot_root(&layout, Some(&parent)),
+            default,
+            "the named parent is a container, not a vault"
+        );
+
+        let file = parent.join("NotAVault.md");
+        fs::write(&file, "text").expect("file");
+        assert_eq!(
+            boot_root(&layout, Some(&file)),
+            default,
+            "a file is not a vault"
+        );
+
+        let outside = files.join("notes");
+        fs::create_dir_all(&outside).expect("outside folder");
+        assert_eq!(
+            boot_root(&layout, Some(&outside)),
+            default,
+            "a settings file cannot open an arbitrary folder on the phone"
+        );
+        assert!(outside.exists(), "the outside folder is left untouched");
     }
 }

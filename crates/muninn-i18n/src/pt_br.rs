@@ -152,12 +152,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Novo cofre",
         Key::SettingsVaultsAndroidTitle => "Armazenamento do cofre no Android",
         Key::SettingsVaultsAndroidBody => {
-            "Seu cofre pertence ao Muninn e é privado. Ele não é uma pasta visível no aplicativo Arquivos e é excluído quando você desinstala o aplicativo. Use as ações de exportar e importar da paleta de comandos para copiar o cofre para um arquivo de sua escolha e restaurá-lo depois."
+            "Seus cofres pertencem ao Muninn e são privados. Eles não são pastas visíveis no aplicativo Arquivos e são excluídos quando você desinstala o aplicativo. Use as ações de exportar e importar da paleta de comandos para copiar o cofre aberto para um arquivo de sua escolha e restaurá-lo depois."
         }
         Key::SettingsVaultsWebTitle => "Armazenamento do cofre neste navegador",
         Key::SettingsVaultsWebBody => {
             "Seu cofre fica no armazenamento privado deste navegador para este site. Ele não é uma pasta do seu sistema operacional. Exportar nas Configurações cria uma cópia durável."
         }
+        Key::SettingsVaultsPrivateTitle => "Cofres neste telefone",
+        Key::SettingsVaultsPrivateCaption => {
+            "Cofres guardados dentro do Muninn. Toque em um para trocar; o aberto fica marcado. O cofre padrão fica sempre aqui como caminho de volta."
+        }
+        Key::SettingsVaultsPrivateDefault => "Cofre padrão",
+        Key::SettingsVaultsPrivateCurrent => "Aberto",
+        Key::SettingsVaultsPrivateNewLabel => "Nome do novo cofre",
+        Key::SettingsVaultsPrivateNewHint => {
+            "A pasta fica dentro do Muninn. Letras, números, espaços e hífens são aceitos."
+        }
+        Key::SettingsVaultsPrivateNewAction => "Criar cofre",
         Key::SettingsEditorAutosaveTitle => "Atraso do salvamento automático",
         Key::SettingsEditorAutosaveCaption => {
             "Segundos de inatividade antes de salvar a nota aberta."
@@ -903,6 +914,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::ErrorVaultFolderUnsupported => {
             "Esta versão mantém o cofre no armazenamento do aplicativo; não há pasta para abrir."
         }
+        Key::ErrorVaultMissing => "Esse cofre não está mais neste telefone",
+        Key::ErrorVaultNameEmpty => "Digite um nome para o novo cofre",
+        Key::ErrorVaultNameInvalid => {
+            "Use um nome sem barras ou pontos iniciais, com até 64 caracteres"
+        }
+        Key::ErrorVaultNameTaken => "Já existe um cofre com esse nome",
         Key::ErrorSaveNoteBeforeSwitch => "Salve ou resolva a nota atual antes de trocar de cofre",
         Key::ErrorSaveBoardBeforeSwitch => "Salve o quadro atual antes de trocar de cofre",
         Key::ErrorSaveKanbanBeforeSwitch => "Salve o kanban atual antes de trocar de cofre",

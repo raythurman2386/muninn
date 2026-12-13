@@ -152,12 +152,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nueva bóveda",
         Key::SettingsVaultsAndroidTitle => "Almacenamiento de la bóveda en Android",
         Key::SettingsVaultsAndroidBody => {
-            "Tu bóveda pertenece a Muninn y es privada. No es una carpeta visible en la aplicación Archivos y se elimina al desinstalar la aplicación. Usa las acciones de exportar e importar de la paleta de comandos para copiar la bóveda a un archivo que elijas y restaurarla después."
+            "Tus bóvedas pertenecen a Muninn y son privadas. No son carpetas visibles en la aplicación Archivos y se eliminan al desinstalar la aplicación. Usa las acciones de exportar e importar de la paleta de comandos para copiar la bóveda abierta a un archivo que elijas y restaurarla después."
         }
         Key::SettingsVaultsWebTitle => "Almacenamiento de la bóveda en este navegador",
         Key::SettingsVaultsWebBody => {
             "Tu bóveda vive en el almacenamiento privado de este navegador para este sitio. No es una carpeta de tu sistema operativo. Exportar en Ajustes crea una copia duradera."
         }
+        Key::SettingsVaultsPrivateTitle => "Bóvedas en este teléfono",
+        Key::SettingsVaultsPrivateCaption => {
+            "Bóvedas guardadas dentro de Muninn. Toca una para cambiar; la abierta está marcada. La bóveda predeterminada siempre está aquí como camino de vuelta."
+        }
+        Key::SettingsVaultsPrivateDefault => "Bóveda predeterminada",
+        Key::SettingsVaultsPrivateCurrent => "Abierta",
+        Key::SettingsVaultsPrivateNewLabel => "Nombre de la nueva bóveda",
+        Key::SettingsVaultsPrivateNewHint => {
+            "La carpeta permanece dentro de Muninn. Letras, números, espacios y guiones son válidos."
+        }
+        Key::SettingsVaultsPrivateNewAction => "Crear bóveda",
         Key::SettingsEditorAutosaveTitle => "Retardo del guardado automático",
         Key::SettingsEditorAutosaveCaption => {
             "Segundos de inactividad antes de guardar la nota abierta."
@@ -911,6 +922,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::ErrorVaultFolderUnsupported => {
             "Esta versión guarda la bóveda en el almacenamiento de la aplicación; no hay ninguna carpeta que abrir."
         }
+        Key::ErrorVaultMissing => "Esa bóveda ya no está en este teléfono",
+        Key::ErrorVaultNameEmpty => "Escribe un nombre para la nueva bóveda",
+        Key::ErrorVaultNameInvalid => {
+            "Usa un nombre sin barras ni puntos iniciales, de hasta 64 caracteres"
+        }
+        Key::ErrorVaultNameTaken => "Ya existe una bóveda con ese nombre",
         Key::ErrorSaveNoteBeforeSwitch => {
             "Guarda o resuelve la nota actual antes de cambiar de bóveda"
         }

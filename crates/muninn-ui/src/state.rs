@@ -30,8 +30,8 @@ use muninn_graph::{Camera as GraphCamera, Graph, WORLD, cards_fit};
 use muninn_i18n::{
     Key as TextKey, LocaleTag, attachment_not_in_vault, cannot_import, cannot_open_without_note,
     could_not_add_note_template, could_not_create_folder, could_not_create_note,
-    could_not_delete_folder, could_not_delete_note, could_not_empty_trash, could_not_import_into,
-    could_not_move_note, could_not_open_file, could_not_open_vault,
+    could_not_create_vault, could_not_delete_folder, could_not_delete_note, could_not_empty_trash,
+    could_not_import_into, could_not_move_note, could_not_open_file, could_not_open_vault,
     could_not_persist_kanban_recovery, could_not_persist_recovery, could_not_read_note_state,
     could_not_read_recovery, could_not_read_vault, could_not_recreate_note,
     could_not_recreate_note_folder, could_not_reload_note, could_not_rename_folder,
@@ -41,9 +41,6 @@ use muninn_i18n::{
     refused_unsupported_type, refusing_unsafe_recovery_path, renamed_links_failed, scan_cancelled,
     t,
 };
-// Native-only: creating a typed folder is a desktop path operation.
-#[cfg(feature = "native")]
-use muninn_i18n::could_not_create_vault;
 // Native-only: the desktop opener's failure wording.
 #[cfg(feature = "native")]
 use muninn_i18n::{not_a_file, path_gone};
@@ -554,6 +551,69 @@ impl ImportReport {
 /// startup and shown in diagnostics; update it with the pin together.
 pub(crate) const RUNE_REV: &str = "f3e914e";
 
+/// The app-private vault layout a phone host installs (#469).
+///
+/// Android has no user-visible folder to type or pick, so the host owns the
+/// layout: one seeded default vault and a parent folder for the named vaults
+/// the person adds. The shared UI reads the layout to draw Settings › Vaults
+/// and refuses any path outside it, which keeps a settings file from opening an
+/// arbitrary OS folder on the phone. Desktop and web never install one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPrivateVaults {
+    /// The vault seeded on first run (`files/Muninn`).
+    default_root: PathBuf,
+    /// The folder whose direct children are the named vaults
+    /// (`files/vaults`). It is created only when the first named vault is.
+    parent: PathBuf,
+}
+
+impl AppPrivateVaults {
+    #[must_use]
+    pub fn new(default_root: PathBuf, parent: PathBuf) -> Self {
+        Self {
+            default_root,
+            parent,
+        }
+    }
+
+    #[must_use]
+    pub fn default_root(&self) -> &Path {
+        &self.default_root
+    }
+
+    #[must_use]
+    pub fn parent(&self) -> &Path {
+        &self.parent
+    }
+
+    /// Is `path` the default vault or a direct child of the named parent?
+    ///
+    /// Lexical on purpose: every path the UI hands back came from this layout,
+    /// and a lexical check keeps a deleted folder from being accepted just
+    /// because it cannot be canonicalised.
+    #[must_use]
+    pub fn owns(&self, path: &Path) -> bool {
+        path == self.default_root
+            || path.parent().is_some_and(|parent| parent == self.parent) && path != self.parent
+    }
+}
+
+/// One vault in the app-private layout, for Settings › Vaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPrivateVault {
+    /// The folder name; `None` for the seeded default vault, whose label is
+    /// catalogued copy rather than a name the person chose.
+    pub name: Option<String>,
+    pub path: PathBuf,
+}
+
+impl AppPrivateVault {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.name.is_none()
+    }
+}
+
 pub struct State {
     pub vault: Vault,
     pub selected: Option<usize>,
@@ -999,8 +1059,11 @@ pub struct State {
     pub palette_field: TextEdit,
     /// Editor/search focus at the moment the palette opened, restored on Esc.
     pub(crate) palette_focus: (bool, bool),
-    /// The Settings Vaults path field.
+    /// The Settings Vaults path field. On a phone host with
+    /// [`AppPrivateVaults`] it is the new-vault *name* field instead.
     pub vault_field: TextEdit,
+    /// #469: the phone host's app-private vault layout, if this build has one.
+    app_private_vaults: Option<AppPrivateVaults>,
     /// X-01: append-only session log (`$XDG_STATE_HOME/muninn/session.log`).
     pub(crate) log_path: PathBuf,
     /// X-01: `--trace-autosave` logs every autosave tick as well as the normal events.
@@ -1431,6 +1494,7 @@ impl State {
             palette_field: TextEdit::new(""),
             palette_focus: (false, false),
             vault_field: TextEdit::new(""),
+            app_private_vaults: None,
             log_path,
             trace: false,
             reduced_motion_env,
@@ -2202,9 +2266,18 @@ impl State {
     /// Create the typed folder when missing and open it as an empty vault.
     /// `Vault::load` already creates a missing root, so this is the same path
     /// as Open… with a name that tells the user what will happen.
+    ///
+    /// On a phone host with [`AppPrivateVaults`] the same field holds a vault
+    /// *name*: the folder is created below the app-private parent, never at a
+    /// path the person typed.
     pub fn submit_new_vault(&mut self) {
         let raw = self.vault_field.text.clone();
-        if self.create_vault(&raw) {
+        let created = if self.app_private_vaults.is_some() {
+            self.create_app_private_vault(&raw)
+        } else {
+            self.create_vault(&raw)
+        };
+        if created {
             self.cancel_vault_prompt();
             self.close_settings();
         }
@@ -2245,6 +2318,136 @@ impl State {
             self.error = Some(t(TextKey::ErrorVaultFolderUnsupported).to_owned());
             false
         }
+    }
+
+    /// Install the phone host's app-private vault layout (#469).
+    ///
+    /// The presence of a layout is what makes Settings › Vaults draw the
+    /// app-private list and the new-vault field instead of the desktop path
+    /// card, so a host installs it before the first frame.
+    pub fn install_app_private_vaults(&mut self, layout: AppPrivateVaults) {
+        self.app_private_vaults = Some(layout);
+    }
+
+    /// The app-private vault layout, or `None` on desktop and web.
+    #[must_use]
+    pub fn app_private_vaults(&self) -> Option<&AppPrivateVaults> {
+        self.app_private_vaults.as_ref()
+    }
+
+    /// The default vault followed by every named vault folder, sorted by name.
+    ///
+    /// The filesystem is the source of truth: a folder exists here because the
+    /// person created it, whether or not this session ever opened it. The
+    /// default is always listed so there is a visible way back to it.
+    #[must_use]
+    pub fn app_private_vault_list(&self) -> Vec<AppPrivateVault> {
+        let Some(layout) = self.app_private_vaults.as_ref() else {
+            return Vec::new();
+        };
+        let mut named = Vec::new();
+        if let Ok(entries) = fs::read_dir(layout.parent()) {
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if name.starts_with('.') {
+                    continue;
+                }
+                named.push(AppPrivateVault {
+                    name: Some(name),
+                    path: entry.path(),
+                });
+            }
+        }
+        named.sort_by_key(|vault| vault.name.as_deref().unwrap_or_default().to_lowercase());
+        let mut vaults = vec![AppPrivateVault {
+            name: None,
+            path: layout.default_root().to_path_buf(),
+        }];
+        vaults.append(&mut named);
+        vaults
+    }
+
+    /// Is `path` the vault that is open now?
+    #[must_use]
+    pub fn is_current_vault(&self, path: &Path) -> bool {
+        same_path(&self.vault.root, path)
+    }
+
+    /// Switch to a vault the app-private layout owns.
+    ///
+    /// The ownership check is the phone's replacement for a typed path: a
+    /// stale settings file or a caller cannot open an arbitrary OS folder
+    /// through this surface.
+    pub fn switch_app_private_vault(&mut self, path: &Path) -> bool {
+        let Some(layout) = self.app_private_vaults.as_ref() else {
+            return false;
+        };
+        if !layout.owns(path) || !path.is_dir() {
+            self.error = Some(t(TextKey::ErrorVaultMissing).to_owned());
+            return false;
+        }
+        self.switch_vault(path.to_path_buf())
+    }
+
+    /// Create `raw` as a named app-private vault, then open it.
+    ///
+    /// A name, not a path: separators, control characters and dot names are
+    /// refused so the folder stays one directory below the layout's parent,
+    /// and an existing name is never reused or emptied. A vault that fails to
+    /// open is removed again, so a refused switch leaves no half-made folder.
+    pub fn create_app_private_vault(&mut self, raw: &str) -> bool {
+        let Some(layout) = self.app_private_vaults.as_ref().cloned() else {
+            self.error = Some(t(TextKey::ErrorVaultFolderUnsupported).to_owned());
+            return false;
+        };
+        let name = match private_vault_name(raw) {
+            Ok(name) => name,
+            Err(key) => {
+                self.error = Some(t(key).to_owned());
+                return false;
+            }
+        };
+        let path = layout.parent().join(&name);
+        if path.exists() {
+            self.error = Some(t(TextKey::ErrorVaultNameTaken).to_owned());
+            return false;
+        }
+        if let Err(error) = fs::create_dir_all(&path) {
+            self.error = Some(could_not_create_vault(error));
+            return false;
+        }
+        if self.switch_vault(path.clone()) {
+            true
+        } else {
+            // Only an empty folder this call just made is removed.
+            let _ = fs::remove_dir(&path);
+            false
+        }
+    }
+
+    /// Drop recent entries that are gone or outside the app-private layout.
+    ///
+    /// A vault deleted on disk must stop offering itself in Settings, and a
+    /// path from a previous install must not survive into the phone's list.
+    /// Returns whether the list changed; the caller saves settings.
+    pub fn prune_recent_vaults(&mut self) -> bool {
+        let Some(layout) = self.app_private_vaults.as_ref() else {
+            return false;
+        };
+        let before = self.settings.recent_vaults.len();
+        self.settings
+            .recent_vaults
+            .retain(|path| path.is_dir() && layout.owns(path));
+        let changed = self.settings.recent_vaults.len() != before;
+        if changed {
+            self.save_settings();
+        }
+        changed
     }
 
     /// Replace the open vault, resetting the graph, history and recovery store.
@@ -7948,6 +8151,29 @@ fn expand_path(raw: &str) -> PathBuf {
 #[cfg(not(feature = "native"))]
 fn expand_path(raw: &str) -> PathBuf {
     PathBuf::from(raw.trim())
+}
+
+/// Validate a name typed into Settings › Vaults on a phone host (#469).
+///
+/// The name becomes exactly one folder below the app-private parent, so a
+/// separator, a dot name or a control character would escape or hide it. The
+/// length cap keeps one vault from making a hostile 4,000-character row.
+fn private_vault_name(raw: &str) -> Result<String, TextKey> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(TextKey::ErrorVaultNameEmpty);
+    }
+    let forbidden = name == "."
+        || name == ".."
+        || name.starts_with('.')
+        || name.chars().count() > 64
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        });
+    if forbidden {
+        return Err(TextKey::ErrorVaultNameInvalid);
+    }
+    Ok(name.to_owned())
 }
 
 /// Case-insensitive, non-overlapping match starts and ends, in bytes of

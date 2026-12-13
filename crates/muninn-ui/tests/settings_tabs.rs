@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{Settings, SettingsTab, State, on_key, poll, view};
+use muninn_ui::{AppPrivateVaults, Settings, SettingsTab, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -251,4 +251,191 @@ fn escape_closes_settings_from_any_tab() {
         assert!(!f.rt.state.settings_open, "Escape closes from tab {index}");
         assert!(f.rt.find("settings-panel").is_none());
     }
+}
+
+/// A phone-shaped fixture: one seeded default vault and two named siblings
+/// below the app-private parent, with a stale and an outside recent entry.
+struct PhoneFixture {
+    rt: Runtime<State>,
+    base: PathBuf,
+    files: PathBuf,
+    ideas: PathBuf,
+    work: PathBuf,
+}
+
+impl Drop for PhoneFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn phone_fixture(tag: &str) -> PhoneFixture {
+    let base = unique_dir(&format!("phone-{tag}"));
+    let files = base.join("files");
+    let default = files.join("Muninn");
+    let parent = files.join("vaults");
+    let ideas = parent.join("Ideas");
+    let work = parent.join("Work");
+    let outside = files.join("notes");
+    for dir in [&default, &ideas, &work, &outside] {
+        fs::create_dir_all(dir).expect("vault folder");
+        fs::write(dir.join("Note.md"), "# Note\n").expect("note");
+    }
+    let config = base.join("config");
+    fs::create_dir_all(config.join("muninn")).expect("config root");
+    let state_home = base.join("state");
+    fs::create_dir_all(&state_home).expect("state root");
+    let settings = Settings {
+        last_vault: Some(default.clone()),
+        recent_vaults: vec![parent.join("Gone"), outside, default.clone()],
+        ..Settings::default()
+    };
+    let mut state = State::with_settings(default.clone(), state_home, config, settings);
+    state.install_app_private_vaults(AppPrivateVaults::new(default.clone(), parent));
+    // The host prunes on boot; do the same so the list reflects a real launch.
+    assert!(state.prune_recent_vaults(), "the stale recents are removed");
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    PhoneFixture {
+        rt,
+        base,
+        files,
+        ideas,
+        work,
+    }
+}
+
+#[test]
+fn phone_vaults_tab_lists_switches_and_creates_app_private_vaults() {
+    let mut f = phone_fixture("vaults");
+    open_settings(&mut f.rt);
+
+    assert!(
+        f.rt.find("settings-vault-storage").is_some(),
+        "the phone draws its storage explanation, not the desktop path card"
+    );
+    assert!(f.rt.find("vault-prompt").is_none());
+    assert!(
+        f.rt.find("vault-hint").is_none(),
+        "no desktop path hint on the phone"
+    );
+    assert!(
+        f.rt.find("settings-recents").is_none(),
+        "the app-private list replaces the recent folder list"
+    );
+    assert!(f.rt.find("settings-app-vaults").is_some());
+    for index in 0..3 {
+        assert!(
+            f.rt.find(&format!("settings-app-vault-{index}")).is_some(),
+            "default plus two named vaults are listed"
+        );
+    }
+
+    // Names, not paths: a `~` row would be desktop-only copy.
+    let texts: Vec<String> =
+        f.rt.elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect();
+    for name in ["Default vault", "Ideas", "Work", "Open"] {
+        assert!(
+            texts.iter().any(|drawn| drawn == name),
+            "{name} is drawn: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().all(|drawn| !drawn.starts_with('~')),
+        "no home-relative path reaches the phone: {texts:?}"
+    );
+    assert!(
+        f.rt.find("settings-app-vault-0-current").is_some(),
+        "the default is marked as open"
+    );
+
+    // Ideas sorts before Work: row 1 and row 2.
+    click(&mut f.rt, "settings-app-vault-2");
+    assert_eq!(f.rt.state.vault.root, f.work, "the tapped vault is open");
+    assert!(!f.rt.state.settings_open, "switching closes Settings");
+
+    let raw =
+        fs::read_to_string(f.base.join("config/muninn/settings.json")).expect("settings.json");
+    let json: serde_json::Value = serde_json::from_str(&raw).expect("JSON");
+    assert_eq!(
+        json["last_vault"].as_str(),
+        Some(f.work.to_string_lossy().as_ref()),
+        "the chosen vault is persisted for the next boot"
+    );
+    let recents = json["recent_vaults"].as_array().expect("recent list");
+    assert!(
+        recents
+            .iter()
+            .all(|path| !path.as_str().is_some_and(|path| path.ends_with("Gone"))),
+        "a deleted vault is not a recent entry: {raw}"
+    );
+    assert!(
+        recents.iter().all(|path| {
+            !path
+                .as_str()
+                .is_some_and(|path| path.ends_with("files/notes"))
+        }),
+        "a folder outside the layout is not a recent entry: {raw}"
+    );
+    assert!(
+        f.rt.state
+            .app_private_vault_list()
+            .iter()
+            .any(|vault| vault.path == f.ideas),
+        "both named vaults remain listed"
+    );
+
+    // Reopen: the chosen vault carries the marker.
+    open_settings(&mut f.rt);
+    assert!(f.rt.find("settings-app-vault-2-current").is_some());
+    assert!(f.rt.find("settings-app-vault-0-current").is_none());
+
+    // The name field creates a folder below the app-private parent and opens
+    // it; the default stays listed as the way back.
+    f.rt.update(|s, _| s.vault_field.replace_text("Journal"));
+    click(&mut f.rt, "app-vault-create");
+    let journal = f.files.join("vaults").join("Journal");
+    assert!(journal.is_dir(), "the folder is created below the parent");
+    assert_eq!(f.rt.state.vault.root, journal);
+    assert!(!f.rt.state.settings_open, "creating closes Settings");
+    assert!(
+        f.rt.state.recent_vaults().contains(&journal),
+        "the new vault becomes a recent entry"
+    );
+    open_settings(&mut f.rt);
+    assert!(
+        f.rt.find("settings-app-vault-0").is_some(),
+        "the default vault is still offered"
+    );
+    assert_eq!(
+        f.rt.state.app_private_vault_list().len(),
+        4,
+        "the new vault joins the list"
+    );
+
+    // A path-like name is refused without creating anything or switching.
+    f.rt.update(|s, _| s.vault_field.replace_text("../escape"));
+    click(&mut f.rt, "app-vault-create");
+    assert_eq!(
+        f.rt.state.vault.root, journal,
+        "a refused name does not switch vaults"
+    );
+    assert!(
+        !f.files.join("vaults").join("../escape").exists(),
+        "no folder escapes the app-private parent"
+    );
+    assert!(
+        f.rt.find("app-vault-error").is_some(),
+        "the refusal is drawn in the Vaults tab"
+    );
+    assert_eq!(
+        f.rt.state.app_private_vault_list().len(),
+        4,
+        "no vault was added"
+    );
 }

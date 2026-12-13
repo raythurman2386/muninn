@@ -151,12 +151,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Neuer Tresor",
         Key::SettingsVaultsAndroidTitle => "Tresorspeicher unter Android",
         Key::SettingsVaultsAndroidBody => {
-            "Ihr Tresor gehört zu Muninn und bleibt privat. Er ist kein Ordner in der Dateien-App und wird beim Deinstallieren der App gelöscht. Verwenden Sie „Tresor exportieren“ in der Befehlspalette, um ihn in eine Datei Ihrer Wahl zu kopieren, und „Tresor importieren“, um sie später wiederherzustellen."
+            "Ihre Tresore gehören zu Muninn und bleiben privat. Sie sind keine Ordner in der Dateien-App und werden beim Deinstallieren der App gelöscht. Verwenden Sie „Tresor exportieren“ in der Befehlspalette, um den geöffneten Tresor in eine Datei Ihrer Wahl zu kopieren, und „Tresor importieren“, um sie später wiederherzustellen."
         }
         Key::SettingsVaultsWebTitle => "Tresorspeicher in diesem Browser",
         Key::SettingsVaultsWebBody => {
             "Ihr Tresor liegt im privaten Speicher dieses Browsers für diese Website. Er ist kein Ordner in Ihrem Betriebssystem. Exportieren in den Einstellungen erstellt eine dauerhafte Kopie."
         }
+        Key::SettingsVaultsPrivateTitle => "Tresore auf diesem Telefon",
+        Key::SettingsVaultsPrivateCaption => {
+            "Tresore, die in Muninn liegen. Tippen Sie einen an, um zu wechseln; der geöffnete ist markiert. Der Standardtresor bleibt immer als Rückweg."
+        }
+        Key::SettingsVaultsPrivateDefault => "Standardtresor",
+        Key::SettingsVaultsPrivateCurrent => "Offen",
+        Key::SettingsVaultsPrivateNewLabel => "Name des neuen Tresors",
+        Key::SettingsVaultsPrivateNewHint => {
+            "Der Ordner bleibt in Muninn. Buchstaben, Zahlen, Leerzeichen und Bindestriche sind in Ordnung."
+        }
+        Key::SettingsVaultsPrivateNewAction => "Tresor erstellen",
         Key::SettingsEditorAutosaveTitle => "Verzögerung beim automatischen Speichern",
         Key::SettingsEditorAutosaveCaption => {
             "Sekunden ohne Eingabe, bevor die geöffnete Notiz geschrieben wird."
@@ -918,6 +929,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::ErrorVaultFolderUnsupported => {
             "Diese Version speichert den Tresor im App-Speicher. Es gibt keinen Ordner zum Öffnen."
         }
+        Key::ErrorVaultMissing => "Dieser Tresor ist nicht mehr auf diesem Telefon",
+        Key::ErrorVaultNameEmpty => "Geben Sie einen Namen für den neuen Tresor ein",
+        Key::ErrorVaultNameInvalid => {
+            "Verwenden Sie einen Namen ohne Schrägstriche oder führende Punkte, bis zu 64 Zeichen"
+        }
+        Key::ErrorVaultNameTaken => "Ein Tresor mit diesem Namen existiert bereits",
         Key::ErrorSaveNoteBeforeSwitch => {
             "Speichern oder klären Sie die aktuelle Notiz, bevor Sie den Tresor wechseln"
         }
