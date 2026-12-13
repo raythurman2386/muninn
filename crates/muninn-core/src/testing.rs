@@ -5,8 +5,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::store::{MemoryStore, VaultStore};
 use crate::vault::Vault;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -50,6 +52,21 @@ impl Drop for TempVault {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.root));
     }
+}
+
+/// A [`MemoryStore`] seeded with `files`, plus the [`Vault`] indexing them.
+///
+/// The logical counterpart of [`TempVault`]: no folder, no `std::fs`, the same
+/// vault model. The memory-store contract tests and the watcher's logical-store
+/// test share it so the two fixtures cannot drift.
+#[must_use]
+pub fn memory_vault(root: &str, files: &[(&str, &[u8])]) -> (Arc<MemoryStore>, Vault) {
+    let store = Arc::new(MemoryStore::new(root));
+    for (rel, bytes) in files {
+        store.put_file(rel, bytes);
+    }
+    let vault = Vault::open(Arc::clone(&store) as Arc<dyn VaultStore>).expect("memory vault");
+    (store, vault)
 }
 
 thread_local! {

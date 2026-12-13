@@ -4215,12 +4215,7 @@ mod memory_store_tests {
     use std::sync::Arc;
 
     fn memory(root: &str, files: &[(&str, &[u8])]) -> (Arc<MemoryStore>, Vault) {
-        let store = Arc::new(MemoryStore::new(root));
-        for (rel, bytes) in files {
-            store.put_file(rel, bytes);
-        }
-        let vault = Vault::open(Arc::clone(&store) as Arc<dyn VaultStore>).expect("memory vault");
-        (store, vault)
+        crate::testing::memory_vault(root, files)
     }
 
     fn names(store: &MemoryStore, rel: &str) -> Vec<String> {

@@ -2251,7 +2251,55 @@ impl State {
     /// The old vault is only abandoned after the new one scans successfully and
     /// only when the current buffer is clean: switching must never silently
     /// discard an unresolved conflict or a save that failed.
+    ///
+    /// A folder is one kind of store: this is
+    /// [`State::switch_vault_with_store`] over an
+    /// [`FsStore`](muninn_core::FsStore), so both switches share the guards and
+    /// the adoption tail instead of drifting apart.
     pub fn switch_vault(&mut self, root: PathBuf) -> bool {
+        self.switch_vault_with_store(Arc::new(muninn_core::FsStore::new(root)))
+    }
+
+    /// Replace the open vault with one built over a caller-supplied store, the
+    /// store-backed sibling of [`State::switch_vault`].
+    ///
+    /// This is the seam for a host whose vault is not a local folder: the
+    /// browser's OPFS store today, a SAF tree in a later slice. It runs the same
+    /// guards as [`State::switch_vault`] and then the same adoption tail —
+    /// *including* re-keying the crash-recovery store, the lock high-water
+    /// record and the unlock sessions — so no recovery copy or revision mark
+    /// can bleed from the vault that was open into the one being installed.
+    ///
+    /// [`State::install_store`] deliberately keeps the old keying: it installs
+    /// the bytes behind one root (a rescan, or a browser host's first load), it
+    /// does not switch vaults.
+    ///
+    /// Returns `false` when a guard refuses the switch or the store cannot be
+    /// opened; the old vault and its keyed records are then untouched.
+    pub fn switch_vault_with_store(&mut self, store: Arc<dyn VaultStore>) -> bool {
+        if !self.prepare_vault_switch() {
+            return false;
+        }
+        let root = store.root().to_path_buf();
+        let started = ScanTimer::now();
+        match Vault::open(store) {
+            Ok(vault) => {
+                self.adopt_switched_vault(vault, started);
+                true
+            }
+            Err(e) => {
+                self.log_event("open-failed", &format!("{}: {e}", root.display()));
+                self.error = Some(could_not_open_vault(e));
+                false
+            }
+        }
+    }
+
+    /// The guards every explicit vault switch runs before the old vault is let
+    /// go: flush, refuse a dirty buffer or an unsaved board/kanban, and drop a
+    /// password prompt that belonged to the old vault. `self.error` explains a
+    /// refusal.
+    fn prepare_vault_switch(&mut self) -> bool {
         self.flush();
         if self.dirty() {
             self.error = Some(t(TextKey::ErrorSaveNoteBeforeSwitch).to_owned());
@@ -2271,81 +2319,81 @@ impl State {
         // Per-note encryption (#134): a password prompt belongs to the vault
         // it was opened over, so it never outlives the switch.
         self.cancel_lock_prompt();
-        let started = ScanTimer::now();
-        match Vault::load(&root) {
-            Ok(vault) => {
-                // A successful explicit switch abandons any chunked startup scan
-                // for the old vault; otherwise its completion would overwrite
-                // the newly installed vault.
-                self.scan = None;
-                self.scan_started = None;
-                self.restore_after_scan = None;
-                self.scan_field.focused = false;
-                self.vault = vault;
-                self.list_sidebar_boards();
-                self.log_open(started);
-                self.selected = None;
-                self.selected_path = None;
-                self.history.clear();
-                self.history_index = 0;
-                self.note_editors.clear();
-                self.note_editors_order.clear();
-                self.graph = Graph::new(&self.vault);
-                self.graph_cards_changed();
-                self.cam = Camera::new();
-                self.graph_focus = None;
-                self.graph_tag_hover = None;
-                self.needs_fit = true;
-                self.auto_fit = true;
-                self.dragging = None;
-                self.conflict = None;
-                self.expected_disk = None;
-                self.dirty_at = None;
-                self.trash_undo = None;
-                self.startup_error = None;
-                self.error = None;
-                self.welcome = false;
-                self.broken_panel = false;
-                let recovery = RecoveryStore::at(&self.state_home, &self.vault.root);
-                self.recovered = recovery.scan();
-                self.recovery = recovery;
-                // Per-note encryption (#133): an unlocked note belongs to the
-                // vault it was opened from, and its high-water record is that
-                // vault's too.
-                self.lock_sessions.clear();
-                self.lock_revs = LockRevs::at(&self.state_home, &self.vault.root);
-                self.sweep_locked_recovery();
-                let root = self.vault.root.clone();
-                self.settings.push_recent(&root);
-                self.settings.last_vault = Some(root);
-                self.settings.selected_rel = None;
-                // Boards belong to the vault: drop the old one's list, pick,
-                // open board, remembered views and pending restore.
-                self.clear_boards();
-                self.refresh_boards();
-                self.clear_kanban();
-                let first = self.vault.notes.first().map(|note| note.id);
-                if let Some(id) = first {
-                    self.load_note(id, false);
-                } else {
-                    self.clear_open_note();
-                }
-                self.save_settings();
-                self.refresh_watch();
-                self.refresh_vault_index();
-                // native: Settings › Sync belongs to the vault, not the window.
-                #[cfg(feature = "native")]
-                self.reflect_sync_binding();
-                #[cfg(feature = "native")]
-                self.resume_tailnet_host();
-                true
-            }
-            Err(e) => {
-                self.log_event("open-failed", &format!("{}: {e}", root.display()));
-                self.error = Some(could_not_open_vault(e));
-                false
-            }
+        true
+    }
+
+    /// The tail an explicit switch runs once the new vault scanned: adopt it,
+    /// reset every surface that belonged to the old vault, and re-key the
+    /// state-directory records to the new root.
+    ///
+    /// The re-keying is the part that must not be skipped: recovery copies and
+    /// lock revisions are filed under a vault id derived from the root, and an
+    /// unlocked session holds a key for a note in one vault.
+    fn adopt_switched_vault(&mut self, vault: Vault, started: ScanTimer) {
+        // A successful explicit switch abandons any chunked startup scan
+        // for the old vault; otherwise its completion would overwrite
+        // the newly installed vault.
+        self.scan = None;
+        self.scan_started = None;
+        self.restore_after_scan = None;
+        self.scan_field.focused = false;
+        self.vault = vault;
+        self.list_sidebar_boards();
+        self.log_open(started);
+        self.selected = None;
+        self.selected_path = None;
+        self.history.clear();
+        self.history_index = 0;
+        self.note_editors.clear();
+        self.note_editors_order.clear();
+        self.graph = Graph::new(&self.vault);
+        self.graph_cards_changed();
+        self.cam = Camera::new();
+        self.graph_focus = None;
+        self.graph_tag_hover = None;
+        self.needs_fit = true;
+        self.auto_fit = true;
+        self.dragging = None;
+        self.conflict = None;
+        self.expected_disk = None;
+        self.dirty_at = None;
+        self.trash_undo = None;
+        self.startup_error = None;
+        self.error = None;
+        self.welcome = false;
+        self.broken_panel = false;
+        let recovery = RecoveryStore::at(&self.state_home, &self.vault.root);
+        self.recovered = recovery.scan();
+        self.recovery = recovery;
+        // Per-note encryption (#133): an unlocked note belongs to the
+        // vault it was opened from, and its high-water record is that
+        // vault's too.
+        self.lock_sessions.clear();
+        self.lock_revs = LockRevs::at(&self.state_home, &self.vault.root);
+        self.sweep_locked_recovery();
+        let root = self.vault.root.clone();
+        self.settings.push_recent(&root);
+        self.settings.last_vault = Some(root);
+        self.settings.selected_rel = None;
+        // Boards belong to the vault: drop the old one's list, pick,
+        // open board, remembered views and pending restore.
+        self.clear_boards();
+        self.refresh_boards();
+        self.clear_kanban();
+        let first = self.vault.notes.first().map(|note| note.id);
+        if let Some(id) = first {
+            self.load_note(id, false);
+        } else {
+            self.clear_open_note();
         }
+        self.save_settings();
+        self.refresh_watch();
+        self.refresh_vault_index();
+        // native: Settings › Sync belongs to the vault, not the window.
+        #[cfg(feature = "native")]
+        self.reflect_sync_binding();
+        #[cfg(feature = "native")]
+        self.resume_tailnet_host();
     }
 
     /// The recent-vault MRU, newest first.
@@ -6248,6 +6296,11 @@ impl State {
     /// of a finished startup scan, exactly as [`State::install_sources`] runs
     /// it. Errors are the store's own: a missing or unreadable root, or a
     /// read-only store that refuses to create a root it did not find.
+    ///
+    /// This installs the bytes behind one root; it does not switch vaults, so
+    /// the recovery and lock records keep their keying. A host that is opening
+    /// a *different* vault through a store wants
+    /// [`State::switch_vault_with_store`], which re-keys them.
     pub fn install_store(&mut self, store: Arc<dyn VaultStore>) -> Result<(), String> {
         let vault = Vault::open(store).map_err(could_not_open_vault)?;
         if self.install_scanned_vault(vault) {
@@ -8256,3 +8309,6 @@ mod tests {
 
 #[cfg(test)]
 mod lock_quit_tests;
+
+#[cfg(test)]
+mod store_switch_tests;
