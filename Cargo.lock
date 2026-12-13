@@ -2466,6 +2466,7 @@ dependencies = [
  "aes-gcm",
  "getrandom 0.4.4",
  "jni 0.21.1",
+ "muninn-android-saf",
  "muninn-core",
  "muninn-i18n",
  "muninn-sync",
@@ -2474,6 +2475,14 @@ dependencies = [
  "rune",
  "sha2",
  "zeroize",
+]
+
+[[package]]
+name = "muninn-android-saf"
+version = "0.17.3"
+dependencies = [
+ "jni 0.21.1",
+ "muninn-saf",
 ]
 
 [[package]]
@@ -2521,6 +2530,13 @@ name = "muninn-import"
 version = "0.17.3"
 dependencies = [
  "anydoc",
+]
+
+[[package]]
+name = "muninn-saf"
+version = "0.17.3"
+dependencies = [
+ "muninn-core",
 ]
 
 [[package]]

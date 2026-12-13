@@ -121,7 +121,8 @@ pub use poll::poll;
 pub use recovery::{RecoveryEntry, RecoverySlot};
 pub use settings::{
     DEFAULT_AUTOSAVE_DELAY, Density, GraphEffectIntensity, GraphEffects, LanguageChoice,
-    RECENT_VAULTS_MAX, ReduceMotion, Settings, ThemeMode, config_home,
+    RECENT_VAULTS_MAX, ReduceMotion, SAF_GRANT_READ, SAF_GRANT_WRITE, SAF_VAULTS_MAX, SafVault,
+    Settings, ThemeMode, config_home,
 };
 #[cfg(feature = "native")]
 pub use state::file_action_command;

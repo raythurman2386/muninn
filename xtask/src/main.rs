@@ -227,6 +227,14 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     // front end shares the codec without linking a host or the UI. It sits
     // leafward of the UI and may depend on core alone.
     allowed.insert("muninn-transfer", BTreeSet::from(["muninn-core"]));
+    // The SAF vault store (stage 4b): pure `VaultStore` work over a byte-level
+    // document backend, with no Android or JNI types, so it is host-tested with
+    // a fake backend. Its JNI adapter is the separate crate below.
+    allowed.insert("muninn-saf", BTreeSet::from(["muninn-core"]));
+    // The Android-only JNI half: Kotlin's `dev.muninn.SafVault` through `jni`.
+    // It depends on the store contract and nothing that could pull the UI into
+    // the cdylib's audited boundary.
+    allowed.insert("muninn-android-saf", BTreeSet::from(["muninn-saf"]));
     allowed.insert(
         "muninn-ui",
         BTreeSet::from([
@@ -285,6 +293,7 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
         BTreeSet::from([
             "muninn-core",
             "muninn-i18n",
+            "muninn-android-saf",
             "muninn-sync",
             "muninn-transfer",
             "muninn-ui",

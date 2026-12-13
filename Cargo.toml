@@ -12,6 +12,8 @@ members = [
     "crates/muninn-android",
     "crates/muninn-web",
     "crates/muninn-sync-worker",
+    "crates/muninn-saf",
+    "crates/muninn-android-saf",
     "xtask",
 ]
 default-members = ["crates/muninn-app"]
@@ -46,6 +48,8 @@ muninn-sync = { path = "crates/muninn-sync", version = "0.17.3" }
 muninn-transfer = { path = "crates/muninn-transfer", version = "0.17.3" }
 muninn-ui = { path = "crates/muninn-ui", version = "0.17.3" }
 muninn-web = { path = "crates/muninn-web", version = "0.17.3" }
+muninn-saf = { path = "crates/muninn-saf", version = "0.17.3" }
+muninn-android-saf = { path = "crates/muninn-android-saf", version = "0.17.3" }
 
 # Exact pin while pre-1.0: conversion output and the parser limits are part of
 # the import contract, so a patch release is reviewed rather than floated in.

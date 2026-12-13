@@ -53,6 +53,123 @@ pub const AUTOSAVE_MAX_DELAY: f64 = 10.0;
 /// How many recently opened vaults are remembered (MRU, newest first).
 pub const RECENT_VAULTS_MAX: usize = 5;
 
+/// How many Android SAF tree vaults a settings file remembers (MRU, newest
+/// first). A descriptor is small (a URI and a label), so the cap is generous;
+/// it only stops a file that keeps a record of every pick from growing.
+pub const SAF_VAULTS_MAX: usize = 8;
+
+/// Bit: the persisted Android grant allows reading a SAF tree. Mirrors
+/// `GRANT_READ` in `muninn-saf`.
+pub const SAF_GRANT_READ: u32 = 1;
+
+/// Bit: the persisted Android grant allows writing a SAF tree. Mirrors
+/// `GRANT_WRITE` in `muninn-saf`.
+pub const SAF_GRANT_WRITE: u32 = 2;
+
+/// One Android Storage Access Framework vault: a persisted tree grant, not a
+/// local folder path.
+///
+/// `uri` is the `content://` tree URI Android handed back from
+/// `ACTION_OPEN_DOCUMENT_TREE`; `label` is the display name the picker
+/// reported; `provider` is the URI authority (which document provider owns the
+/// tree); `last_opened` is Unix seconds of the last successful open.
+///
+/// `grant` is the last grant state this app observed, as `SAF_GRANT_READ` /
+/// `SAF_GRANT_WRITE` bits. It is a diagnostic, not an authority: Android can
+/// drop a tree grant while the app is not running (the folder moved or was
+/// deleted), so the settings surface asks Kotlin's `SafVault.grantStatus`
+/// again when it draws. A stale read/write bit must never be treated as
+/// permission to write. Removing a descriptor releases the grant and never
+/// deletes a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafVault {
+    /// The `content://…/tree/…` URI.
+    pub uri: String,
+    /// The display name shown in Settings › Vaults.
+    pub label: String,
+    /// The document provider authority (the URI host).
+    pub provider: String,
+    /// The last observed `SAF_GRANT_*` bits; re-checked before use.
+    pub grant: u32,
+    /// Unix seconds of the last successful open, when it has been opened.
+    pub last_opened: Option<u64>,
+}
+
+impl SafVault {
+    /// Whether the last observed grant included reading.
+    #[must_use]
+    pub fn can_read(&self) -> bool {
+        self.grant & SAF_GRANT_READ != 0
+    }
+
+    /// Whether the last observed grant included writing.
+    #[must_use]
+    pub fn can_write(&self) -> bool {
+        self.grant & SAF_GRANT_WRITE != 0
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "uri": self.uri,
+            "label": self.label,
+            "provider": self.provider,
+            "grant": self.grant & (SAF_GRANT_READ | SAF_GRANT_WRITE),
+            "last_opened": self.last_opened,
+        })
+    }
+
+    /// One stored descriptor, or `None` when it is not a SAF tree.
+    fn from_json(value: &Value) -> Option<SafVault> {
+        let uri = value
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|uri| uri.starts_with("content://"))?;
+        let grant = value
+            .get("grant")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u64::from(SAF_GRANT_READ | SAF_GRANT_WRITE));
+        Some(SafVault {
+            uri: uri.to_owned(),
+            label: value
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            provider: value
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            grant: grant as u32,
+            last_opened: value.get("last_opened").and_then(Value::as_u64),
+        })
+    }
+}
+
+/// The JSON array for [`Settings::saf_vaults`].
+fn saf_vaults_json(vaults: &[SafVault]) -> Value {
+    Value::Array(vaults.iter().map(SafVault::to_json).collect())
+}
+
+/// Load the stored SAF descriptors, dropping anything that is not a
+/// `content://` tree, duplicate URIs, and entries past [`SAF_VAULTS_MAX`].
+fn load_saf_vaults(value: Option<&Value>) -> Vec<SafVault> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut vaults: Vec<SafVault> = Vec::new();
+    for item in items {
+        if let Some(vault) = SafVault::from_json(item)
+            && !vaults.iter().any(|known| known.uri == vault.uri)
+        {
+            vaults.push(vault);
+        }
+    }
+    vaults.truncate(SAF_VAULTS_MAX);
+    vaults
+}
+
 /// Longest default note template kept, in characters. The Settings page and
 /// the loader both clamp to this so a runaway paste cannot bloat
 /// `settings.json` or every note created from it.
@@ -788,6 +905,11 @@ pub struct Settings {
     /// Recent vaults, most recently opened first, capped at
     /// [`RECENT_VAULTS_MAX`].
     pub recent_vaults: Vec<PathBuf>,
+    /// Android SAF tree vaults the person has chosen, newest first, capped at
+    /// [`SAF_VAULTS_MAX`]. Android only: a descriptor is a persisted URI grant,
+    /// not a path, so it never enters `last_vault` or `recent_vaults`, which
+    /// remain the app-private folder's path contract.
+    pub saf_vaults: Vec<SafVault>,
     /// Markdown inserted at the top of each new note, exactly as typed (a
     /// missing trailing newline is added when the note is created). Empty —
     /// the default — keeps the original heading-only note body. Clamped to
@@ -881,6 +1003,7 @@ impl Default for Settings {
             scope: Scope::Global,
             autosave_delay: DEFAULT_AUTOSAVE_DELAY,
             recent_vaults: Vec::new(),
+            saf_vaults: Vec::new(),
             note_template: String::new(),
             sync: SyncPrefs::default(),
             reduce_motion: ReduceMotion::System,
@@ -992,6 +1115,7 @@ impl Settings {
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
+            "saf_vaults": saf_vaults_json(&self.saf_vaults),
             "note_template": clamp_note_template(&self.note_template),
             "sync": self.sync.to_json(),
             "reduce_motion": self.reduce_motion.as_key(),
@@ -1040,6 +1164,18 @@ impl Settings {
         self.recent_vaults.retain(|known| known != &path);
         self.recent_vaults.insert(0, path);
         self.recent_vaults.truncate(RECENT_VAULTS_MAX);
+    }
+
+    /// Promote a SAF tree to the front of its list, de-duplicating by URI and
+    /// capping the list. Only a `content://` tree is accepted: a local path in
+    /// this list would be a second, conflicting vault contract.
+    pub fn remember_saf_vault(&mut self, vault: SafVault) {
+        if !vault.uri.starts_with("content://") {
+            return;
+        }
+        self.saf_vaults.retain(|known| known.uri != vault.uri);
+        self.saf_vaults.insert(0, vault);
+        self.saf_vaults.truncate(SAF_VAULTS_MAX);
     }
 
     fn from_value(value: &Value) -> Settings {
@@ -1091,6 +1227,7 @@ impl Settings {
             }
             settings.recent_vaults.truncate(RECENT_VAULTS_MAX);
         }
+        settings.saf_vaults = load_saf_vaults(value.get("saf_vaults"));
         settings.note_template = value
             .get("note_template")
             .and_then(Value::as_str)
@@ -1346,6 +1483,14 @@ mod tests {
             scope: Scope::Local,
             autosave_delay: 0.8,
             recent_vaults: vec![PathBuf::from("/tmp/notes"), PathBuf::from("/tmp/other")],
+            saf_vaults: vec![SafVault {
+                uri: "content://com.android.externalstorage.documents/tree/primary%3AMuninn"
+                    .to_owned(),
+                label: "Muninn".to_owned(),
+                provider: "com.android.externalstorage.documents".to_owned(),
+                grant: SAF_GRANT_READ | SAF_GRANT_WRITE,
+                last_opened: Some(1_700_000_000),
+            }],
             note_template: "---\ntags: []\n---".to_owned(),
             sync: SyncPrefs::default(),
             reduce_motion: ReduceMotion::On,
@@ -1738,6 +1883,74 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn saf_vaults_are_uri_keyed_mru_and_survive_a_round_trip() {
+        let home = temp_config("saf-vaults");
+        let mut settings = Settings::default();
+        for index in 0..(SAF_VAULTS_MAX + 2) {
+            settings.remember_saf_vault(SafVault {
+                uri: format!(
+                    "content://com.android.externalstorage.documents/tree/primary%3AFolder{index}"
+                ),
+                label: format!("Folder {index}"),
+                provider: "com.android.externalstorage.documents".to_owned(),
+                grant: SAF_GRANT_READ | SAF_GRANT_WRITE,
+                last_opened: Some(1_700_000_000 + index as u64),
+            });
+        }
+        assert_eq!(settings.saf_vaults.len(), SAF_VAULTS_MAX);
+        assert_eq!(settings.saf_vaults[0].label, "Folder 9");
+        assert!(settings.saf_vaults[0].can_read());
+        assert!(settings.saf_vaults[0].can_write());
+
+        // Re-opening an older tree promotes it without duplicating it.
+        let older = settings.saf_vaults[3].clone();
+        settings.remember_saf_vault(older.clone());
+        assert_eq!(settings.saf_vaults[0].uri, older.uri);
+        assert_eq!(
+            settings
+                .saf_vaults
+                .iter()
+                .filter(|vault| vault.uri == older.uri)
+                .count(),
+            1
+        );
+
+        // A local path is not a SAF descriptor and is refused.
+        settings.remember_saf_vault(SafVault {
+            uri: "/tmp/notes".to_owned(),
+            label: "not a tree".to_owned(),
+            provider: String::new(),
+            grant: 0,
+            last_opened: None,
+        });
+        assert!(
+            settings
+                .saf_vaults
+                .iter()
+                .all(|vault| vault.uri != "/tmp/notes")
+        );
+
+        settings.save_to(&home).expect("save settings");
+        let loaded = Settings::load_from(&home);
+        assert_eq!(loaded.saf_vaults, settings.saf_vaults);
+
+        // A hand-edited list drops entries that are not content:// trees.
+        let mut value = settings.to_value();
+        value["saf_vaults"]
+            .as_array_mut()
+            .expect("saf_vaults array")
+            .push(serde_json::json!({"uri": "/etc/passwd", "label": "no"}));
+        let parsed = Settings::from_value(&value);
+        assert!(
+            parsed
+                .saf_vaults
+                .iter()
+                .all(|vault| vault.uri.starts_with("content://"))
+        );
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

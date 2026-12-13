@@ -1,0 +1,23 @@
+[package]
+name = "muninn-saf"
+description = "Android Storage Access Framework vault store over a byte-level document backend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# The store is pure `VaultStore` work: a synthetic root, a relative-path to
+# document-id map and no Android types. The JNI bridge lives in
+# `muninn-android-saf`, so the same contract is exercised on a host with a
+# fake backend and on the phone with `ContentResolver`.
+[dependencies]
+muninn-core.workspace = true
+
+[dev-dependencies]
+# `store_conformance`: the #470 contract suite this store is held to.
+muninn-core = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -7,8 +7,8 @@
 //! pinned against in `vault.rs`'s memory-store tests; this module turns the same
 //! flows into checks any store can run.
 //!
-//! A future `SafStore` over `content://` URIs should call [`assert_all`] (or
-//! [`verify`]) from one test of its own:
+//! The SAF tree store (`muninn-saf`'s `SafStore`) calls [`assert_all`] from one
+//! test of its own, over an in-memory document backend:
 //!
 //! ```
 //! # #[cfg(feature = "test-support")]

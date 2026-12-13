@@ -250,6 +250,15 @@ fn init() -> State {
     // The palette's export/import rows exist only where a host registered its
     // archive destination; the phone answers with Rune's SAF file pickers.
     export_import::install();
+    // The SAF tree vault's JNI bridge is a later slice's Vaults-tab entry, but
+    // its Kotlin half is installed by the activity at every boot. Referencing
+    // the crate here keeps its `#[no_mangle]` entry points in the cdylib: an
+    // unused dependency would be dropped, and the first "Open folder" tap
+    // would then hit UnsatisfiedLinkError.
+    #[cfg(target_os = "android")]
+    {
+        let _ = muninn_android_saf::bridge_installed();
+    }
     let mut state = State::with_settings(root, state_home, config_home, settings);
     // From here the shared UI draws the phone's vault list and name field, and
     // only accepts vaults inside this layout.

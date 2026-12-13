@@ -34,8 +34,8 @@
 //! `store_conformance` (behind `test-support`) is the contract suite a new store
 //! runs against itself. It drives the same create, write, rename,
 //! move, trash, restore and guarded-write flows as the memory-store tests in
-//! `vault.rs`, so a future SAF store is held to the behaviour the vault model
-//! already assumes instead of to a second, silently diverging copy.
+//! `vault.rs`, so the SAF tree store (`muninn-saf`) is held to the behaviour the
+//! vault model already assumes instead of to a second, silently diverging copy.
 //!
 //! [`Vault::load`]: crate::Vault::load
 //! [`Vault::from_sources`]: crate::Vault::from_sources
@@ -102,8 +102,8 @@ impl StoreMeta {
 /// The flags are capabilities, not assumptions the vault makes: every caller
 /// decides what to do when one is false, and the honest answer for a new store
 /// is the conservative one. [`Default`] is therefore "no" to all four, which is
-/// what a store like the OPFS mirror, the sync mirrors and a future SAF store
-/// over `content://` URIs report until they can say otherwise.
+/// what a store like the OPFS mirror, the sync mirrors and the SAF tree store
+/// over `content://` URIs (`muninn-saf`) report until they can say otherwise.
 ///
 /// The native filesystem and the in-memory store opt in to what they actually
 /// deliver (see [`FsStore`] and [`MemoryStore`]), so no existing behaviour

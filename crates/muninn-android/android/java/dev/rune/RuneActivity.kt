@@ -130,6 +130,14 @@ open class RuneActivity : Activity() {
         // reach Play services; the bridge itself keeps only a weak reference.
         runCatching { MuninnAuthorization.install(this) }
         runeView = RuneView(this, nativeLibraryName())
+        // Stage 4b: remember the application context and hand the SAF tree
+        // wrapper to the Rust bridge. Nothing opens a tree until the Vaults
+        // tab lands, but the Kotlin half must be installed before that slice's
+        // picker can ask for one. Installing after RuneView guarantees the
+        // native library is loaded even when the Keystore handshake above
+        // failed and skipped its own load; a missing bridge stays a caught
+        // failure, never a crash before the first note is drawn.
+        runCatching { dev.muninn.SafVault.install(applicationContext) }
         // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
         // compositor a beat before uncovering the surface. `onFirstFrame`
         // fires on the second drawn frame, not on a no-draw tick.
