@@ -216,6 +216,7 @@ fn apply_import(state: &mut State, entries: &[ArchiveEntry]) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use muninn_core::testing::TempVault;
@@ -225,6 +226,16 @@ mod tests {
     use super::*;
 
     const PIC: &[u8] = b"\x89PNG-not-really-a-picture";
+
+    // The picker hooks and the worker-result queue are process globals; run
+    // these tests one at a time and start each with an empty queue.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        guard
+    }
 
     /// A headless phone window over a temporary vault: the shared UI's view at
     /// the 360 dp floor with this host's poll wrapper installed.
@@ -248,12 +259,12 @@ mod tests {
         fn pump(&mut self, step: &str) {
             // The archive worker is a real thread: give it room on slower
             // CI runners (macOS and the arm leg were timing out at ~3 s).
-            for _ in 0..1200 {
+            for _ in 0..1500 {
                 self.rt.frame(1.0 / 60.0);
                 if self.rt.state.notice.is_some() || self.rt.state.error.is_some() {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(40));
             }
             panic!("the {step} never reported a status line");
         }
@@ -271,6 +282,7 @@ mod tests {
 
     #[test]
     fn installed_hooks_offer_the_two_palette_rows() {
+        let _serial = serial();
         install();
         assert!(
             muninn_ui::vault_transfer::available(),
@@ -290,6 +302,7 @@ mod tests {
     /// come back.
     #[test]
     fn a_picked_export_imports_into_a_fresh_vault() {
+        let _serial = serial();
         install();
         let source = seeded();
         let mut from = Phone::open(&source, "source");
@@ -374,6 +387,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_export_changes_nothing() {
+        let _serial = serial();
         install();
         let source = TempVault::new(&[("A.md", "# A\n")]);
         let mut phone = Phone::open(&source, "cancelled");
