@@ -6,11 +6,24 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-13
+
+### Added
+
+- **RTL direction seam** — `Lang::is_rtl()` plus Rune's `labels::set_locale`/`set_direction` are wired in `State::apply_language`, so native field/spellcheck menus follow the UI language. No view sets `El::dir` yet and no RTL locale pack ships; this is preparation, not RTL support (#453/#454).
+
+### Changed
+
+- **Dependencies** — `getrandom` 0.4.4, `serde_json` 1.0.157 in the fuzz lockfile, and `ab_glyph`/`owned_ttf_parser` moved past the yanked release (#447/#449/#450).
+- **Docs** — `docs/i18n.md` records the cleared upstream Rune gate and the remaining app-side RTL work; the Android mobile plan and Store-listing status are current (#446/#452/#453).
+
 ### Fixed
 
 - **Language dropdown alignment** — the Settings listbox is anchored under its trigger instead of the full-width card column, so it no longer opens far to the right on phone or desktop (#459).
 - **Density picker on phones** — Compact, Comfortable and Spacious are now three full-width 48 pt rows in a vertical list on compact layouts (one equal-width row on wide pages), with a stronger selected state and a check mark; long translated labels no longer wrap or orphan the last choice (#460).
 - **Settings appearance consistency** — the header, tab strip and cards share one density-aware gutter, the Language trigger and Theme segments meet the 48 pt phone floor beside the Density rows, and the Appearance page now joins the 200 percent text sweep at phone widths (#461).
+- **Android follow-ups** — Settings copy no longer promises an in-app export in any locale; Escape/Back clears the drawer's typed filter; the Kanban Table view fits 320/360/390 dp without clipping the Card column (#384/#386/#448).
+- **CI and smoke harness** — the pinned AppImage tool/runtime downloads retry transient failures with fixture coverage, and three harness drifts plus two stale assumptions were corrected (contrast-repaired fill colours, a fixed test palette, conflict-aware Kanban helper, board-picker click, two-Esc palette contract). The full headless UI suite is 46/46 (#348/#451/#455/#456/#457/#458).
 
 ## [0.17.2] - 2026-12-11
 
