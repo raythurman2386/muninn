@@ -7,7 +7,8 @@
 //! the runtime's laid-out geometry: a text element's `visible` rect is its
 //! rect intersected with every ancestor clip, so `visible` smaller than the
 //! part a scroll viewport allows means a box, card or column clipped its text.
-//! A non-scrolled text element must also sit inside the window.
+//! A non-scrolled text element must also sit inside the window. The 200% text
+//! sweep also runs Appearance at 320×700 and 360×780 (#461).
 //!
 //! Legitimate clipping, and only this:
 //!
@@ -36,6 +37,11 @@ use muninn_ui::{
 use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, text};
 
 const WINDOW_SIZES: [(f32, f32); 2] = [(840.0, 640.0), (1180.0, 780.0)];
+
+/// #461: the Appearance page is phone-first, so its 200% run also covers the
+/// two narrowest phone widths. Other scenes keep the desktop sizes: their
+/// phone shells are audited by `phone_shell` and `phone_text`.
+const PHONE_SIZES: [(f32, f32); 2] = [(320.0, 700.0), (360.0, 780.0)];
 const TOLERANCE: f32 = 1.0;
 
 const BOARD: &str = "\
@@ -396,78 +402,89 @@ fn every_copy_heavy_screen_fits_its_clips_at_200_percent_text() {
         Scene::Palette,
         Scene::Settings(SettingsTab::Vaults),
         Scene::Settings(SettingsTab::Editor),
+        Scene::Settings(SettingsTab::Appearance),
         Scene::Settings(SettingsTab::Sync),
         Scene::LockPrompt,
     ];
+    // #461: Appearance was excluded while #459/#460 were open; its phone
+    // widths join this sweep now that the header, language trigger and theme
+    // segments keep their targets at 200%.
+    let runs: Vec<(Scene, (f32, f32))> = scenes
+        .iter()
+        .flat_map(|scene| WINDOW_SIZES.iter().map(move |size| (*scene, *size)))
+        .chain(
+            PHONE_SIZES
+                .iter()
+                .map(|size| (Scene::Settings(SettingsTab::Appearance), *size)),
+        )
+        .collect();
     for lang in [Lang::EnUs, Lang::Pseudo] {
-        for size in WINDOW_SIZES {
-            for scene in scenes {
-                let (_vault, mut rt) = runtime(scene, size, lang);
-                rt.set_system_text_scale(2.0);
-                for _ in 0..12 {
-                    rt.frame(1.0 / 60.0);
-                }
-                let elements = rt.elements();
-                let found = clipped_text(&elements, size);
-                assert!(
-                    found.is_empty(),
-                    "[{}] 200% {}",
-                    lang.tag(),
-                    report(scene, size, &found)
-                );
-                let cramped: Vec<String> = elements
-                    .iter()
-                    .filter_map(|e| {
-                        let key = e.key.as_deref()?;
-                        // The named roles whose call sites used to re-apply a
-                        // literal line height: the title bar's `ui_medium` on
-                        // 20, the editor's `body` on 25 and the caption on 16.
-                        if !matches!(key, "topbar-title" | "editor" | "lock-prompt-note") {
-                            return None;
-                        }
-                        let style = e.text_style.as_ref()?;
-                        (style.line_height < style.size - TOLERANCE).then(|| {
-                            format!(
-                                "{key} size={} line={} rect={:?}",
-                                style.size, style.line_height, e.rect
-                            )
-                        })
+        for &(scene, size) in &runs {
+            let (_vault, mut rt) = runtime(scene, size, lang);
+            rt.set_system_text_scale(2.0);
+            for _ in 0..12 {
+                rt.frame(1.0 / 60.0);
+            }
+            let elements = rt.elements();
+            let found = clipped_text(&elements, size);
+            assert!(
+                found.is_empty(),
+                "[{}] 200% {}",
+                lang.tag(),
+                report(scene, size, &found)
+            );
+            let cramped: Vec<String> = elements
+                .iter()
+                .filter_map(|e| {
+                    let key = e.key.as_deref()?;
+                    // The named roles whose call sites used to re-apply a
+                    // literal line height: the title bar's `ui_medium` on
+                    // 20, the editor's `body` on 25 and the caption on 16.
+                    if !matches!(key, "topbar-title" | "editor" | "lock-prompt-note") {
+                        return None;
+                    }
+                    let style = e.text_style.as_ref()?;
+                    (style.line_height < style.size - TOLERANCE).then(|| {
+                        format!(
+                            "{key} size={} line={} rect={:?}",
+                            style.size, style.line_height, e.rect
+                        )
                     })
-                    .collect();
-                assert!(
-                    cramped.is_empty(),
-                    "[{}] 200% {} at {}×{} has {}/{:?} text lines shorter than their glyphs",
-                    lang.tag(),
-                    scene.name(),
-                    size.0,
-                    size.1,
-                    cramped.len(),
-                    cramped
-                );
+                })
+                .collect();
+            assert!(
+                cramped.is_empty(),
+                "[{}] 200% {} at {}×{} has {}/{:?} text lines shorter than their glyphs",
+                lang.tag(),
+                scene.name(),
+                size.0,
+                size.1,
+                cramped.len(),
+                cramped
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("topbar-title") && e.text_style.is_some())
+                    || !matches!(scene, Scene::Editor | Scene::LockPrompt),
+                "[{}] 200% {} drew no title to check",
+                lang.tag(),
+                scene.name()
+            );
+            let required = match scene {
+                Scene::Editor => Some("editor"),
+                Scene::LockPrompt => Some("lock-prompt-note"),
+                _ => None,
+            };
+            if let Some(key) = required {
                 assert!(
                     elements
                         .iter()
-                        .any(|e| e.key.as_deref() == Some("topbar-title") && e.text_style.is_some())
-                        || !matches!(scene, Scene::Editor | Scene::LockPrompt),
-                    "[{}] 200% {} drew no title to check",
+                        .any(|e| e.key.as_deref() == Some(key) && e.text_style.is_some()),
+                    "[{}] 200% {} drew no {key} to check",
                     lang.tag(),
                     scene.name()
                 );
-                let required = match scene {
-                    Scene::Editor => Some("editor"),
-                    Scene::LockPrompt => Some("lock-prompt-note"),
-                    _ => None,
-                };
-                if let Some(key) = required {
-                    assert!(
-                        elements
-                            .iter()
-                            .any(|e| e.key.as_deref() == Some(key) && e.text_style.is_some()),
-                        "[{}] 200% {} drew no {key} to check",
-                        lang.tag(),
-                        scene.name()
-                    );
-                }
             }
         }
     }
