@@ -246,12 +246,14 @@ mod tests {
 
         /// Run frames until a status line lands, or fail after a generous bound.
         fn pump(&mut self, step: &str) {
-            for _ in 0..600 {
+            // The archive worker is a real thread: give it room on slower
+            // CI runners (macOS and the arm leg were timing out at ~3 s).
+            for _ in 0..1200 {
                 self.rt.frame(1.0 / 60.0);
                 if self.rt.state.notice.is_some() || self.rt.state.error.is_some() {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(20));
             }
             panic!("the {step} never reported a status line");
         }
