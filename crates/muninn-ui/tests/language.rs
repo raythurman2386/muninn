@@ -40,6 +40,39 @@ fn under_language_listbox(elements: &[rune::ElementInfo], index: usize) -> bool 
     false
 }
 
+/// #459: the listbox hangs under its trigger, not off to its right. The
+/// Appearance card's column stretches its children, so the Select's anchor
+/// wrapper used to be card-wide while the trigger sits at the card's left
+/// edge; the kit's default `BottomEnd` then right-aligned a 160-368 pt
+/// listbox against that stretched wrapper, dropping it hundreds of points to
+/// the right of the visible trigger and over the Density card on a phone.
+fn assert_listbox_hangs_under_its_trigger(rt: &Runtime<State>, size: (f32, f32)) {
+    let trigger = rt
+        .presented("settings-language")
+        .unwrap_or_else(|| panic!("the trigger is drawn at {size:?}"))
+        .0;
+    let popup = rt
+        .presented("settings-language-content")
+        .unwrap_or_else(|| panic!("the listbox is drawn at {size:?}"))
+        .0;
+    assert!(
+        (popup[0] - trigger[0]).abs() <= 1.0,
+        "the listbox starts under the trigger at {size:?}: {popup:?} vs {trigger:?}"
+    );
+    assert!(
+        popup[0] >= -1.0 && popup[0] + popup[2] <= size.0 + 1.0,
+        "the listbox stays inside the window at {size:?}: {popup:?}"
+    );
+    assert!(
+        popup[1] >= trigger[1] + trigger[3] - 1.0,
+        "the listbox sits below the trigger at {size:?}: {popup:?} vs {trigger:?}"
+    );
+    assert!(
+        popup[1] + popup[3] <= size.1 + 1.0,
+        "the listbox stays inside the window at {size:?}: {popup:?}"
+    );
+}
+
 /// Ties every test that reads or writes the language globals to one at a time,
 /// and restores both seams afterwards (including after a panic).
 struct LanguageGuard {
@@ -482,6 +515,7 @@ fn the_picker_lists_system_and_every_shipped_endonym() {
         rt.find("settings-language-content").is_some(),
         "the listbox is mounted at the root"
     );
+    assert_listbox_hangs_under_its_trigger(&rt, (1180.0, 780.0));
     let texts = drawn(&rt);
     assert!(
         texts
@@ -606,6 +640,26 @@ fn the_picker_lists_system_and_every_shipped_endonym() {
         LanguageChoice::Language(Lang::Es),
         "Escape keeps the previous choice"
     );
+
+    // The phone frame is where the old card-wide anchor was most visible: the
+    // listbox overlapped the Density card below it.
+    let (_vault, phone_config, _state_home, state) = fixture("picker-phone");
+    let mut phone = Runtime::new(state, view, (360.0, 780.0), Env::new(true, 1.0));
+    phone.poll = Some(poll);
+    phone.on_key = Some(on_key);
+    phone.frame(0.0);
+    phone.update(|s, _| {
+        s.open_settings();
+        s.set_settings_tab(SettingsTab::Appearance);
+    });
+    frame(&mut phone);
+    let (x, y) = phone.find("settings-language").expect("language trigger");
+    phone.pointer_down(x, y);
+    phone.pointer_up(x, y);
+    frame(&mut phone);
+    assert!(phone.state.language_select_open);
+    assert_listbox_hangs_under_its_trigger(&phone, (360.0, 780.0));
+    let _ = fs::remove_dir_all(phone_config);
 }
 
 #[test]

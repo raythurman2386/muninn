@@ -2018,13 +2018,22 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             s.close_language_select();
             tx.instant();
         })
+        // A left-aligned listbox under a hugging trigger, not the kit's
+        // right-aligned default: this trigger sits at the left of a card-wide
+        // column, so `BottomEnd` hung the listbox hundreds of points to its
+        // right (over the Density card on a phone). Near the window edge Rune
+        // flips the alignment back to `End`, so the listbox stays inside.
+        .placement(rune_kit::Placement::BottomStart)
         .build(k, layer)
         // Test/a11y continuity: the trigger itself keeps the old element key.
         .key("settings-language");
     // `Select` anchors its listbox on `{key}-trigger` and returns focus there;
-    // this transparent wrapper carries that key around the keyed trigger.
+    // this transparent wrapper carries that key around the keyed trigger. It
+    // must hug the trigger's width: an anchor stretched by the card's column
+    // would put `BottomEnd`'s listbox at the card's right edge.
     let control = el()
         .key("settings-language-trigger")
+        .w_fit()
         .min_w(0.0)
         .child(trigger);
     settings_section(
