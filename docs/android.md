@@ -581,3 +581,9 @@ fail-closed path.
   Export and import use the single-file SAF pickers; they never grant the app a
   folder.
 - The app-private vault and the view-only phone Board are unchanged.
+
+## Vault choice on Android (decision, 2026-12-13)
+
+The app-private vault remains the default and keeps `FsStore`'s atomic writes, mtimes and watcher. Following tester feedback, a **local SAF tree vault** (`ACTION_OPEN_DOCUMENT_TREE`, persisted grant) is planned as an opt-in so Android users can open and switch a folder they own, like desktop's `--vault`. The first two prerequisites have shipped: real export/import through Rune's single-file SAF pickers (#468/#472) and honouring `last_vault` across restarts (#469/#474). The storage layer for the tree vault is landing next; the folder picker and vault switcher are still to come.
+
+Cloud folders are **not** a SAF live vault: Drive is served by the existing sync, OneDrive by import/export until a Graph integration. `MANAGE_EXTERNAL_STORAGE` stays out of the Play build. SAF vaults accept weaker guarantees (no atomic replace, no inode identity, no reliable change notification) and use a recovery copy; an explicit Refresh is planned but is not yet exposed in the UI. See `docs/research/android/05-mobile-plan.md` decision 2 and the umbrella issue for staged gates.
