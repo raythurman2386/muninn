@@ -1,0 +1,17 @@
+[package]
+name = "muninn-transfer"
+description = "Stored-zip vault archive export and import shared by the browser, desktop and Android hosts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Pure `VaultStore` work over a stored zip: no browser, host or UI dependency,
+# so the browser, the phone and the headless tests exercise one codec.
+[dependencies]
+muninn-core.workspace = true
+
+[lints]
+workspace = true

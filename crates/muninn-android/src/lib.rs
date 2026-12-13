@@ -2,10 +2,11 @@
 //!
 //! Rune owns the Android `Activity`/`SurfaceView` and the JNI bridge; this
 //! crate supplies the app state and the shared `muninn-ui` view. The vault is
-//! app-private POSIX storage under the Android app's home directory — notes
-//! are not a user-visible folder in this first native slice. In-app export is
-//! web-only; Android users must copy notes elsewhere before uninstalling
-//! (issue #445). See `docs/research/android/05-mobile-plan.md`.
+//! app-private POSIX storage under the Android app's home directory, so it is
+//! not a folder in the Files app; the command palette's **Export vault** and
+//! **Import vault** rows are the way to keep or restore a copy through Rune's
+//! single-file SAF pickers (`crates/muninn-android/src/export_import.rs`). See
+//! `docs/research/android/05-mobile-plan.md`.
 //!
 //! Deliberately absent here: desktop tray/autostart/self-update and the shared
 //! native UI. Google authorization goes through Play services'
@@ -30,13 +31,17 @@ use muninn_ui::android_sync::{AndroidAuthorizeJob, AndroidSyncHooks};
 use muninn_ui::fonts::{FAMILIES, FONTS};
 #[cfg(target_os = "android")]
 use muninn_ui::state_home;
-use muninn_ui::{Settings, State, on_key, poll, view};
+use muninn_ui::{Settings, State, on_key, view};
 use rune::AppSpec;
 
 pub mod credentials;
 pub use credentials::{AndroidCredentialStore, LazyAndroidCredentialStore};
 
 pub mod authorization;
+
+// The vault export/import hooks: Rune's single-file SAF pickers and the
+// archive's journey between them and the vault (#468).
+mod export_import;
 
 // The JNI entry points Kotlin calls: the Keystore-unwrapped data key, the Play
 // services access token, and the token-free failure report. Their safety
@@ -196,6 +201,9 @@ fn init() -> State {
     // Drive sign-in and sync are optional: a Keystore that cannot unwrap its
     // data key leaves sync disconnected in the UI, never a crash at boot.
     install_android_sync(&state_home);
+    // The palette's export/import rows exist only where a host registered its
+    // archive destination; the phone answers with Rune's SAF file pickers.
+    export_import::install();
     let settings = Settings::load_from(&config_home);
     let mut state = State::with_settings(root, state_home, config_home, settings);
     // Render the durable token, not just this process's first attempt.
@@ -303,6 +311,23 @@ pub fn start() {
 /// render wakes it, and `poll` rebuilds the rows that waited on it.
 fn setup(s: &mut State, wake: rune::Waker) {
     s.math.set_waker(wake);
+}
+
+/// The shared UI's poll plus the outcomes the SAF picker workers finished.
+///
+/// Keeping the wrapper here, not in `muninn-ui`, is what lets the shared UI
+/// stay host agnostic: the phone is the host with file pickers to drain, and a
+/// picked archive's save guard and re-index need the `State` a poll has.
+fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
+    let mut changed = muninn_ui::poll(s, t, tx);
+    if export_import::drain(s) {
+        changed = true;
+    }
+    // A worker finishing between frames must not wait for the next input.
+    if export_import::busy() {
+        tx.wake_after(export_import::POLL);
+    }
+    changed
 }
 
 rune::android_main!(start);

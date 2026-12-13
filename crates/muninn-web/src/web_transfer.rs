@@ -1,8 +1,9 @@
 //! The browser's file half of vault export and import (#240 slice 6e).
 //!
-//! [`crate::transfer`] owns the archive bytes and [`muninn_ui::vault_transfer`]
-//! owns the palette seam and the import guard; this module is the only part
-//! that touches the page. It registers two callbacks at boot:
+//! [`muninn_transfer::transfer`] owns the archive bytes and
+//! [`muninn_ui::vault_transfer`] owns the palette seam and the import guard;
+//! this module is the only part that touches the page. It registers two
+//! callbacks at boot:
 //!
 //! - **export** reads the OPFS mirror and downloads the archive, using
 //!   `showSaveFilePicker` where the browser has it and a Blob + anchor click
@@ -20,14 +21,14 @@ use std::cell::RefCell;
 
 use js_sys::{Promise, Reflect, Uint8Array};
 use muninn_i18n::{Key, t};
+use muninn_transfer::transfer::{self, ArchiveEntry};
 use muninn_ui::State;
 use muninn_ui::vault_transfer::VaultTransferHooks;
+use rune::Tx;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-
-use crate::transfer::{self, ArchiveEntry};
 
 /// The archive's suggested download name. A file name, not copy.
 const ARCHIVE_NAME: &str = "muninn-vault.zip";
@@ -49,7 +50,11 @@ pub fn install() {
     });
 }
 
-fn export() {
+/// The palette row's export. The page's own pickers need no `Tx`: the bytes
+/// leave through `showSaveFilePicker` or an anchor download, so the frame's
+/// transaction is unused here (#468 widened the hook for hosts with a SAF
+/// file picker).
+fn export(_tx: &mut Tx) {
     let Some(store) = crate::opfs::session_store() else {
         set_error(t(Key::WebExportUnavailable));
         return;
@@ -100,7 +105,9 @@ fn export() {
     });
 }
 
-fn request_import() {
+/// The palette row's import. The page's `<input type="file">` needs no `Tx`;
+/// the picked bytes land in the pending slot the poll loop drains.
+fn request_import(_tx: &mut Tx) {
     let Some(store) = crate::opfs::session_store() else {
         set_error(t(Key::WebImportUnavailable));
         return;

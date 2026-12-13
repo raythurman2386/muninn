@@ -126,7 +126,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "New vault",
         Key::SettingsVaultsAndroidTitle => "Vault storage on Android",
         Key::SettingsVaultsAndroidBody => {
-            "Your vault belongs to Muninn and stays private. It is not a folder in the Files app and is deleted when you uninstall the app. Copy your notes elsewhere before uninstalling."
+            "Your vault belongs to Muninn and stays private. It is not a folder in the Files app and is deleted when you uninstall the app. Use Export vault in the command palette to copy it to a file you choose, and Import vault to restore that file later."
         }
         Key::SettingsVaultsWebTitle => "Vault storage in this browser",
         Key::SettingsVaultsWebBody => {
@@ -1165,5 +1165,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebImportUnreadable => "That file is not a Muninn vault archive.",
         Key::WebArchiveFileType => "ZIP archive",
+        Key::VaultExportDialogTitle => "Save the vault archive",
+        Key::VaultImportDialogTitle => "Open a vault archive",
+        Key::VaultExportDone => "Vault archive saved.",
     }
 }

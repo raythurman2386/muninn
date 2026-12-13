@@ -1,16 +1,17 @@
-//! Browser vault export and import (#240 slice 6e).
+//! Vault export and import over the stored-zip codec (#240 slice 6e).
 //!
 //! Export walks the store's mirror and hands every file's bytes to the stored
 //! zip codec in [`crate::zip`]; import reads the same archive back and writes
 //! each member through [`VaultStore::write_atomic`]. Both directions are pure
-//! `VaultStore` work, so the browser and the native tests exercise one code
-//! path: exporting a `MemoryStore`-seeded vault and importing it into a fresh
-//! one is the same walk the OPFS mirror goes through.
+//! `VaultStore` work, so the browser's OPFS mirror, the phone's app-private
+//! folder and the headless tests exercise one code path: exporting a
+//! `MemoryStore`-seeded vault and importing it into a fresh one is the same
+//! walk every host's store goes through.
 //!
 //! Nothing here decides *when* an import may land: the shared UI runs the
-//! ordinary save guard first (a clean vault only) and re-indexes afterwards,
-//! through [`crate::transfer`]'s caller in the wasm entry. This module owns only
-//! the bytes.
+//! ordinary save guard first (a clean vault only) and re-indexes afterwards
+//! through `muninn_ui::vault_transfer`'s callers in each host. This module owns
+//! only the bytes.
 
 use std::io;
 use std::path::Path;
