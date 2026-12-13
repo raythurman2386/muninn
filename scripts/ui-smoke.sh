@@ -1213,9 +1213,20 @@ step_x11_board_safety() {
   python3 "$harness" x11-chord "$wid" ctrl+4 && sleep 1 || return 1
   # Slice 8: reopen the notes sidebar, as the headless trees these clicks come from.
   python3 "$harness" x11-chord "$wid" ctrl+backslash && sleep 1 || return 1
+  # The board picker must be open before the row point from safety-listed.json
+  # exists; B1/B2 do this, the refusal block forgot it (#456).
+  python3 "$harness" x11-click "$wid" $picker && sleep 1 || return 1
   python3 "$harness" x11-click "$wid" $row || return 1
   draw_one 0 || return 1
+  shot 11-refuse-drawn || return 1
+  python3 "$draw" same "$s/x11-safety-2-drawn.png" "$s/x11-safety-11-refuse-drawn.png" "$tree" ||
+    { echo "the refusal drawing did not reach the canvas"; return 1; }
   cp "$theirs" "$draw_board"
+  # The board watcher only checks every WATCH_INTERVAL (1.5 s). Without this
+  # pause the close can race it: save_board wins and writes over "theirs",
+  # so there is nothing unsaveable to refuse (#456).
+  sleep "$(python3 -c "print(2.5 * max(float('${UI_SMOKE_SLOW:-1}' or 1), 1))")"
+  cmp -s "$theirs" "$draw_board" || { echo "the app overwrote their file before the close"; return 1; }
   python3 "$harness" x11-close "$wid" || return 1
   sleep 3
   kill -0 "$app_pid" 2>/dev/null || { echo "the app quit with an unsaveable, unrecoverable board"; return 1; }
@@ -2889,8 +2900,11 @@ PY
   python3 "$harness" x11-chord "$wid" Down && python3 "$harness" x11-chord "$wid" enter && sleep "$pause" || return 1
   import -window "$wid" "$out/screens/kanban-open-from-palette.png" || return 1
   saved kanban Overloaded.md Overloaded.md || return 1
-  # 6. A key the Kanban page handles: Esc leaves it. Had the search field kept the
-  #    keyboard, Esc would only have let go of it and the mode would stay kanban.
+  # 6. A key the Kanban page handles: Esc leaves it. Rune f3e914e keeps the
+  #    sidebar search field focused after the palette modal unmounts, so the
+  #    first Esc blurs that field and the second reaches the page (the app's
+  #    own kanban_open test documents this). #456.
+  python3 "$harness" x11-chord "$wid" esc && sleep "$pause" || return 1
   python3 "$harness" x11-chord "$wid" esc && sleep "$pause" || return 1
   import -window "$wid" "$out/screens/kanban-open-esc.png" || return 1
   saved editor Overloaded.md Overloaded.md || return 1
