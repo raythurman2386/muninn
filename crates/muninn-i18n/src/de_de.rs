@@ -151,7 +151,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Neuer Tresor",
         Key::SettingsVaultsAndroidTitle => "Tresorspeicher unter Android",
         Key::SettingsVaultsAndroidBody => {
-            "Ihr Tresor gehört zu Muninn und bleibt privat. Er ist kein Ordner in der Dateien-App und wird beim Deinstallieren der App gelöscht. Kopieren Sie Ihre Notizen vor der Deinstallation an einen anderen Ort."
+            "Ihr Tresor gehört zu Muninn und bleibt privat. Er ist kein Ordner in der Dateien-App und wird beim Deinstallieren der App gelöscht. Verwenden Sie „Tresor exportieren“ in der Befehlspalette, um ihn in eine Datei Ihrer Wahl zu kopieren, und „Tresor importieren“, um sie später wiederherzustellen."
         }
         Key::SettingsVaultsWebTitle => "Tresorspeicher in diesem Browser",
         Key::SettingsVaultsWebBody => {
@@ -1299,5 +1299,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebImportUnreadable => "Diese Datei ist kein Muninn-Tresor-Archiv.",
         Key::WebArchiveFileType => "ZIP-Archiv",
+        Key::VaultExportDialogTitle => "Tresorarchiv speichern",
+        Key::VaultImportDialogTitle => "Tresorarchiv öffnen",
+        Key::VaultExportDone => "Tresorarchiv gespeichert.",
     }
 }

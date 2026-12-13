@@ -2462,9 +2462,10 @@ impl State {
         }
         let query = self.palette_field.text.trim().to_lowercase();
         let mut actions = PaletteAction::ALL.to_vec();
-        // #240 slice 6e: export/import exist only where a browser host
-        // registered its picker and download, so the native palette (and a
-        // browser tab that never mounted storage) does not offer dead rows.
+        // #240 slice 6e / #468: export/import exist only where a host
+        // registered its archive destination (the browser's download, the
+        // phone's SAF pickers), so the desktop palette (and a browser tab that
+        // never mounted storage) does not offer dead rows.
         if crate::vault_transfer::available() {
             actions.push(PaletteAction::ExportVault);
             actions.push(PaletteAction::ImportVault);
@@ -2632,9 +2633,6 @@ impl State {
     }
 
     fn palette_run_action(&mut self, action: PaletteAction, tx: &mut rune::Tx) {
-        // native: only the import arm uses the frame's Tx.
-        #[cfg(not(feature = "native"))]
-        let _ = tx;
         match action {
             PaletteAction::OpenLocalGraph => self.open_local_graph(),
             PaletteAction::SwitchVault => {
@@ -2657,10 +2655,12 @@ impl State {
             PaletteAction::ToggleFocusMode => self.toggle_focus_mode(),
             PaletteAction::NewKanban => self.new_kanban(),
             PaletteAction::ExportVault => {
-                self.export_vault();
+                // The host opens its own save target: a browser download or a
+                // single-file SAF picker, both through the frame's transaction.
+                self.export_vault(tx);
             }
             PaletteAction::ImportVault => {
-                self.import_vault();
+                self.import_vault(tx);
             }
             PaletteAction::ConvertToKanban => self.convert_to_kanban(),
             PaletteAction::LockNote => {

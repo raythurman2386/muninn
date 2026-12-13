@@ -67,22 +67,22 @@ fn file_format_tokens_stay_english() {
     }
 }
 
-/// Android has no export: the export hooks are web-only (`vault_transfer.rs`,
-/// `web_transfer.rs`), so the settings storage note must not promise an export
-/// inside Settings. It still has to name the loss on uninstall and tell the
-/// user to copy the notes elsewhere first, in every shipped language.
+/// Android exports and imports through the command palette (#468), so the
+/// settings storage note names that path. It still has to name the loss on
+/// uninstall and tell the person to copy the vault into a chosen file, in
+/// every shipped language.
 #[test]
-fn the_android_vault_note_never_promises_an_in_app_export() {
-    // Lowercase stems per catalog: the word that marks the uninstall loss, and
-    // the verb in the replacement sentence that sends the user to a copy.
-    const COPY_BEFORE_UNINSTALL: &[(&str, &str, &str)] = &[
-        ("en-US", "uninstall", "copy"),
-        ("de-DE", "deinstall", "kopieren"),
-        ("es-ES", "desinstal", "copia"),
-        ("fr-FR", "désinstall", "copiez"),
-        ("pt-BR", "desinstal", "copie"),
+fn the_android_vault_note_names_the_export_path_and_the_uninstall_loss() {
+    // Lowercase stems per catalog: the word that marks the uninstall loss, the
+    // verb that sends the vault to a file, and the export action's name.
+    const STEMS: &[(&str, &str, &str, &str)] = &[
+        ("en-US", "uninstall", "copy", "export"),
+        ("de-DE", "deinstall", "kopieren", "export"),
+        ("es-ES", "desinstal", "copia", "export"),
+        ("fr-FR", "désinstall", "copi", "export"),
+        ("pt-BR", "desinstal", "copia", "export"),
     ];
-    for &(tag, uninstall, copy) in COPY_BEFORE_UNINSTALL {
+    for &(tag, uninstall, copy, export) in STEMS {
         let lang = Lang::SHIPPED
             .iter()
             .copied()
@@ -90,8 +90,8 @@ fn the_android_vault_note_never_promises_an_in_app_export() {
             .expect("the table names a shipped language");
         let text = t_in(lang, Key::SettingsVaultsAndroidBody).to_lowercase();
         assert!(
-            !text.contains("export"),
-            "{tag} still points Android users at an in-app export: {text:?}"
+            text.contains(export),
+            "{tag} does not point Android users at the palette's export: {text:?}"
         );
         assert!(
             text.contains(uninstall),
@@ -99,7 +99,7 @@ fn the_android_vault_note_never_promises_an_in_app_export() {
         );
         assert!(
             text.contains(copy),
-            "{tag} does not tell the user to copy the notes elsewhere first: {text:?}"
+            "{tag} does not tell the user to copy the vault into a file: {text:?}"
         );
     }
 }

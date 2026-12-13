@@ -223,6 +223,10 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     // that seam so a browser build can supply OPFS. Core stays leafward of
     // sync; no vault/UI dependency is introduced.
     allowed.insert("muninn-sync", BTreeSet::from(["muninn-core"]));
+    // The stored-zip vault archive (#468): pure `VaultStore` work, so every
+    // front end shares the codec without linking a host or the UI. It sits
+    // leafward of the UI and may depend on core alone.
+    allowed.insert("muninn-transfer", BTreeSet::from(["muninn-core"]));
     allowed.insert(
         "muninn-ui",
         BTreeSet::from([
@@ -230,6 +234,7 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
             "muninn-graph",
             "muninn-import",
             "muninn-sync",
+            "muninn-transfer",
             "muninn-i18n",
         ]),
     );
@@ -253,7 +258,13 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     // does not link a desktop transport.
     allowed.insert(
         "muninn-web",
-        BTreeSet::from(["muninn-core", "muninn-i18n", "muninn-sync", "muninn-ui"]),
+        BTreeSet::from([
+            "muninn-core",
+            "muninn-i18n",
+            "muninn-sync",
+            "muninn-transfer",
+            "muninn-ui",
+        ]),
     );
     // The browser sync worker (slice 8a-entry): a second wasm-bindgen bundle
     // over `muninn-web`'s worker machinery (`worker` feature, page off) and
@@ -271,7 +282,13 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     // sign-in/refresh seams. It never links the desktop integrations.
     allowed.insert(
         "muninn-android",
-        BTreeSet::from(["muninn-core", "muninn-i18n", "muninn-sync", "muninn-ui"]),
+        BTreeSet::from([
+            "muninn-core",
+            "muninn-i18n",
+            "muninn-sync",
+            "muninn-transfer",
+            "muninn-ui",
+        ]),
     );
     allowed.insert("xtask", BTreeSet::new());
     allowed
@@ -283,7 +300,8 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 /// `xtask wasm-check`: keep the portable crates, the gated UI and the web
 /// crate building for the browser.
 ///
-/// `muninn-core`, `muninn-graph`, `muninn-i18n` and a no-native `muninn-ui`
+/// `muninn-core`, `muninn-graph`, `muninn-i18n`, `muninn-transfer` and a
+/// no-native `muninn-ui`
 /// all compile for `wasm32-unknown-unknown`; `muninn-sync` is checked twice —
 /// with its `native` feature off (the near-empty crate) and with `web` on
 /// (the browser's surface: HTTP boundary, GitHub and Drive clients, credential
@@ -308,6 +326,8 @@ fn wasm_check() -> Result<()> {
         "muninn-graph",
         "-p",
         "muninn-i18n",
+        "-p",
+        "muninn-transfer",
         "--target",
         WASM_TARGET,
     ])?;
@@ -320,6 +340,8 @@ fn wasm_check() -> Result<()> {
         "muninn-graph",
         "-p",
         "muninn-i18n",
+        "-p",
+        "muninn-transfer",
         "--target",
         WASM_TARGET,
         "--",

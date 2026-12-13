@@ -9,8 +9,10 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
 ## What is in this slice
 
 - The shared UI at a 360 dp floor: compact navigation, view-only Board, and
-  Rune's safe-area/keyboard insets. No desktop tray, autostart, self-update,
-  global shortcut or native file dialogs are linked.
+  Rune's safe-area/keyboard insets. No desktop tray, autostart, self-update or
+  global shortcut is linked. The desktop's native file-dialog feature stays
+  off; the phone answers Rune's file dialogs with the Storage Access Framework
+  pickers described below.
 - A **starter vault** is embedded in the binary and copied into the app-private
   folder on first run (notes, links, a sample board and a starter Kanban). Later
   builds never overwrite edits.
@@ -19,8 +21,10 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   directories. Android Auto Backup is disabled so notes are not uploaded by
   default. Atomic writes, mtime guarded saves, the watcher and the file lease
   keep their POSIX semantics. The vault is deliberately *not* a user-visible
-  folder of `.md` files in this slice, and there is no in-app export on Android
-  yet. Copy your notes elsewhere before uninstalling; see issue #445.
+  folder of `.md` files in this slice; the command palette's **Export vault**
+  and **Import vault** rows are the supported way to keep or restore a copy
+  (see **Vault export and import** below). Copy your notes to a file before
+  uninstalling; see issue #445.
   The path comes from Android's `HOME` for the app; a future slice should ask
   the host for `getFilesDir()` through JNI to cover secondary users/work
   profiles explicitly. Settings › Vaults therefore shows a short storage note
@@ -40,6 +44,50 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   API needs are vendored under `crates/muninn-android/vendor/aar/` and checked
   against `SHA256SUMS`. `--bundle` builds both ABIs into one signed `.aab` for
   the Play listing; APKs remain the sideload/internal-app-sharing path.
+
+## Vault export and import
+
+The vault lives in app-private storage, so the app is the only thing that can
+read it. The escape hatch is the command palette: **Export vault** writes the
+whole vault to one `.zip` file you choose, and **Import vault** reads that file
+back. Both rows appear only on a host that registered them, which on Android
+means this build; the desktop palette is unchanged.
+
+- **Single files only.** Android's Storage Access Framework refuses folder
+  dialogs, so export uses `ACTION_CREATE_DOCUMENT` (`Tx::pick_save_file`),
+  suggested name `muninn-vault.zip`, and import uses `ACTION_OPEN_DOCUMENT`
+  (`Tx::pick_file`) with a `.zip` or `.md` filter. Documents cross as a
+  `FileHandle`; no app-private path is handed to another app, and the app does
+  not need read access to your whole storage.
+- **The archive is a stored zip** (method 0, no compression): notes, boards
+  (`.excalidraw`), attachments, dot files and empty folders all leave spelled
+  as they are. It is not zip64, and it holds at most 65,535 members. There is
+  no archive password; a per-note encrypted (locked) note stays as its
+  ciphertext envelope, and every other file is plain text, exactly as it is in
+  the vault.
+- **Import merges; it does not delete.** Members are written through the
+  vault's atomic store, so files the archive contains are created or replaced
+  and files it omits are left alone. A member whose path escapes the vault
+  (`..`, an absolute path, a drive prefix) refuses the whole archive before
+  anything is written.
+- **The ordinary save guard runs first.** Import refuses while the open note,
+  board or kanban still has unsaved edits or a conflict is waiting. Save or
+  discard, then import. The same rule the browser's import uses, and the
+  status line says which action is needed.
+- **Re-indexed after the write.** The vault is scanned again through the same
+  install path a reload uses, so the sidebar, graph, boards and the first note
+  match the imported bytes.
+- **The read runs off the frame thread.** Export walks the store and writes
+  the document on a worker thread, and import reads and parses the picked file
+  on one too. The parsed members are applied by the app's poll, which has the
+  `State` to run the guard, write the files and re-index (the same place the
+  browser's import writes). Closing a picker is silent and changes nothing; a
+  failed read or a refused guard reports a status line instead of changing the
+  vault.
+
+The codec is shared with the browser and the tests: `crates/muninn-transfer`
+is pure `muninn_core` store work, so an archive written on the phone opens in
+the web build (and in a standard desktop zip tool) and the other way round.
 
 The Kotlin host under `crates/muninn-android/android/java/dev/rune/` is copied
 from Rune `f3e914e863b5` (`crates/rune/android/src/main/java`), with local
@@ -411,12 +459,23 @@ adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime|NoClassDefFoundError|mun
 # 6. Sync now with a Ready token publishes/pulls through the Drive app-data
 #    folder. A second Sync now while one runs is refused.
 
-# 7. Keystore first run: clear app data to force it, relaunch, confirm the note
+# 7. Export vault: the palette row opens the system save dialog and writes
+#    muninn-vault.zip to the folder you pick. Re-open it with `unzip -l` to see
+#    the notes, boards and attachments; a cancelled dialog writes nothing.
+adb shell am force-stop com.muninn.android
+adb shell am start -W -n com.muninn.android/dev.rune.RuneActivity
+
+# 8. Import vault: edit the open note and leave it unsaved, then run Import
+#    vault. Expect the "save or discard" status line and an unchanged vault.
+#    Save the note, import the same archive, and expect the vault to re-index.
+#    Import into a fresh install (step 9) to prove the notes come back.
+
+# 9. Keystore first run: clear app data to force it, relaunch, confirm the note
 #    UI still starts and Connect reports the credential state (not a crash).
 adb shell pm clear com.muninn.android   # destructive: resets to the starter vault
 adb shell am start -W -n com.muninn.android/dev.rune.RuneActivity
 
-# 8. No secrets in logcat.
+# 10. No secrets in logcat.
 adb logcat -d | grep -iE "ya29\.|1//0|access_token|refresh_token|client_secret"
 # Expect no app lines. adb's own command echo is not app output.
 ```
@@ -482,6 +541,8 @@ fail-closed path.
   **Device status**); Google Cloud console work remains manual: publishing the
   OAuth consent screen and keeping the debug and Play-app-signing Android
   clients registered. See **Sync** above.
-- SAF document-tree vaults, biometrics, and background sync are deferred per
-  `docs/research/android/05-mobile-plan.md`.
+- SAF **document-tree** vaults (a user-visible vault folder), biometrics, and
+  background sync are deferred per `docs/research/android/05-mobile-plan.md`.
+  Export and import use the single-file SAF pickers; they never grant the app a
+  folder.
 - The app-private vault and the view-only phone Board are unchanged.

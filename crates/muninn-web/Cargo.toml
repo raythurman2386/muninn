@@ -17,6 +17,9 @@ crate-type = ["cdylib", "rlib"]
 # The sample vault's bytes and the pure read seam. Shared by the wasm entry and
 # the native test.
 muninn-core.workspace = true
+# The shared stored-zip vault archive (#468): pure `VaultStore` work, so the
+# page and the phone export and import the same bytes.
+muninn-transfer.workspace = true
 # The typed message catalog: the two web notices (persist denial, read-only
 # sample) resolve through it like every other user-visible string.
 muninn-i18n.workspace = true

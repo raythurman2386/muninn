@@ -956,4 +956,7 @@ keys! {
     WebImportRefusedDirty => "web.import_refused_dirty",
     WebImportUnreadable => "web.import_unreadable",
     WebArchiveFileType => "web.archive_file_type",
+    VaultExportDialogTitle => "vault.export.dialog_title",
+    VaultImportDialogTitle => "vault.import.dialog_title",
+    VaultExportDone => "vault.export.done",
 }

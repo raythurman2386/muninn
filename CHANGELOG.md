@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Android vault export and import** — the phone's command palette gains **Export vault** and **Import vault**, both through Rune's single-file Storage Access Framework pickers (#468). Export writes the whole app-private vault (notes, boards, attachments, dot files and empty folders) to one stored `.zip` you choose and never reads through a symlink, so bytes outside the vault cannot leave in an archive; import merges an archive back through the ordinary save guard before the vault is re-indexed. The codec is `crates/muninn-transfer`, shared with the browser, so an archive written on either host opens in the other.
+
 ## [0.17.3] - 2026-12-13
 
 ### Added

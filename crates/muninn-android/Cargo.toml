@@ -17,6 +17,9 @@ crate-type = ["cdylib", "rlib"]
 muninn-core.workspace = true
 muninn-i18n.workspace = true
 muninn-sync.workspace = true
+# The shared stored-zip vault archive (#468): export/import over Rune's
+# single-file SAF pickers, byte-identical to the browser's archive.
+muninn-transfer.workspace = true
 rune.workspace = true
 
 # The Keystore-backed credential store encrypts `TokenSet` JSON with the same
@@ -48,6 +51,11 @@ muninn-ui = { workspace = true, default-features = false, features = ["android-s
 # Host checks and tests compile the same Android surface the phone does, so
 # `cargo test -p muninn-android` exercises its unit tests without a device.
 muninn-ui = { workspace = true, features = ["native", "android-sync"] }
+
+[dev-dependencies]
+# Host tests build the same Android surface the phone does, over a temporary
+# vault (`TempVault`) and the real archive round trip (#468).
+muninn-core = { workspace = true, features = ["test-support"] }
 
 # The workspace forbids `unsafe_code`; this crate's JNI handshakes are the
 # narrow exception, so the crate root can `deny` and the `jni` module can

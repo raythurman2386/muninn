@@ -14,9 +14,9 @@
 //!   high-water record (#240 slice 6d),
 //! - the OPFS boot in `opfs`: mount, snapshot-load, Web Lock, `persist()`,
 //!   and the first-run seed,
-//! - [`transfer`] and `zip`: the stored-zip vault export/import over the
-//!   store's mirror (#240 slice 6e), and the browser download/file-picker half
-//!   the poll loop drives,
+//! - [`transfer`] and `zip`: re-exported from `muninn-transfer`, the shared
+//!   stored-zip vault archive every host uses (#468), and the browser
+//!   download/file-picker half the poll loop drives,
 //! - the `#[wasm_bindgen(start)]` entry that boots asynchronously, then runs
 //!   the same `AppSpec` + Rune call the native binary runs.
 //! - [`sync_protocol`], [`sync_spawn`] and [`sync_wire`]: the page↔worker
@@ -47,11 +47,11 @@ pub mod sync_protocol;
 pub mod sync_spawn;
 pub mod sync_state;
 pub mod sync_wire;
-pub mod transfer;
+// The shared stored-zip codec (#468): `muninn-transfer` owns the archive, so
+// this crate re-exports it where the page and its tests already looked.
+pub use muninn_transfer::{transfer, zip};
 #[cfg(all(target_arch = "wasm32", feature = "page"))]
 mod web_transfer;
-pub mod zip;
-
 pub use sample::{SAMPLE_ROOT, SAMPLE_SOURCES};
 pub use state_home::{OpfsStateHome, StateFlushPlan};
 pub use store::{FlushPlan, OpfsStore};

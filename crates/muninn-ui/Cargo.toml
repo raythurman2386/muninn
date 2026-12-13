@@ -68,6 +68,9 @@ android-sync = ["dep:muninn-sync", "muninn-sync/native"]
 
 [dev-dependencies]
 muninn-core = { workspace = true, features = ["test-support"] }
+# The headless export round-trip (#468) writes and reads the same archive the
+# browser and the phone do; the codec has no host dependency.
+muninn-transfer.workspace = true
 
 [lints]
 workspace = true

@@ -152,7 +152,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nueva bóveda",
         Key::SettingsVaultsAndroidTitle => "Almacenamiento de la bóveda en Android",
         Key::SettingsVaultsAndroidBody => {
-            "Tu bóveda pertenece a Muninn y es privada. No es una carpeta visible en la aplicación Archivos y se elimina al desinstalar la aplicación. Copia tus notas a otro lugar antes de desinstalar."
+            "Tu bóveda pertenece a Muninn y es privada. No es una carpeta visible en la aplicación Archivos y se elimina al desinstalar la aplicación. Usa las acciones de exportar e importar de la paleta de comandos para copiar la bóveda a un archivo que elijas y restaurarla después."
         }
         Key::SettingsVaultsWebTitle => "Almacenamiento de la bóveda en este navegador",
         Key::SettingsVaultsWebBody => {
@@ -1274,5 +1274,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebImportUnreadable => "Ese archivo no es un archivo de cofre de Muninn.",
         Key::WebArchiveFileType => "Archivo ZIP",
+        Key::VaultExportDialogTitle => "Guardar el archivo del cofre",
+        Key::VaultImportDialogTitle => "Abrir un archivo de cofre",
+        Key::VaultExportDone => "Archivo del cofre guardado.",
     }
 }

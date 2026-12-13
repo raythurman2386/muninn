@@ -1,8 +1,7 @@
-//! A small, dependency-free ZIP codec for the browser vault's export (#240
-//! slice 6e).
+//! A small, dependency-free ZIP codec for the vault's export (#240 slice 6e).
 //!
 //! The archive is deliberately **stored** (method 0, no compression): the vault
-//! is mostly Markdown and Excalidraw JSON, a browser has no synchronous
+//! is mostly Markdown and Excalidraw JSON, a host has no synchronous
 //! compressor, and a stored archive is the part of the format a reader can
 //! check byte for byte. What ships is the minimum a standard desktop tool
 //! needs to open the file and the minimum this app needs to read its own

@@ -159,7 +159,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nouveau coffre",
         Key::SettingsVaultsAndroidTitle => "Stockage du coffre sur Android",
         Key::SettingsVaultsAndroidBody => {
-            "Votre coffre est stocké dans l’espace privé de Muninn. Il n’apparaît pas comme un dossier dans l’application Fichiers et il est supprimé à la désinstallation. Copiez vos notes ailleurs avant de désinstaller."
+            "Votre coffre est stocké dans l’espace privé de Muninn. Il n’apparaît pas comme un dossier dans l’application Fichiers et il est supprimé à la désinstallation. Utilisez « Exporter le coffre » dans la palette de commandes pour le copier dans un fichier de votre choix, puis « Importer un coffre » pour le restaurer."
         }
         Key::SettingsVaultsWebTitle => "Stockage du coffre dans ce navigateur",
         Key::SettingsVaultsWebBody => {
@@ -1308,5 +1308,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebImportUnreadable => "Ce fichier n’est pas une archive de coffre Muninn.",
         Key::WebArchiveFileType => "Archive ZIP",
+        Key::VaultExportDialogTitle => "Enregistrer l’archive du coffre",
+        Key::VaultImportDialogTitle => "Ouvrir une archive de coffre",
+        Key::VaultExportDone => "Archive du coffre enregistrée.",
     }
 }

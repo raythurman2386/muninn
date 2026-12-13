@@ -1,16 +1,23 @@
-//! The browser host seam for vault export and import (#240 slice 6e).
+//! The host seam for vault export and import (#240 slice 6e, #468).
 //!
 //! The palette rows and the import guard are shared UI; the file picker, the
-//! download and the archive bytes are the browser's. A host registers two
-//! one-shot callbacks at boot (`muninn-web` does, before `rune::run`), and the
-//! palette offers the two rows only while a host has them. The native build
-//! registers nothing: its palette is unchanged and it keeps the whole
-//! filesystem it already has, so export/import stays a web-only surface.
+//! download and the archive bytes are the host's. A host registers two
+//! one-shot callbacks at boot before the first frame, and the palette offers
+//! the two rows only while a host has them. The browser (`muninn-web`) and the
+//! Android app (`muninn-android`) both install them; the desktop registers
+//! nothing, keeps the whole filesystem it already has, and its palette is
+//! unchanged.
+//!
+//! Each callback takes the frame's [`rune::Tx`] because a document-picker host
+//! needs it: Android asks Rune for a single-file Storage Access Framework
+//! picker (`Tx::pick_save_file` / `Tx::pick_file`), whose answer arrives in a
+//! later frame. A host with its own in-page picker ignores the transaction and
+//! parks the result for its poll loop (the browser).
 //!
 //! The import posture is the ordinary save guard. [`State::begin_vault_import`]
 //! refuses while the open note, board or kanban still holds unsaved edits or an
-//! unresolved conflict — an import never writes over work the vault has not
-//! persisted — and [`State::finish_vault_import`] re-indexes through the same
+//! unresolved conflict, an import never writes over work the vault has not
+//! persisted, and [`State::finish_vault_import`] re-indexes through the same
 //! `install_store` path the browser boot uses (slice 6a/6b).
 
 use std::sync::Arc;
@@ -18,40 +25,45 @@ use std::sync::OnceLock;
 
 use muninn_core::VaultStore;
 use muninn_i18n::{Key as TextKey, t};
+use rune::Tx;
 
 use crate::State;
 
-/// The browser callbacks the palette's two vault actions need.
+/// The host callbacks the palette's two vault actions need.
+///
+/// Both receive the frame's transaction so a host can open Rune's file dialog
+/// (Android's single-file SAF pickers). Export only reads, so a read-only host
+/// tab may use it; import is the host's guard to refuse.
 #[derive(Clone, Copy, Debug)]
 pub struct VaultTransferHooks {
-    /// Start the archive download. Export only reads, so a read-only tab may
-    /// use it.
-    pub export: fn(),
-    /// Open the file picker. The picked bytes reach the shared UI through the
-    /// host's next poll, which calls [`State::begin_vault_import`].
-    pub import: fn(),
+    /// Start the archive export.
+    pub export: fn(&mut Tx),
+    /// Open the host's file picker for an import. The picked bytes reach the
+    /// shared UI through the host's next poll, which calls
+    /// [`State::begin_vault_import`].
+    pub import: fn(&mut Tx),
 }
 
 static HOOKS: OnceLock<VaultTransferHooks> = OnceLock::new();
 
-/// Register this session's browser callbacks. The first registration wins; a
+/// Register this session's host callbacks. The first registration wins; a
 /// host boots once.
 pub fn install(hooks: VaultTransferHooks) {
     let _ = HOOKS.set(hooks);
 }
 
-/// Whether a browser host can export and import in this session.
+/// Whether a host can export and import in this session.
 #[must_use]
 pub fn available() -> bool {
     HOOKS.get().is_some()
 }
 
-fn request_export() -> bool {
-    HOOKS.get().map(|hooks| (hooks.export)()).is_some()
+fn request_export(tx: &mut Tx) -> bool {
+    HOOKS.get().map(|hooks| (hooks.export)(tx)).is_some()
 }
 
-fn request_import() -> bool {
-    HOOKS.get().map(|hooks| (hooks.import)()).is_some()
+fn request_import(tx: &mut Tx) -> bool {
+    HOOKS.get().map(|hooks| (hooks.import)(tx)).is_some()
 }
 
 /// Why an import could not be applied.
@@ -79,9 +91,12 @@ impl VaultImportError {
 }
 
 impl State {
-    /// Start a browser vault export through the registered host.
-    pub fn export_vault(&mut self) -> bool {
-        if request_export() {
+    /// Start a vault export through the registered host.
+    ///
+    /// The transaction is passed through so a document-picker host can open a
+    /// save dialog; a host that answers in page ignores it.
+    pub fn export_vault(&mut self, tx: &mut Tx) -> bool {
+        if request_export(tx) {
             return true;
         }
         self.error = Some(t(TextKey::WebExportUnavailable).to_owned());
@@ -89,8 +104,8 @@ impl State {
     }
 
     /// Ask the registered host to open its file picker for an import.
-    pub fn import_vault(&mut self) -> bool {
-        if request_import() {
+    pub fn import_vault(&mut self, tx: &mut Tx) -> bool {
+        if request_import(tx) {
             return true;
         }
         self.error = Some(t(TextKey::WebImportUnavailable).to_owned());

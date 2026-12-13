@@ -152,7 +152,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Novo cofre",
         Key::SettingsVaultsAndroidTitle => "Armazenamento do cofre no Android",
         Key::SettingsVaultsAndroidBody => {
-            "Seu cofre pertence ao Muninn e é privado. Ele não é uma pasta visível no aplicativo Arquivos e é excluído quando você desinstala o aplicativo. Copie suas notas para outro lugar antes de desinstalar."
+            "Seu cofre pertence ao Muninn e é privado. Ele não é uma pasta visível no aplicativo Arquivos e é excluído quando você desinstala o aplicativo. Use as ações de exportar e importar da paleta de comandos para copiar o cofre para um arquivo de sua escolha e restaurá-lo depois."
         }
         Key::SettingsVaultsWebTitle => "Armazenamento do cofre neste navegador",
         Key::SettingsVaultsWebBody => {
@@ -1261,5 +1261,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::WebImportUnreadable => "Esse arquivo não é um arquivo de cofre do Muninn.",
         Key::WebArchiveFileType => "Arquivo ZIP",
+        Key::VaultExportDialogTitle => "Salvar o arquivo do cofre",
+        Key::VaultImportDialogTitle => "Abrir um arquivo de cofre",
+        Key::VaultExportDone => "Arquivo do cofre salvo.",
     }
 }
