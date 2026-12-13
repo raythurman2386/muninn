@@ -9,7 +9,7 @@
 | # | Decision | Consequence |
 |---|---|---|
 | 1 | Native Android **and** PWA if the latter is not much more of a stretch | PWA is the cheap second door: it reuses `muninn-ui`, its vault/sync seams have already landed, and it validates phone UI without an APK. Do it after the shared UI work, before native packaging. |
-| 2 | App-private vault storage | `FsStore` and its atomic-write, mtime, lease and watcher semantics stay intact. No SAF backend in v1; export/import becomes the user-visible escape hatch. |
+| 2 | App-private default **plus a user-chosen local SAF tree vault** (revised 2026-12-13) | Tester feedback: desktop-style "open a folder you own" is wanted on Android. Keep the app-private vault and its POSIX guarantees as the default; add export/import first, then a local-only `ACTION_OPEN_DOCUMENT_TREE` vault as an opt-in. Existing Drive sync remains the cloud answer — no cloud SAF vault, no `MANAGE_EXTERNAL_STORAGE` in the Play build. See the umbrella issue for stages and gates. |
 | 3 | Board comfortably viewable, read-only | Board ships with pan/zoom, shape/label inspection and note-link opening; no drawing, editing, handles or palette on phone. Kanban stays fully editable. |
 | 4 | Drive sync on mobile; Tailscale and GitHub if scope allows | Drive client is already shared `any(native, web)` (`docs/web.md:322-330`); the PWA has Drive sync today through GIS. Native Android needs a credential backend and an auth entry point. Tailscale's host role stays a desktop door (`docs/web.md:400-414`). |
 | 5 | Full parity unless noted | TalkBack is a launch gate; 360 dp is the floor; 200%-scale reflow, IME-safe caret, no-loss backgrounding and offline writes are acceptance criteria (`04`, C1–C16). |
