@@ -159,12 +159,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nouveau coffre",
         Key::SettingsVaultsAndroidTitle => "Stockage du coffre sur Android",
         Key::SettingsVaultsAndroidBody => {
-            "Votre coffre est stocké dans l’espace privé de Muninn. Il n’apparaît pas comme un dossier dans l’application Fichiers et il est supprimé à la désinstallation. Utilisez « Exporter le coffre » dans la palette de commandes pour le copier dans un fichier de votre choix, puis « Importer un coffre » pour le restaurer."
+            "Vos coffres sont stockés dans l’espace privé de Muninn. Ils n’apparaissent pas comme des dossiers dans l’application Fichiers et ils sont supprimés à la désinstallation. Utilisez « Exporter le coffre » dans la palette de commandes pour copier le coffre ouvert dans un fichier de votre choix, puis « Importer un coffre » pour le restaurer."
         }
         Key::SettingsVaultsWebTitle => "Stockage du coffre dans ce navigateur",
         Key::SettingsVaultsWebBody => {
             "Votre coffre réside dans le stockage privé de ce navigateur pour ce site. Ce n’est pas un dossier de votre système d’exploitation. Exporter dans Réglages crée une copie durable."
         }
+        Key::SettingsVaultsPrivateTitle => "Coffres sur ce téléphone",
+        Key::SettingsVaultsPrivateCaption => {
+            "Coffres conservés dans Muninn. Touchez-en un pour changer ; celui qui est ouvert est marqué. Le coffre par défaut reste toujours là comme chemin de retour."
+        }
+        Key::SettingsVaultsPrivateDefault => "Coffre par défaut",
+        Key::SettingsVaultsPrivateCurrent => "Ouvert",
+        Key::SettingsVaultsPrivateNewLabel => "Nom du nouveau coffre",
+        Key::SettingsVaultsPrivateNewHint => {
+            "Le dossier reste dans Muninn. Lettres, chiffres, espaces et tirets conviennent."
+        }
+        Key::SettingsVaultsPrivateNewAction => "Créer le coffre",
         Key::SettingsEditorAutosaveTitle => "Délai de sauvegarde automatique",
         Key::SettingsEditorAutosaveCaption => {
             "Secondes d’inactivité avant l’enregistrement de la note ouverte."
@@ -926,6 +937,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::ErrorVaultFolderUnsupported => {
             "Cette version garde le coffre dans le stockage de l’application. Aucun dossier n’est à ouvrir."
         }
+        Key::ErrorVaultMissing => "Ce coffre n’est plus sur ce téléphone",
+        Key::ErrorVaultNameEmpty => "Saisissez un nom pour le nouveau coffre",
+        Key::ErrorVaultNameInvalid => {
+            "Utilisez un nom sans barres obliques ni point initial, jusqu’à 64 caractères"
+        }
+        Key::ErrorVaultNameTaken => "Un coffre portant ce nom existe déjà",
         Key::ErrorSaveNoteBeforeSwitch => {
             "Enregistrez ou résolvez la note actuelle avant de changer de coffre"
         }

@@ -16,20 +16,20 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
 - A **starter vault** is embedded in the binary and copied into the app-private
   folder on first run (notes, links, a sample board and a starter Kanban). Later
   builds never overwrite edits.
-- An **app-private vault** under the Android app's home directory
-  (`files/Muninn`), with settings, recovery copies and sync state in sibling
-  directories. Android Auto Backup is disabled so notes are not uploaded by
-  default. Atomic writes, mtime guarded saves, the watcher and the file lease
-  keep their POSIX semantics. The vault is deliberately *not* a user-visible
-  folder of `.md` files in this slice; the command palette's **Export vault**
+- **App-private vaults** under the Android app's home directory: the seeded
+  default at `files/Muninn` and any named vaults at `files/vaults/<name>`,
+  with settings, recovery copies and sync state in sibling directories.
+  Android Auto Backup is disabled so notes are not uploaded by default.
+  Atomic writes, mtime guarded saves, the watcher and the file lease keep
+  their POSIX semantics. The vaults are deliberately *not* user-visible
+  folders of `.md` files in this slice; the command palette's **Export vault**
   and **Import vault** rows are the supported way to keep or restore a copy
   (see **Vault export and import** below). Copy your notes to a file before
   uninstalling; see issue #445.
   The path comes from Android's `HOME` for the app; a future slice should ask
   the host for `getFilesDir()` through JNI to cover secondary users/work
-  profiles explicitly. Settings › Vaults therefore shows a short storage note
-  instead of the desktop folder-path card: there is no folder to open or
-  create, and no path to type.
+  profiles explicitly. See **Vaults on Android** below for the boot choice and
+  the multiple-vault surface.
 - Google sign-in through Play services'
   `Identity.getAuthorizationClient(activity.applicationContext).authorize(...)`:
   Play services
@@ -44,6 +44,41 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   API needs are vendored under `crates/muninn-android/vendor/aar/` and checked
   against `SHA256SUMS`. `--bundle` builds both ABIs into one signed `.aab` for
   the Play listing; APKs remain the sideload/internal-app-sharing path.
+
+## Vaults on Android
+
+The phone keeps every vault inside the app's private files directory. There is
+no folder to type and no path to paste, and Settings › Vaults shows names
+rather than the desktop's `~` paths.
+
+- **The chosen vault survives restarts.** `settings.json` stores `last_vault`.
+  On boot the app opens it only when it is one of this build's private vaults
+  (the default, or a direct child of `files/vaults`), still exists, and can be
+  read. A path from another install, a deleted vault, a file, or a symlink that
+  leaves the app-private parent falls back to the default. The fallback is
+  created; a rejected stored path never is, so a stale setting cannot seed a
+  junk folder.
+- **The default vault is always the way back.** `files/Muninn` is seeded with
+  the starter notes on first run and is listed first in Settings › Vaults even
+  while another vault is open. Tapping it switches back.
+- **Further vaults are named, not pathed.** Settings › Vaults lists every
+  folder below `files/vaults` and offers a name field. The name becomes exactly
+  one folder below that parent; slashes, control characters and leading dots
+  are refused, and an existing name is never reused. Switching runs the same
+  `State::switch_vault` guards as the desktop: the open note, board and kanban
+  save first, an unsaved or conflicting buffer refuses the switch, and the
+  crash-recovery store, lock high-water marks and unlock sessions are re-keyed
+  to the new vault.
+- **Stale recents are pruned.** A recent-vault entry that no longer exists, or
+  that is outside the app-private layout, is dropped at boot, so Settings never
+  offers a vault that cannot open.
+
+**Uninstall and backup.** Android deletes the app's private files when you
+uninstall the app, so every vault is removed with it. Android Auto Backup is
+disabled. To keep a copy, run **Export vault** in the command palette for the
+vault that is open, save the `.zip` somewhere outside the app, and use
+**Import vault** after reinstalling to bring it back. Export one vault at a
+time: switch vault first, then export.
 
 ## Vault export and import
 

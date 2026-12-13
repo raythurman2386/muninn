@@ -126,12 +126,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "New vault",
         Key::SettingsVaultsAndroidTitle => "Vault storage on Android",
         Key::SettingsVaultsAndroidBody => {
-            "Your vault belongs to Muninn and stays private. It is not a folder in the Files app and is deleted when you uninstall the app. Use Export vault in the command palette to copy it to a file you choose, and Import vault to restore that file later."
+            "Your vaults belong to Muninn and stay private. They are not folders in the Files app and are deleted when you uninstall the app. Use Export vault in the command palette to copy the open vault to a file you choose, and Import vault to restore it later."
         }
         Key::SettingsVaultsWebTitle => "Vault storage in this browser",
         Key::SettingsVaultsWebBody => {
             "Your vault lives in this browser's private storage for this site. It is not a folder in your operating system. Export in Settings makes a durable copy."
         }
+        Key::SettingsVaultsPrivateTitle => "Vaults on this phone",
+        Key::SettingsVaultsPrivateCaption => {
+            "Vaults kept inside Muninn. Tap one to switch; the open one is marked. The default vault is always here as a way back."
+        }
+        Key::SettingsVaultsPrivateDefault => "Default vault",
+        Key::SettingsVaultsPrivateCurrent => "Open",
+        Key::SettingsVaultsPrivateNewLabel => "New vault name",
+        Key::SettingsVaultsPrivateNewHint => {
+            "The folder stays inside Muninn. Letters, numbers, spaces and dashes are fine."
+        }
+        Key::SettingsVaultsPrivateNewAction => "Create vault",
         Key::SettingsEditorAutosaveTitle => "Autosave delay",
         Key::SettingsEditorAutosaveCaption => "Idle seconds before the open note is written.",
         Key::SettingsEditorTemplateTitle => "Default note template",
@@ -825,6 +836,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::ErrorVaultFolderUnsupported => {
             "This build keeps its vault in app storage; there is no folder to open."
         }
+        Key::ErrorVaultMissing => "That vault is no longer on this phone",
+        Key::ErrorVaultNameEmpty => "Enter a name for the new vault",
+        Key::ErrorVaultNameInvalid => {
+            "Use a name without slashes or leading dots, up to 64 characters"
+        }
+        Key::ErrorVaultNameTaken => "A vault with that name already exists",
         Key::ErrorSaveNoteBeforeSwitch => {
             "Save or resolve the current note before switching vaults"
         }

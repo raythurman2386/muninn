@@ -1554,7 +1554,7 @@ pub(crate) fn settings_section(
 /// The Vaults tab's first card: the desktop path control natively, or the
 /// host-owned storage explanation on Android and web.
 fn vault_storage_section(s: &State, k: &Kit) -> El {
-    match vault_storage_copy(vault_storage()) {
+    match vault_storage_copy(vault_storage_mode(s)) {
         Some((title, body)) => settings_card(s, k)
             .key("settings-vault-storage")
             .child(settings_heading(k, t(title), Some(t(body)))),
@@ -1565,6 +1565,21 @@ fn vault_storage_section(s: &State, k: &Kit) -> El {
             Some(t(TextKey::SettingsVaultsOpenCaption)),
             vault_prompt_row(s, k),
         ),
+    }
+}
+
+/// The storage mode this *state* draws.
+///
+/// A phone host installs its app-private layout on the state (#469); that is
+/// the runtime signal the Vaults tab uses. Desktop and web never install one,
+/// so the compile-time mode still decides their card. Keeping the override on
+/// the state, rather than only on the build features, lets a headless test
+/// render the phone tab on any host.
+fn vault_storage_mode(s: &State) -> VaultStorage {
+    if s.app_private_vaults().is_some() {
+        VaultStorage::AndroidPrivate
+    } else {
+        vault_storage()
     }
 }
 
@@ -1610,9 +1625,33 @@ const fn vault_storage_copy(storage: VaultStorage) -> Option<(TextKey, TextKey)>
     }
 }
 
-/// Vaults tab: the storage card (a typed path only natively) and the
-/// recent-vault list.
+/// Vaults tab: the storage card, then the switch surface for this host.
+///
+/// Desktop gets the recent-folder list (the typed path card above it), a phone
+/// host gets the app-private vault list and a name field, and web gets only
+/// the storage explanation it already had.
 fn settings_vaults_tab(s: &State, k: &Kit) -> El {
+    let mut tab = col()
+        .key("settings-tab-vaults")
+        .w_full()
+        .gap(14.0)
+        .child(vault_storage_section(s, k));
+    match vault_storage_mode(s) {
+        VaultStorage::Folder => tab = tab.child(recent_vaults_section(s, k)),
+        VaultStorage::AndroidPrivate => {
+            if s.app_private_vaults().is_some() {
+                tab = tab
+                    .child(app_private_vaults_section(s, k))
+                    .child(app_private_new_vault_section(s, k));
+            }
+        }
+        VaultStorage::WebPrivate => {}
+    }
+    tab
+}
+
+/// Desktop: the most recent folders, with the plain path the person chose.
+fn recent_vaults_section(s: &State, k: &Kit) -> El {
     let mut recents = col().key("settings-recents").w_full().gap(2.0);
     if s.recent_vaults().is_empty() {
         recents = recents.child(
@@ -1649,23 +1688,130 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
             );
         }
     }
+    settings_section(
+        s,
+        k,
+        t(TextKey::SettingsVaultsRecentTitle),
+        Some(t(TextKey::SettingsVaultsRecentCaption)),
+        recents,
+    )
+}
 
-    let mut tab = col()
-        .key("settings-tab-vaults")
-        .w_full()
-        .gap(14.0)
-        .child(vault_storage_section(s, k));
-    // Host-owned vaults have no user-selected paths to revisit.
-    if cfg!(feature = "native") {
-        tab = tab.child(settings_section(
-            s,
-            k,
-            t(TextKey::SettingsVaultsRecentTitle),
-            Some(t(TextKey::SettingsVaultsRecentCaption)),
-            recents,
-        ));
+/// A phone host: every app-private vault, the default first.
+///
+/// Rows show a vault *name*, never a filesystem path: the phone has no folder
+/// to reveal and a `~` path would be a desktop instruction that does nothing
+/// here. The open vault carries the "Open" marker instead of a path suffix.
+fn app_private_vaults_section(s: &State, k: &Kit) -> El {
+    let mut list = col().key("settings-app-vaults").w_full().gap(2.0);
+    for (index, vault) in s.app_private_vault_list().iter().enumerate() {
+        let label = if vault.is_default() {
+            t(TextKey::SettingsVaultsPrivateDefault).to_owned()
+        } else {
+            vault.name.clone().unwrap_or_default()
+        };
+        let current = s.is_current_vault(&vault.path);
+        let path = vault.path.clone();
+        let mut row = row()
+            .key(format!("settings-app-vault-{index}"))
+            .w_full()
+            .h(34.0)
+            .px(8.0)
+            .radius(k.radius.md)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .hover(k.c.hover)
+            .press(k.c.pressed)
+            .child(
+                text(label)
+                    .font(k.ty.ui_compact)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .truncate(),
+            );
+        if current {
+            row = row.child(
+                text(t(TextKey::SettingsVaultsPrivateCurrent))
+                    .key(format!("settings-app-vault-{index}-current"))
+                    .font(caption(k))
+                    .color(k.c.text_muted),
+            );
+        }
+        list = list.child(row.on_press(move |s: &mut State| {
+            if s.switch_app_private_vault(&path) {
+                s.close_settings();
+            }
+        }));
     }
-    tab
+    settings_section(
+        s,
+        k,
+        t(TextKey::SettingsVaultsPrivateTitle),
+        Some(t(TextKey::SettingsVaultsPrivateCaption)),
+        list,
+    )
+}
+
+/// A phone host: the name field that creates another app-private vault.
+///
+/// This is deliberately a name, not a path: the folder is made below the
+/// host's parent, and the hint says so. Validation errors appear in the same
+/// place the desktop path card reports its own.
+fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
+    let mut panel = col()
+        .key("settings-app-vault-new")
+        .w_full()
+        .gap(6.0)
+        .child(
+            text_input(&s.vault_field, k.ty.ui_compact)
+                .key("app-vault-name")
+                .label(t(TextKey::SettingsVaultsPrivateNewLabel))
+                .single_line()
+                .w_full()
+                .color(k.c.text_base)
+                .caret(k.c.text_accent, k.selection())
+                .on_edit(|s: &mut State| &mut s.vault_field)
+                .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+                    if e.key == Key::Escape {
+                        s.close_settings();
+                        tx.blur();
+                        return true;
+                    }
+                    crate::shortcut(s, e, tx)
+                })
+                .on_submit(|s: &mut State, _| s.submit_new_vault()),
+        )
+        .child(
+            text(t(TextKey::SettingsVaultsPrivateNewHint))
+                .key("app-vault-name-hint")
+                .font(caption(k))
+                .color(k.c.text_faint)
+                .wrap()
+                .w_full(),
+        );
+    if let Some(error) = &s.error {
+        panel = panel.child(
+            text(error.clone())
+                .key("app-vault-error")
+                .font(caption(k))
+                .color(k.c.danger.fg)
+                .wrap_anywhere()
+                .w_full(),
+        );
+    }
+    panel = panel.child(
+        pressable(k, "app-vault-create".to_owned())
+            .px(8.0)
+            .py(3.0)
+            .fill(k.c.layer_03)
+            .child(
+                text(t(TextKey::SettingsVaultsPrivateNewAction))
+                    .font(caption(k))
+                    .color(k.c.text_base),
+            )
+            .on_press(|s: &mut State| s.submit_new_vault()),
+    );
+    settings_section(s, k, t(TextKey::SettingsVaultsNewAction), None, panel)
 }
 
 /// Editor tab: autosave delay and the default note template.
