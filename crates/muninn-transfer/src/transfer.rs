@@ -69,6 +69,11 @@ impl std::error::Error for TransferError {
 /// files and empty folders all leave exactly as they are spelled. Entries are
 /// sorted by name at every level so two exports of the same vault are
 /// byte-identical.
+///
+/// Symlinks are skipped and the depth is capped, the same rules the vault's own
+/// scan uses ([`muninn_core::Vault::scan_start`]): a link's target can be
+/// outside the vault, so reading through one would put bytes the vault does not
+/// contain into the archive the person then shares.
 pub fn export_zip<S>(store: &S) -> Result<Vec<u8>, TransferError>
 where
     S: VaultStore + ?Sized,
@@ -83,14 +88,26 @@ where
     S: VaultStore + ?Sized,
 {
     let mut out = Vec::new();
-    walk(store, store.root(), "", &mut out)?;
+    walk(store, store.root(), "", 0, &mut out)?;
     Ok(out)
 }
 
-fn walk<S>(store: &S, dir: &Path, rel: &str, out: &mut Vec<ZipEntry>) -> Result<(), TransferError>
+/// The deepest a vault is scanned, in vault scan and export alike.
+const MAX_DEPTH: usize = 12;
+
+fn walk<S>(
+    store: &S,
+    dir: &Path,
+    rel: &str,
+    depth: usize,
+    out: &mut Vec<ZipEntry>,
+) -> Result<(), TransferError>
 where
     S: VaultStore + ?Sized,
 {
+    if depth > MAX_DEPTH {
+        return Ok(());
+    }
     let mut children = store.read_dir(dir).map_err(|error| TransferError::Io {
         rel: if rel.is_empty() {
             ".".to_owned()
@@ -101,6 +118,11 @@ where
     })?;
     children.sort_by(|a, b| a.name.cmp(&b.name));
     for entry in children {
+        // The link itself is a vault entry the scan ignores, because its target
+        // may be outside the vault. Export must not read through it either.
+        if entry.symlink {
+            continue;
+        }
         let name = entry.name.to_string_lossy();
         let child_rel = if rel.is_empty() {
             name.into_owned()
@@ -110,7 +132,7 @@ where
         match entry.kind {
             EntryKind::Dir => {
                 out.push(ZipEntry::dir(child_rel.clone()));
-                walk(store, &entry.path, &child_rel, out)?;
+                walk(store, &entry.path, &child_rel, depth + 1, out)?;
             }
             EntryKind::File => {
                 let bytes = store
@@ -385,5 +407,30 @@ mod tests {
         let entries = read_archive(&archive, None).expect("read");
         write_archive(&target, &entries).expect("import");
         assert!(target.is_file(&Path::new(ROOT).join(".hidden/state.json")));
+    }
+
+    /// A symlink's target can be outside the vault, so the export must not read
+    /// through it: the vault's own scan skips links for the same reason.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_not_exported_even_when_its_target_is_readable() {
+        let vault = muninn_core::testing::TempVault::new(&[("Note.md", "# Note\n")]);
+        let outside = vault.path().with_extension("outside");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        let secret = outside.join("secret.md");
+        std::fs::write(&secret, "# not part of the vault\n").expect("outside file");
+        std::os::unix::fs::symlink(&secret, vault.path().join("Link.md")).expect("symlink");
+        std::os::unix::fs::symlink(&outside, vault.path().join("Linked folder"))
+            .expect("folder symlink");
+
+        let store = muninn_core::FsStore::new(vault.path());
+        let entries = export_entries(&store).expect("export");
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Note.md"],
+            "the two links are skipped, not followed"
+        );
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

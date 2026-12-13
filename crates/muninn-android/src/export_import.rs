@@ -216,7 +216,6 @@ fn apply_import(state: &mut State, entries: &[ArchiveEntry]) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::time::Duration;
 
     use muninn_core::testing::TempVault;
@@ -227,12 +226,14 @@ mod tests {
 
     const PIC: &[u8] = b"\x89PNG-not-really-a-picture";
 
-    // The picker hooks and the worker-result queue are process globals; run
-    // these tests one at a time and start each with an empty queue.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
+    // The picker hooks and the worker-result queue are process globals, so every
+    // test that drives the phone's `poll` holds one lock (`test_support::phone_lock`)
+    // and starts with an empty queue. Another runtime's poll would otherwise drain
+    // this test's finished worker into its own state and the status line would be
+    // lost: that is the macOS CI failure, reproduced on Linux by framing a second
+    // runtime beside the exporter.
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = crate::test_support::phone_lock();
         PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
         guard
     }
@@ -245,28 +246,44 @@ mod tests {
 
     impl Phone {
         fn open(tmp: &TempVault, label: &str) -> Self {
-            let state = State::with_state_home(
+            Self::over(State::with_state_home(
                 tmp.path().to_path_buf(),
                 tmp.path().with_extension(format!("state-{label}")),
-            );
+            ))
+        }
+
+        /// The headless phone over `state`: the shared UI's view at the 360 dp
+        /// floor, with this host's poll wrapper installed and one frame drawn.
+        fn over(state: State) -> Self {
             let mut rt = Runtime::new(state, muninn_ui::view, (360.0, 800.0), Env::new(true, 2.0));
             rt.poll = Some(crate::poll);
             rt.frame(0.0);
             Self { rt }
         }
 
-        /// Run frames until a status line lands, or fail after a generous bound.
+        /// Run frames until a status line lands, or fail after a wall-clock bound.
+        ///
+        /// The bound is time, not frames: the worker is a real thread, and a frame
+        /// costs ~100 ms on a slow debug CI image and ~1 ms here, so a frame count
+        /// gives the worker wildly different room per platform. The message names
+        /// the stage that stalled instead of only the symptom.
         fn pump(&mut self, step: &str) {
-            // The archive worker is a real thread: give it room on slower
-            // CI runners (macOS and the arm leg were timing out at ~3 s).
-            for _ in 0..1500 {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
                 self.rt.frame(1.0 / 60.0);
                 if self.rt.state.notice.is_some() || self.rt.state.error.is_some() {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(40));
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the {step} never reported a status line: worker_still_running={}, \
+                     queued_outcomes={}, picker_still_open={:?}",
+                    busy(),
+                    PENDING.lock().unwrap_or_else(|e| e.into_inner()).len(),
+                    self.rt.file_dialog().map(|(kind, _)| kind),
+                );
+                std::thread::sleep(Duration::from_millis(5));
             }
-            panic!("the {step} never reported a status line");
         }
     }
 

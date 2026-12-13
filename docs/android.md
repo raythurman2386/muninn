@@ -81,8 +81,9 @@ means this build; the desktop palette is unchanged.
   the document on a worker thread, and import reads and parses the picked file
   on one too. The parsed members are applied by the app's poll, which has the
   `State` to run the guard, write the files and re-index (the same place the
-  browser's import writes). Cancellation and a failed read report a status
-  line instead of changing the vault.
+  browser's import writes). Closing a picker is silent and changes nothing; a
+  failed read or a refused guard reports a status line instead of changing the
+  vault.
 
 The codec is shared with the browser and the tests: `crates/muninn-transfer`
 is pure `muninn_core` store work, so an archive written on the phone opens in

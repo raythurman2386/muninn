@@ -13,5 +13,10 @@ authors.workspace = true
 [dependencies]
 muninn-core.workspace = true
 
+[dev-dependencies]
+# `TempVault`: a real folder, so a symlink test can prove export never reads
+# through a link whose target is outside the vault.
+muninn-core = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

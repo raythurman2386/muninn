@@ -320,12 +320,15 @@ fn setup(s: &mut State, wake: rune::Waker) {
 /// picked archive's save guard and re-index need the `State` a poll has.
 fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     let mut changed = muninn_ui::poll(s, t, tx);
-    if export_import::drain(s) {
-        changed = true;
-    }
-    // A worker finishing between frames must not wait for the next input.
+    // Ask for the next poll *before* draining. A worker that finishes between the
+    // drain and this check would otherwise leave no wake armed, and a resting
+    // window would not show its status line until the next input: the busy check
+    // first, the drain second, covers both interleavings.
     if export_import::busy() {
         tx.wake_after(export_import::POLL);
+    }
+    if export_import::drain(s) {
+        changed = true;
     }
     changed
 }
@@ -360,6 +363,23 @@ pub(crate) mod test_support {
             binding: BindingId::parse(binding).expect("binding id"),
         }
     }
+
+    /// The one lock every test that drives the phone's [`poll`](super::poll) holds.
+    ///
+    /// `export_import::PENDING` and `ACTIVE` are process globals, exactly as they
+    /// are in the app, which has one window. A second runtime polled in the same
+    /// test binary drains the first one's finished picker worker into *its* state,
+    /// and the outcome is gone: the exporting test then waits until its deadline
+    /// for a status line that another test already took. That is what made
+    /// `a_picked_export_imports_into_a_fresh_vault` fail on the slowest CI image.
+    /// Any test that installs `poll` on a runtime must hold this, so the queue
+    /// always belongs to exactly one live runtime.
+    pub(crate) fn phone_lock() -> std::sync::MutexGuard<'static, ()> {
+        static PHONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        PHONE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +406,9 @@ mod tests {
 
     #[test]
     fn the_shared_ui_renders_at_a_phone_size() {
+        // Drives the phone's `poll`, which drains the process-global picker queue:
+        // see `test_support::phone_lock`.
+        let _phone = crate::test_support::phone_lock();
         let state = State::with_settings(
             std::env::temp_dir().join(format!("muninn-android-test-{}", std::process::id())),
             std::env::temp_dir(),
