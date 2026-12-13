@@ -2,8 +2,8 @@
 
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, Icon, Key, KeyEvent, LineCap, LinkPaint, LiveRegion,
-    ScrollSpec, Shape, Span, TextStyle, Transition, Tx, canvas, col, el, icon, row, spacer, text,
-    text_input,
+    ScrollSpec, Shadow, Shape, Span, TextStyle, Transition, Tx, canvas, col, el, icon, row, spacer,
+    text, text_input,
 };
 use rune_kit::{
     Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, Select, Switch,
@@ -1406,8 +1406,7 @@ struct SettingsLane {
     label: TextKey,
 }
 
-/// One choice in a settings lane, so the tab bar and the density picker share
-/// a single builder instead of a pair of near-identical loops.
+/// One choice in a settings lane: the Settings tab bar's segments.
 trait SettingsChoice: Copy {
     fn lane_label(self) -> &'static str;
     fn lane_selected(self, s: &State) -> bool;
@@ -1426,21 +1425,10 @@ impl SettingsChoice for SettingsTab {
     }
 }
 
-impl SettingsChoice for Density {
-    fn lane_label(self) -> &'static str {
-        self.label()
-    }
-    fn lane_selected(self, s: &State) -> bool {
-        s.density() == self
-    }
-    fn lane_pick(self, s: &mut State) {
-        s.set_density(self);
-    }
-}
-
-/// One raised, wrapping radiogroup lane shared by the Settings pickers: the
-/// tab bar and Appearance › Density read alike. Touch targets keep their 48 pt
-/// floor on a phone; only content spacing changes.
+/// One raised, wrapping radiogroup lane for the six-section Settings tab bar.
+/// Touch targets keep their 48 pt floor on a phone; only content spacing
+/// changes. Appearance › Density has its own control ([`settings_density_picker`])
+/// because three long translated labels wrap here.
 fn settings_lane<T: SettingsChoice>(
     s: &State,
     k: &Kit,
@@ -2030,13 +2018,22 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             s.close_language_select();
             tx.instant();
         })
+        // A left-aligned listbox under a hugging trigger, not the kit's
+        // right-aligned default: this trigger sits at the left of a card-wide
+        // column, so `BottomEnd` hung the listbox hundreds of points to its
+        // right (over the Density card on a phone). Near the window edge Rune
+        // flips the alignment back to `End`, so the listbox stays inside.
+        .placement(rune_kit::Placement::BottomStart)
         .build(k, layer)
         // Test/a11y continuity: the trigger itself keeps the old element key.
         .key("settings-language");
     // `Select` anchors its listbox on `{key}-trigger` and returns focus there;
-    // this transparent wrapper carries that key around the keyed trigger.
+    // this transparent wrapper carries that key around the keyed trigger. It
+    // must hug the trigger's width: an anchor stretched by the card's column
+    // would put `BottomEnd`'s listbox at the card's right edge.
     let control = el()
         .key("settings-language-trigger")
+        .w_fit()
         .min_w(0.0)
         .child(trigger);
     settings_section(
@@ -2048,20 +2045,17 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     )
 }
 
-/// Appearance › Density: Compact, Comfortable, Spacious. The same raised lane
-/// and wrapped radiogroup the tab bar uses, so both pickers read alike. Touch
-/// targets keep their 48 pt floor on a phone; only content spacing changes.
+/// Appearance › Density: Compact, Comfortable, Spacious.
+///
+/// A phone gets its own control rather than the tab-bar lane: three
+/// full-width 48 pt rows, one per choice, so the long translated labels never
+/// wrap and "Spacious" cannot be orphaned on a second line. A wider page
+/// spreads the same choices over one row of equal columns. The selected row
+/// keeps a raised `layer_03` fill inside a `border_strong` ring (the kit's
+/// `SegmentedControl` indicator), and on a phone it also carries a check mark,
+/// so the state is never told by colour alone.
 fn settings_density_section(s: &State, k: &Kit) -> El {
-    let group = settings_lane(
-        s,
-        k,
-        SettingsLane {
-            key: "settings-density",
-            segment: "option",
-            label: TextKey::SettingsAppearanceDensityTitle,
-        },
-        &Density::ALL,
-    );
+    let group = settings_density_picker(s, k);
     settings_section(
         s,
         k,
@@ -2069,6 +2063,108 @@ fn settings_density_section(s: &State, k: &Kit) -> El {
         Some(t(TextKey::SettingsAppearanceDensityCaption)),
         group,
     )
+}
+
+fn settings_density_picker(s: &State, k: &Kit) -> El {
+    let compact = s.compact();
+    let mut picker = if compact {
+        col().key("settings-density").w_full().min_w(0.0).gap(8.0)
+    } else {
+        row()
+            .key("settings-density")
+            .w_full()
+            .min_w(0.0)
+            .padding(3.0)
+            .radius(k.radius.lg)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_muted)
+            .gap(2.0)
+    };
+    picker = picker
+        .role("radiogroup")
+        .focus_group()
+        .label(t(TextKey::SettingsAppearanceDensityTitle));
+    for (index, density) in Density::ALL.iter().enumerate() {
+        let density = *density;
+        let selected = s.density() == density;
+        let mut option = pressable(k, format!("settings-density/option{index}"))
+            .min_w(0.0)
+            .role("radio")
+            .focusable(true)
+            .focus_selected(selected)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            .label(density.label())
+            .position_in_set(index + 1, Density::ALL.len())
+            .on_press(move |s: &mut State| s.set_density(density));
+        option = if compact {
+            option
+                .w_full()
+                .h(48.0)
+                .px(12.0)
+                .center_y()
+                .gap(8.0)
+                .fill(if selected { k.c.layer_03 } else { k.c.layer_01 })
+        } else {
+            option
+                .grow(1.0)
+                .shrink()
+                .h(30.0)
+                .px(12.0)
+                .center()
+                .fill(if selected {
+                    k.c.layer_03
+                } else {
+                    Color::TRANSPARENT
+                })
+        };
+        option = if compact {
+            option.border(
+                1.0,
+                if selected {
+                    k.c.border_strong
+                } else {
+                    k.c.border_muted
+                },
+            )
+        } else {
+            option.border(if selected { 1.0 } else { 0.0 }, k.c.border_strong)
+        }
+        .radius(k.radius.md);
+        if selected {
+            // The selected choice reads as raised, as the kit's segmented
+            // indicator does, not as a slightly lighter flat fill.
+            option = option.box_shadow(Shadow {
+                spread: 0.5,
+                color: k.c.border_strong,
+                ..Default::default()
+            });
+        }
+        let label = text(density.label())
+            .font(k.ty.ui_compact)
+            .color(if selected {
+                k.c.text_base
+            } else {
+                k.c.text_muted
+            })
+            .min_w(0.0);
+        let mut body = option;
+        if compact {
+            body = body.child(label.grow(1.0));
+        } else {
+            body = body.child(label);
+        }
+        if compact {
+            body = body.child(
+                icon(k.glyph.check_small, 16.0)
+                    .key(format!("settings-density/check{index}"))
+                    .color(k.c.icon_accent)
+                    .opacity(if selected { 1.0 } else { 0.0 })
+                    .a11y_hidden(),
+            );
+        }
+        picker = picker.child(body);
+    }
+    picker
 }
 
 /// Appearance › Tray icon: Show tray icon and Close to tray, each with a

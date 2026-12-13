@@ -6,6 +6,11 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Language dropdown alignment** — the Settings listbox is anchored under its trigger instead of the full-width card column, so it no longer opens far to the right on phone or desktop (#459).
+- **Density picker on phones** — Compact, Comfortable and Spacious are now three full-width 48 pt rows in a vertical list on compact layouts (one equal-width row on wide pages), with a stronger selected state and a check mark; long translated labels no longer wrap or orphan the last choice (#460).
+
 ## [0.17.2] - 2026-12-11
 
 ### Added
