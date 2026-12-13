@@ -12,12 +12,30 @@
 //! - [`MemoryStore`] is a pure in-memory implementation with no filesystem
 //!   access. [`Vault::from_sources`] builds one from its sources, and the
 //!   headless mutation tests use it as the contract a browser (OPFS) store must
-//!   reproduce.
+//!   reproduce. `store_conformance` (behind `test-support`) turns that
+//!   contract into checks a new store runs against itself.
 //!
 //! A store serves one root (its [`VaultStore::root`]) and answers the paths
 //! under it: the paths on [`crate::Note::path`] and the paths the vault's
 //! public API returns. [`FsStore`] uses them directly; [`MemoryStore`] strips
 //! the root prefix to find its entry.
+//!
+//! # Capabilities
+//!
+//! Not every store can do what the native filesystem does. [`VaultStore::capabilities`]
+//! reports the four differences that change a caller's choices
+//! ([`StoreCapabilities`]): atomic replace, a trustworthy `mtime`, pushed
+//! change events, and whether the paths are real filesystem paths. The flags
+//! default to "no", so a store added later is described by the least it
+//! promises; the vault's own behaviour never branches on them.
+//!
+//! # Conformance
+//!
+//! `store_conformance` (behind `test-support`) is the contract suite a new store
+//! runs against itself. It drives the same create, write, rename,
+//! move, trash, restore and guarded-write flows as the memory-store tests in
+//! `vault.rs`, so a future SAF store is held to the behaviour the vault model
+//! already assumes instead of to a second, silently diverging copy.
 //!
 //! [`Vault::load`]: crate::Vault::load
 //! [`Vault::from_sources`]: crate::Vault::from_sources
@@ -79,6 +97,57 @@ impl StoreMeta {
     }
 }
 
+/// What a [`VaultStore`] can promise about the bytes it serves.
+///
+/// The flags are capabilities, not assumptions the vault makes: every caller
+/// decides what to do when one is false, and the honest answer for a new store
+/// is the conservative one. [`Default`] is therefore "no" to all four, which is
+/// what a store like the OPFS mirror, the sync mirrors and a future SAF store
+/// over `content://` URIs report until they can say otherwise.
+///
+/// The native filesystem and the in-memory store opt in to what they actually
+/// deliver (see [`FsStore`] and [`MemoryStore`]), so no existing behaviour
+/// changes when a caller starts reading these flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreCapabilities {
+    /// [`VaultStore::write_atomic`] replaces the bytes as one step: a reader
+    /// sees the old file or the new one, never a partial file, and a crash
+    /// leaves one of the two. [`FsStore`] gets this from a hidden temp file,
+    /// fsync and a rename; [`MemoryStore`] from replacing the entry under its
+    /// lock.
+    ///
+    /// False means a write may be observable half-way (a truncate-and-write in
+    /// place). The vault still writes, but a concurrent reader — another tab,
+    /// a sync worker — or a crash between the two steps can see a torn file. A
+    /// `content://` document normally offers only an in-place rewrite unless
+    /// the host exposes a replace-document operation.
+    pub atomic_write: bool,
+    /// [`VaultStore::metadata`]'s `modified` is fine enough to be trusted as a
+    /// change identity: it moves on every write, including a rewrite that keeps
+    /// the byte length, so two writes of the same length differ.
+    ///
+    /// This is half of the guarded write's `(mtime, length)` identity, and the
+    /// only signal an external-change watcher has to work with. False means a
+    /// caller must not claim it noticed an external edit: a coarse or missing
+    /// stamp (Android's `DocumentFile.lastModified()` can be 0 or whole
+    /// seconds) cannot tell a rewrite apart. The guarded write then falls back
+    /// to its length half, and the watcher stays quiet instead of inventing a
+    /// change.
+    pub reliable_mtime: bool,
+    /// The store can report a change without being polled: the host pushes an
+    /// event (a content observer, an OS watch) and the caller reloads. False
+    /// means a caller that wants external changes has to poll metadata, which
+    /// is exactly the fallback the native watcher is; no store reports true
+    /// today.
+    pub change_notify: bool,
+    /// The paths the store answers are paths on this machine's own filesystem,
+    /// so `std::fs`, a shell or another process can open them. False for a
+    /// logical store ([`MemoryStore`], OPFS, `content://`): its paths are
+    /// identifiers, and code that hands one to `std::fs` bypasses the seam and
+    /// silently reads (or fails on) the wrong place.
+    pub local_path: bool,
+}
+
 /// One entry from [`VaultStore::read_dir`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreEntry {
@@ -113,6 +182,18 @@ pub struct StoreEntry {
 pub trait VaultStore: Send + Sync {
     /// The root this store serves. Every path handed to the store is under it.
     fn root(&self) -> &Path;
+
+    /// What this store can promise about the bytes it serves.
+    ///
+    /// The default is the conservative [`StoreCapabilities::default`] — no
+    /// atomic replace, no trustworthy stamp, no change events, no local paths —
+    /// so a store that does not override this is described by the least it
+    /// guarantees. Callers must treat an unclaimed capability as absent; the
+    /// vault's own behaviour does not depend on any of these flags, only the
+    /// choices of the callers that care (the external-change watcher today).
+    fn capabilities(&self) -> StoreCapabilities {
+        StoreCapabilities::default()
+    }
 
     /// Read a file as UTF-8. Invalid UTF-8 is
     /// [`io::ErrorKind::InvalidData`], like [`std::fs::read_to_string`].
@@ -200,6 +281,19 @@ impl FsStore {
 impl VaultStore for FsStore {
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The native filesystem is what the vault has always assumed: a hidden
+    /// temp file and a rename replace a note as one step, `mtime` is a real
+    /// per-write stamp (its resolution is the filesystem's), a change needs a
+    /// poll, and the paths are the ones `std::fs` answers.
+    fn capabilities(&self) -> StoreCapabilities {
+        StoreCapabilities {
+            atomic_write: true,
+            reliable_mtime: true,
+            change_notify: false,
+            local_path: true,
+        }
     }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
@@ -525,6 +619,19 @@ impl Entries {
 impl VaultStore for MemoryStore {
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Writes replace the entry under the store's lock, and the logical write
+    /// clock is exactly the "every write moves the stamp, same length or not"
+    /// identity the guarded-write tests pin. There is no notification to push
+    /// and the paths are logical, not filesystem ones.
+    fn capabilities(&self) -> StoreCapabilities {
+        StoreCapabilities {
+            atomic_write: true,
+            reliable_mtime: true,
+            change_notify: false,
+            local_path: false,
+        }
     }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {

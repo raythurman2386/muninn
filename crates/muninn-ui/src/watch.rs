@@ -2,7 +2,7 @@
 //!
 //! There is no `notify` dependency. Every [`crate::state::WATCH_INTERVAL`]
 //! seconds `poll` asks for a snapshot and compares it with the previous one.
-//! A snapshot costs exactly one `fs::metadata` per note plus one per known
+//! A snapshot costs exactly one metadata call per note plus one per known
 //! folder: ~2,000 stats for a large vault, which is roughly 1–3 ms with a warm
 //! dentry cache on Linux and reads **no file contents**. That is cheap enough
 //! to run every 1.5 s on the UI thread while keeping external edits visible
@@ -15,10 +15,30 @@
 //! rescanned. Missing files and folders are represented as `None` instead of
 //! failing the whole snapshot, so a transient error keeps the watcher quiet
 //! rather than spamming the status bar.
+//!
+//! # What the poll needs from a store
+//!
+//! Every identity below comes from the vault's
+//! [`VaultStore`](muninn_core::VaultStore), not from `std::fs`, so the watcher
+//! follows the bytes wherever they actually live. Two
+//! [`StoreCapabilities`](muninn_core::StoreCapabilities) flags bound what it may
+//! claim:
+//!
+//! - **`reliable_mtime`** — the `(mtime, length)` diff is only as good as the
+//!   stamp. The native filesystem and the in-memory store claim one; a store
+//!   that does not (the conservative default: the OPFS mirror, the sync
+//!   mirrors, a future SAF `content://` store) gets an **empty snapshot**, so
+//!   the poll stays quiet instead of inventing changes it cannot see. Those
+//!   hosts drive reloads themselves — `State::install_store` and the host's own
+//!   change callback are the entry points — exactly as the browser host already
+//!   did while this module had a browser stub.
+//! - **`change_notify`** — false for every store today, and this module *is*
+//!   the documented fallback: poll metadata rather than wait for an event. A
+//!   store that can push (a `ContentObserver` on a SAF tree) may reload from
+//!   its callback; the snapshot below still answers the same
+//!   `(mtime, length)` identity, so both paths agree on what "changed" means.
 
 use std::collections::BTreeMap;
-#[cfg(feature = "native")]
-use std::fs;
 use std::time::SystemTime;
 
 use muninn_core::Vault;
@@ -42,19 +62,27 @@ impl VaultSnapshot {
     }
 }
 
-/// Read the vault's metadata picture. Never fails: an unreadable or missing
-/// entry becomes `None`, so callers can compare and decide quietly.
+/// Read the vault's metadata picture through its own store. Never fails: an
+/// unreadable or missing entry becomes `None`, so callers can compare and
+/// decide quietly.
 ///
-/// native: a browser vault has no filesystem entries to stat yet (slice 5
-/// supplies bytes through the source seam).
-#[cfg(feature = "native")]
+/// A store that does not claim
+/// [`reliable_mtime`](muninn_core::StoreCapabilities::reliable_mtime) gets an
+/// empty snapshot, which makes every diff empty: there is no honest identity to
+/// compare, and a host that can see its own changes is expected to reload
+/// instead (see the module docs).
 #[must_use]
 pub fn snapshot(vault: &Vault) -> VaultSnapshot {
+    let store = vault.store();
+    if !store.capabilities().reliable_mtime {
+        return VaultSnapshot::default();
+    }
     let mut notes = BTreeMap::new();
     for note in &vault.notes {
-        let state = fs::metadata(&note.path)
+        let state = store
+            .metadata(&note.path)
             .ok()
-            .map(|meta| (meta.modified().ok(), meta.len()));
+            .map(|meta| (meta.modified, meta.len));
         notes.insert(note.rel.clone(), state);
     }
     let mut dirs = BTreeMap::new();
@@ -66,18 +94,10 @@ pub fn snapshot(vault: &Vault) -> VaultSnapshot {
         };
         dirs.insert(
             rel.clone(),
-            fs::metadata(path).ok().and_then(|m| m.modified().ok()),
+            store.metadata(&path).ok().and_then(|meta| meta.modified),
         );
     }
     VaultSnapshot { notes, dirs }
-}
-
-/// The browser snapshot: no entries, so the watcher's diff is always empty
-/// and its poll stays quiet.
-#[cfg(not(feature = "native"))]
-#[must_use]
-pub fn snapshot(_vault: &Vault) -> VaultSnapshot {
-    VaultSnapshot::default()
 }
 
 #[cfg(test)]
@@ -133,3 +153,6 @@ mod tests {
         assert_eq!(snap.note("Alpha.md"), None);
     }
 }
+
+#[cfg(test)]
+mod logical_store_tests;

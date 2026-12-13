@@ -31,6 +31,9 @@ mod vault;
 mod wikilink;
 
 #[cfg(any(test, feature = "test-support"))]
+pub mod store_conformance;
+
+#[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
 pub use board::{
@@ -77,7 +80,8 @@ pub use note_lock::parse_for_fuzzing;
 pub use preview::Attachment;
 pub use state_home::{MemoryStateHome, StateHome};
 pub use store::{
-    EntryKind, FsStore, MemoryStore, StoreEntry, StoreMeta, VaultStore, atomic_copy, atomic_write,
+    EntryKind, FsStore, MemoryStore, StoreCapabilities, StoreEntry, StoreMeta, VaultStore,
+    atomic_copy, atomic_write,
 };
 pub use tags::{note_tags, tag_key, unclosed_tag};
 pub use vault::{

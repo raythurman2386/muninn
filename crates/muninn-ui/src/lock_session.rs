@@ -333,19 +333,23 @@ fn web_save(
     home.put(&key_rel(vault), json.as_bytes())
 }
 
+/// A derived key for `note`, the way an unlock produces one, without needing a
+/// real envelope on disk. Shared by the session tests here and the vault-switch
+/// test, which has to show a session ending.
+#[cfg(test)]
+pub(crate) fn key_for(note: &str) -> SessionKey {
+    let envelope = muninn_core::lock("body", "pw", note).expect("lock");
+    muninn_core::unlock_session(&envelope, "pw", note)
+        .expect("unlock")
+        .0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn key_for(note: &str) -> SessionKey {
-        let envelope = muninn_core::lock("body", "pw", note).expect("lock");
-        muninn_core::unlock_session(&envelope, "pw", note)
-            .expect("unlock")
-            .0
-    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
