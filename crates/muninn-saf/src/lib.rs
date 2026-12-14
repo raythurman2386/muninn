@@ -23,13 +23,16 @@
 //!
 //! - **no atomic replace**: [`SafStore::write_atomic`] rewrites the document in
 //!   place (`openFileDescriptor(uri, "wt")`). A reader can see a torn file and a
-//!   crash can leave one; the vault's recovery copy and explicit **Refresh**
-//!   are the safety net, not a temp-file rename.
+//!   crash can leave one; the vault's recovery copy is the safety net, not a
+//!   temp-file rename. There is no **Refresh** action in this slice either:
+//!   [`SafStore::invalidate`] is the hook a later slice's Refresh will call,
+//!   and nothing calls it today.
 //! - **no reliable mtime**: providers report whole seconds, zero, or nothing.
 //!   The external-change watcher therefore takes an empty snapshot and never
 //!   claims it saw an edit.
 //! - **no change notify**: there is no `ContentObserver` wired in this slice, so
-//!   a reload is explicit.
+//!   a reload is explicit. [`SafStore::invalidate`] is the store-side hook; the
+//!   UI that calls it is a future slice.
 //! - **no local path**: the synthetic root is an identifier. `std::fs` on it
 //!   reads the wrong place, so hosts must not hand it to a file manager or a
 //!   shell. Attachments open through `ACTION_VIEW` when the picker UI lands;
@@ -38,6 +41,10 @@
 //! Document providers are also the reason [`SafStore::rename`] is not POSIX
 //! `rename(2)`: a move across folders is a copy followed by a delete, and
 //! replacing an existing target writes the target before removing the source.
+//! A cross-folder folder move is not transactional: if the provider fails part
+//! way through, the target can keep the children copied so far and the source
+//! is left in place. Nothing is rolled back; a retry is safe only after the
+//! operator reconciles the two folders.
 //!
 //! # Provider flags
 //!
@@ -45,12 +52,20 @@
 //! [`FLAG_SUPPORTS_WRITE`], [`FLAG_SUPPORTS_RENAME`], [`FLAG_SUPPORTS_DELETE`]
 //! and [`FLAG_DIR_SUPPORTS_CREATE`] before a mutation and answers
 //! [`io::ErrorKind::PermissionDenied`] when the provider does not offer it.
-//! Children marked [`FLAG_PARTIAL`] (a provider is still fetching them) are
-//! omitted from listings until they are complete.
+//!
+//! Children marked [`FLAG_PARTIAL`] (a provider is still fetching them) stay
+//! out of [`VaultStore::read_dir`] until a later listing reports them complete,
+//! and reading one is [`io::ErrorKind::WouldBlock`]. The store owns that
+//! decision: the Kotlin bridge returns the flag with the row instead of hiding
+//! the row, so a fresh listing can clear the cached bit. A listing is also
+//! authoritative for the folder it names: a path the provider no longer returns
+//! is dropped from the cache, so an external rename cannot leave a stale
+//! `exists` answer behind. [`SafStore::invalidate`] drops the whole cache for a
+//! host that wants an explicit refresh.
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -78,6 +93,15 @@ pub const GRANT_READ: u32 = 1;
 /// The persisted grant allows writing the tree.
 pub const GRANT_WRITE: u32 = 2;
 
+/// Fields in one directory row from the JNI bridge. Kotlin's `SafVault.encode`
+/// writes exactly this many NUL-separated fields; the workspace test
+/// `saf_bridge_wire_rows_match_the_rust_reader` pins both halves.
+pub const SAF_ENTRY_FIELDS: usize = 6;
+
+/// Fields in one stat row from the JNI bridge. Kotlin's `SafVault.Tree.stat`
+/// writes exactly this many NUL-separated fields; the same wire test pins both.
+pub const SAF_STAT_FIELDS: usize = 4;
+
 /// One direct child of a directory document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SafEntry {
@@ -103,16 +127,17 @@ impl SafEntry {
     ///
     /// The separator is NUL because a POSIX file name cannot contain it, so a
     /// display name cannot forge a field boundary. A row with the wrong field
-    /// count is [`io::ErrorKind::InvalidData`]; this is the one place the wire
-    /// format is defined, so the Kotlin producer and the Rust consumer cannot
-    /// drift without a failing test.
+    /// count is [`io::ErrorKind::InvalidData`]. This parser and Kotlin's
+    /// `SafVault.encode` are one pair: the workspace test
+    /// `saf_bridge_wire_rows_match_the_rust_reader` compares the field count and
+    /// order on both sides, so changing either half without the other fails it.
     ///
     /// # Errors
     ///
     /// Returns `InvalidData` when the bridge sends a malformed row.
     pub fn from_row(row: &str) -> io::Result<SafEntry> {
         let fields: Vec<&str> = row.split('\0').collect();
-        if fields.len() != 6 {
+        if fields.len() != SAF_ENTRY_FIELDS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the Android SAF bridge returned a malformed directory row",
@@ -152,7 +177,7 @@ impl SafStat {
     /// Returns `InvalidData` when the bridge sends a malformed row.
     pub fn from_row(row: &str) -> io::Result<SafStat> {
         let fields: Vec<&str> = row.split('\0').collect();
-        if fields.len() != 4 {
+        if fields.len() != SAF_STAT_FIELDS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the Android SAF bridge returned a malformed document row",
@@ -230,6 +255,15 @@ struct Cache {
     kinds: HashMap<String, bool>,
 }
 
+/// What one complete folder listing claims, used to tell an external rename
+/// (safe to re-bind) from a forged alias (refused).
+struct ListingClaims<'a> {
+    /// Every vault-relative path the listing claims.
+    claimed: &'a HashSet<String>,
+    /// Ids the listing repeats under more than one row; never followed.
+    duplicates: &'a HashSet<String>,
+}
+
 impl SafStore {
     /// A store over `backend`, whose root is labelled by `tree_uri`.
     ///
@@ -261,6 +295,24 @@ impl SafStore {
     #[must_use]
     pub fn backend(&self) -> &Arc<dyn SafBackend> {
         &self.backend
+    }
+
+    /// Drop every cached path, id and flag except the root.
+    ///
+    /// The next operation lists from the provider again. This is the store-side
+    /// hook an explicit **Refresh** action will call; no UI calls it in this
+    /// slice, and the store never triggers it itself. A plain folder listing
+    /// already prunes the paths that folder no longer contains, so this is only
+    /// needed when a host wants to distrust the whole cache at once.
+    pub fn invalidate(&self) {
+        let root_id = self.backend.root_id().to_owned();
+        let mut cache = self.cache_write();
+        cache.by_path.clear();
+        cache.by_id.clear();
+        cache.flags.clear();
+        cache.kinds.clear();
+        cache.by_path.insert(String::new(), root_id.clone());
+        cache.by_id.insert(root_id, String::new());
     }
 
     fn cache_read(&self) -> std::sync::RwLockReadGuard<'_, Cache> {
@@ -319,29 +371,116 @@ impl SafStore {
         self.cache_read().by_path.get(rel).cloned()
     }
 
-    /// Register every child a listing or a create returned.
+    /// Register every child a listing or a create returned and return the rows
+    /// a caller may use.
     ///
-    /// A display name is untrusted provider data. A name that is empty, is
-    /// `.`/`..` or contains a separator could forge a path outside the root or
-    /// a second spelling of one entry; such an entry is left out of the cache
-    /// and the listing rather than followed.
-    fn cache_children(&self, parent_rel: &str, entries: &[SafEntry]) {
+    /// Two things make the cache safe against untrusted provider rows:
+    ///
+    /// - A display name is provider data. A name that is empty, is `.`/`..` or
+    ///   contains a separator could forge a path outside the root or a second
+    ///   spelling of one entry; such an entry is left out of the cache and the
+    ///   listing rather than followed.
+    /// - A document id is also provider data. An id already bound to a
+    ///   different path — most importantly the root's own id, which is bound to
+    ///   `""` — denotes that same document. Following the row would let a forged
+    ///   child resolve to the root id, and `remove_file`/`write_atomic` would
+    ///   then delete or overwrite the user's whole tree. Such a row is skipped,
+    ///   unless this one listing proves the old spelling is gone (a rename) and
+    ///   the id is not claimed twice; the root id is never re-bound.
+    ///
+    /// A listing is also authoritative for the folder it names: a cached direct
+    /// child the listing no longer returns (an external rename or delete) is
+    /// dropped here together with everything cached under it, so `exists` and
+    /// autosave cannot keep writing through a stale path. A fresh listing that
+    /// reports [`FLAG_PARTIAL`] again replaces the old flags, which is what lets
+    /// a later complete listing clear the bit.
+    fn cache_children(&self, parent_rel: &str, entries: &[SafEntry]) -> Vec<SafEntry> {
+        let root_id = self.backend.root_id().to_owned();
+        let (claimed, duplicates) = listing_claims(parent_rel, entries);
         let mut cache = self.cache_write();
-        for entry in entries.iter().filter(|entry| valid_name(&entry.name)) {
-            let rel = if parent_rel.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{parent_rel}/{}", entry.name)
-            };
-            cache.by_path.insert(rel.clone(), entry.id.clone());
-            cache.by_id.insert(entry.id.clone(), rel);
-            cache.flags.insert(entry.id.clone(), entry.flags);
-            cache.kinds.insert(entry.id.clone(), entry.is_dir);
+        let mut accepted: Vec<SafEntry> = Vec::with_capacity(entries.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(rel) = Self::cache_one(
+                &mut cache,
+                &root_id,
+                parent_rel,
+                entry,
+                Some(ListingClaims {
+                    claimed: &claimed,
+                    duplicates: &duplicates,
+                }),
+            ) {
+                seen.insert(rel);
+                accepted.push(entry.clone());
+            }
         }
+        prune_children(&mut cache, parent_rel, &seen);
+        accepted
     }
 
-    fn cache_entry(&self, parent_rel: &str, entry: &SafEntry) {
-        self.cache_children(parent_rel, std::slice::from_ref(entry));
+    /// Bind one row into `cache` and return its relative path, or `None` when
+    /// its name or id is not safe to follow.
+    ///
+    /// `listing` is the claiming context when the row came from a full folder
+    /// listing. A row outside one (a single `create` result) can never re-bind
+    /// an id, because one row does not prove the old spelling disappeared. In a
+    /// listing, a re-bind is allowed only when the old spelling belonged to the
+    /// same parent and this listing no longer claims it — that is an external
+    /// rename. The root id is never re-bound: that is the forged-child case.
+    fn cache_one(
+        cache: &mut Cache,
+        root_id: &str,
+        parent_rel: &str,
+        entry: &SafEntry,
+        listing: Option<ListingClaims<'_>>,
+    ) -> Option<String> {
+        if !valid_name(&entry.name) || entry.id == root_id {
+            return None;
+        }
+        let rel = child_rel(parent_rel, &entry.name);
+        if let Some(known) = cache.by_id.get(&entry.id).cloned()
+            && known != rel
+        {
+            let claims = listing?;
+            if known.is_empty()
+                || claims.duplicates.contains(&entry.id)
+                || claims.claimed.contains(&known)
+                || !is_direct_child(parent_rel, &known)
+            {
+                return None;
+            }
+            // The provider renamed the document: the old spelling is absent
+            // from this listing, so drop it and any descendants cached under a
+            // renamed folder before binding the new spelling.
+            cache.by_path.remove(&known);
+            drop_cached_subtree(cache, &known);
+        }
+        if let Some(old_id) = cache.by_path.get(&rel).cloned()
+            && old_id != entry.id
+        {
+            // The folder now has a new document under this name. Never drop
+            // the root's mapping, whatever a provider claims.
+            if old_id == root_id {
+                return None;
+            }
+            cache.by_id.remove(&old_id);
+            cache.flags.remove(&old_id);
+            cache.kinds.remove(&old_id);
+        }
+        cache.by_path.insert(rel.clone(), entry.id.clone());
+        cache.by_id.insert(entry.id.clone(), rel.clone());
+        cache.flags.insert(entry.id.clone(), entry.flags);
+        cache.kinds.insert(entry.id.clone(), entry.is_dir);
+        Some(rel)
+    }
+
+    /// Register one entry a create returned. `false` means the row aliased an
+    /// id this store already knows under another path and was not followed.
+    fn cache_entry(&self, parent_rel: &str, entry: &SafEntry) -> bool {
+        let root_id = self.backend.root_id().to_owned();
+        let mut cache = self.cache_write();
+        Self::cache_one(&mut cache, &root_id, parent_rel, entry, None).is_some()
     }
 
     fn forget(&self, rel: &str, id: &str) {
@@ -409,7 +548,10 @@ impl SafStore {
                     self.id_at(&prefix).ok_or_else(|| not_found(&prefix))?
                 };
                 let entries = self.backend.list(&parent_id)?;
-                self.cache_children(&prefix, &entries);
+                // The listing also prunes paths under this folder that the
+                // provider no longer returns; the return value is for
+                // `read_dir`, which needs the row flags.
+                let _ = self.cache_children(&prefix, &entries);
             }
             if self.id_at(&child).is_none() {
                 return Err(not_found(&child));
@@ -480,7 +622,27 @@ impl SafStore {
     }
 
     /// Recursively move a folder that the provider cannot rename into place.
+    ///
+    /// A cross-folder move is a copy followed by a delete, never POSIX
+    /// `rename(2)`, and it is not transactional: if a provider call fails part
+    /// way through, the target folder keeps the children copied so far and the
+    /// source folder is left in place. Nothing is rolled back.
     fn move_folder(&self, from_rel: &str, to_rel: &str) -> io::Result<()> {
+        if !from_rel.is_empty()
+            && (to_rel == from_rel || to_rel.starts_with(&format!("{from_rel}/")))
+        {
+            // Moving A into A/Sub would create A/Sub/A and copy the subtree into
+            // itself, duplicating every document. Refuse before touching either
+            // side.
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "cannot move {} into itself at {}",
+                    self.path_for(from_rel).display(),
+                    self.path_for(to_rel).display()
+                ),
+            ));
+        }
         if self.resolve(to_rel).is_ok() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -516,11 +678,78 @@ impl SafStore {
             if let Some(id) = cache.by_path.remove(&path) {
                 cache.by_id.remove(&id);
                 cache.flags.remove(&id);
+                cache.kinds.remove(&id);
             }
         }
         cache.by_id.remove(id);
         cache.flags.remove(id);
         cache.kinds.remove(id);
+    }
+}
+
+/// The paths a listing claims and the ids it repeats. An id claimed under two
+/// names is an alias, not a rename, and is never followed.
+fn listing_claims(parent_rel: &str, entries: &[SafEntry]) -> (HashSet<String>, HashSet<String>) {
+    let mut claimed = HashSet::with_capacity(entries.len());
+    let mut ids: HashSet<&str> = HashSet::with_capacity(entries.len());
+    let mut duplicates = HashSet::new();
+    for entry in entries {
+        if valid_name(&entry.name) {
+            claimed.insert(child_rel(parent_rel, &entry.name));
+        }
+        if !ids.insert(entry.id.as_str()) {
+            duplicates.insert(entry.id.clone());
+        }
+    }
+    (claimed, duplicates)
+}
+
+/// Forget every direct child of `parent_rel` the listing did not claim, with
+/// everything cached under it. The listing is authoritative for this folder, so
+/// an external rename or delete must not leave a stale path resolvable.
+fn prune_children(cache: &mut Cache, parent_rel: &str, seen: &HashSet<String>) {
+    let prefix = if parent_rel.is_empty() {
+        String::new()
+    } else {
+        format!("{parent_rel}/")
+    };
+    let stale: Vec<String> = cache
+        .by_path
+        .keys()
+        .filter(|rel| {
+            rel.starts_with(&prefix)
+                && rel.as_str() != parent_rel
+                && rel
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+                && !seen.contains(rel.as_str())
+        })
+        .cloned()
+        .collect();
+    for rel in stale {
+        if let Some(id) = cache.by_path.remove(&rel) {
+            cache.by_id.remove(&id);
+            cache.flags.remove(&id);
+            cache.kinds.remove(&id);
+        }
+        drop_cached_subtree(cache, &rel);
+    }
+}
+
+/// Forget everything cached under `rel/` (not `rel` itself) and its ids.
+fn drop_cached_subtree(cache: &mut Cache, rel: &str) {
+    let subtree = format!("{rel}/");
+    let stale_ids: Vec<String> = cache
+        .by_path
+        .iter()
+        .filter(|(path, _)| path.starts_with(&subtree))
+        .map(|(_, id)| id.clone())
+        .collect();
+    cache.by_path.retain(|path, _| !path.starts_with(&subtree));
+    for id in stale_ids {
+        cache.by_id.remove(&id);
+        cache.flags.remove(&id);
+        cache.kinds.remove(&id);
     }
 }
 
@@ -603,7 +832,15 @@ impl VaultStore for SafStore {
                 let parent_id = self.resolve(parent)?;
                 self.require_flag(&parent_id, FLAG_DIR_SUPPORTS_CREATE, "create")?;
                 let entry = self.backend.create(&parent_id, name, false)?;
-                self.cache_entry(parent, &entry);
+                if !self.cache_entry(parent, &entry) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "Android returned a created document whose id already names another path: {}",
+                            entry.id
+                        ),
+                    ));
+                }
                 if let Err(error) = self.backend.write(&entry.id, bytes) {
                     // A created document the write could not fill is a
                     // zero-byte file the user did not ask for; remove it.
@@ -725,7 +962,15 @@ impl VaultStore for SafStore {
         let parent_id = self.resolve(parent)?;
         self.require_flag(&parent_id, FLAG_DIR_SUPPORTS_CREATE, "create")?;
         let entry = self.backend.create(&parent_id, name, true)?;
-        self.cache_entry(parent, &entry);
+        if !self.cache_entry(parent, &entry) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Android returned a created folder whose id already names another path: {}",
+                    entry.id
+                ),
+            ));
+        }
         Ok(())
     }
 
@@ -839,12 +1084,15 @@ impl VaultStore for SafStore {
             ));
         }
         let entries = self.backend.list(&id)?;
-        let complete: Vec<SafEntry> = entries
-            .iter()
-            .filter(|entry| entry.flags & FLAG_PARTIAL == 0 && valid_name(&entry.name))
-            .cloned()
+        // The store owns the partial-document decision: the row is cached
+        // (with its flag) so a later complete listing can clear the bit, but a
+        // partial document is not part of the visible listing and a read of it
+        // is `WouldBlock`.
+        let complete: Vec<SafEntry> = self
+            .cache_children(&rel, &entries)
+            .into_iter()
+            .filter(|entry| entry.flags & FLAG_PARTIAL == 0)
             .collect();
-        self.cache_children(&rel, &complete);
         Ok(complete
             .into_iter()
             .map(|entry| StoreEntry {
@@ -926,6 +1174,26 @@ fn valid_name(name: &str) -> bool {
         && !name.contains('\0')
 }
 
+/// The vault-relative path of a direct child.
+fn child_rel(parent_rel: &str, name: &str) -> String {
+    if parent_rel.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent_rel}/{name}")
+    }
+}
+
+/// Whether `rel` names a direct child of `parent_rel`.
+fn is_direct_child(parent_rel: &str, rel: &str) -> bool {
+    if parent_rel.is_empty() {
+        !rel.is_empty() && !rel.contains('/')
+    } else {
+        rel.strip_prefix(parent_rel)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    }
+}
+
 fn not_found(rel: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
@@ -966,6 +1234,8 @@ mod tests {
     #[derive(Default)]
     struct FakeTree {
         inner: Mutex<FakeInner>,
+        /// Rows a hostile provider adds to one folder's listing (test-only).
+        forged: Mutex<Vec<(String, SafEntry)>>,
         lists: AtomicUsize,
         stats: AtomicUsize,
         stamp: AtomicU64,
@@ -1071,10 +1341,19 @@ mod tests {
                 .filter(|(_, doc)| doc.parent.as_deref() == Some(parent_id))
                 .collect();
             children.sort_by(|a, b| a.1.name.cmp(&b.1.name));
-            Ok(children
+            let mut rows: Vec<SafEntry> = children
                 .into_iter()
                 .map(|(id, doc)| FakeTree::entry(doc, id))
-                .collect())
+                .collect();
+            rows.extend(
+                self.forged
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(parent, _)| parent == parent_id)
+                    .map(|(_, entry)| entry.clone()),
+            );
+            Ok(rows)
         }
 
         fn read(&self, id: &str) -> io::Result<Vec<u8>> {
@@ -1297,6 +1576,197 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_row_cannot_alias_the_root_or_another_document() {
+        let (store, tree) = fake_store();
+        store
+            .write_atomic(&store.root().join("Real.md"), b"real")
+            .expect("seed");
+        let real_id = store.resolve("Real.md").expect("resolve");
+        let forged = |id: &str, name: &str| SafEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            mime: "text/markdown".to_owned(),
+            is_dir: false,
+            size: 0,
+            modified_ms: Some(1),
+            flags: FLAG_SUPPORTS_WRITE | FLAG_SUPPORTS_DELETE,
+        };
+        {
+            // The root id under a child name, and a real note's id under a
+            // second name: both would let a delete or a write reach a document
+            // the path does not name.
+            let mut forged_rows = tree.forged.lock().unwrap();
+            forged_rows.push(("root".to_owned(), forged("root", "Evil.md")));
+            forged_rows.push(("root".to_owned(), forged(&real_id, "Alias.md")));
+        }
+
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Real.md"], "an aliasing row was listed");
+
+        assert_eq!(
+            store
+                .remove_file(&store.root().join("Evil.md"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound,
+            "a forged root-id child must not resolve for delete"
+        );
+        store
+            .write_atomic(&store.root().join("Evil.md"), b"new")
+            .expect("a forged row does not block creating the real name");
+        assert_ne!(
+            store.resolve("Evil.md").expect("resolve"),
+            "root",
+            "the forged child must never resolve to the root id"
+        );
+        assert!(
+            tree.inner.lock().unwrap().documents.contains_key("root"),
+            "the tree root survived the forged listing"
+        );
+
+        assert_eq!(
+            store
+                .remove_file(&store.root().join("Alias.md"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            store
+                .read_to_string(&store.root().join("Real.md"))
+                .expect("real note"),
+            "real",
+            "a write through the alias must not overwrite the real note"
+        );
+        assert_eq!(
+            store.cache_read().by_id.get("root").map(String::as_str),
+            Some(""),
+            "the root id keeps its own mapping"
+        );
+    }
+
+    #[test]
+    fn a_fresh_listing_prunes_a_path_the_provider_renamed() {
+        let (store, tree) = fake_store();
+        let original = store.root().join("A.md");
+        store.write_atomic(&original, b"a").expect("seed A");
+        store
+            .write_atomic(&store.root().join("B.md"), b"b")
+            .expect("seed B");
+        let _ = store.read_dir(store.root()).expect("first listing");
+        assert!(store.exists(&original));
+        assert_eq!(store.cache_read().by_path.len(), 3, "root, A.md and B.md");
+
+        // Another app renames A.md; this store hears about it on the next list.
+        {
+            let mut inner = tree.inner.lock().unwrap();
+            let id = inner
+                .documents
+                .iter()
+                .find(|(_, doc)| doc.name == "A.md")
+                .map(|(id, _)| id.clone())
+                .expect("A.md");
+            inner.documents.get_mut(&id).expect("document").name = "Renamed.md".to_owned();
+        }
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("second listing")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["B.md", "Renamed.md"]);
+        assert!(
+            !store.exists(&original),
+            "the stale path must not survive the listing that omitted it"
+        );
+
+        // Autosave to the old name must create a new document, never rewrite
+        // the renamed one through the stale id.
+        store.write_atomic(&original, b"new").expect("create again");
+        assert_eq!(
+            store
+                .read_to_string(&store.root().join("Renamed.md"))
+                .expect("renamed note"),
+            "a"
+        );
+        assert_eq!(store.read_to_string(&original).expect("new note"), "new");
+
+        // A renamed folder must not keep its descendants reachable under the
+        // old spelling either.
+        let old_folder = store.root().join("Old");
+        store
+            .create_dir_all(&old_folder.join("Deep"))
+            .expect("folders");
+        store
+            .write_atomic(&old_folder.join("Deep").join("A.md"), b"deep")
+            .expect("nested note");
+        let _ = store.read_dir(store.root()).expect("listing folders");
+        {
+            let mut inner = tree.inner.lock().unwrap();
+            let id = inner
+                .documents
+                .iter()
+                .find(|(_, doc)| doc.name == "Old")
+                .map(|(id, _)| id.clone())
+                .expect("Old");
+            inner.documents.get_mut(&id).expect("document").name = "New".to_owned();
+        }
+        let _ = store
+            .read_dir(store.root())
+            .expect("renamed folder listing");
+        assert!(
+            !store.exists(&old_folder.join("Deep").join("A.md")),
+            "a stale descendant of a renamed folder must not resolve"
+        );
+        assert_eq!(
+            store
+                .read_to_string(&store.root().join("New").join("Deep").join("A.md"))
+                .expect("renamed folder note"),
+            "deep"
+        );
+        assert_eq!(
+            store
+                .write_atomic(&old_folder.join("Deep").join("A.md"), b"lost")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound,
+            "autosave must not write through a renamed folder's old path"
+        );
+        assert_eq!(
+            store
+                .read_to_string(&store.root().join("New").join("Deep").join("A.md"))
+                .expect("note after refused write"),
+            "deep"
+        );
+    }
+
+    #[test]
+    fn invalidate_drops_the_cache_and_the_next_operation_re_lists() {
+        let (store, tree) = fake_store();
+        let note = store.root().join("A.md");
+        store.write_atomic(&note, b"a").expect("seed");
+        let _ = store.read_dir(store.root()).expect("listing");
+        let lists = tree.lists();
+        assert!(store.id_at("A.md").is_some());
+
+        store.invalidate();
+        assert!(store.id_at("A.md").is_none(), "invalidate kept a path");
+        assert_eq!(
+            tree.lists(),
+            lists,
+            "invalidate itself does no provider I/O"
+        );
+        assert!(store.exists(&note));
+        assert_eq!(store.read_to_string(&note).expect("read"), "a");
+        assert!(tree.lists() > lists, "the next lookup re-listed the folder");
+    }
+
+    #[test]
     fn capabilities_are_the_conservative_default() {
         let (store, _) = fake_store();
         let capabilities = store.capabilities();
@@ -1410,6 +1880,71 @@ mod tests {
             .map(|entry| entry.name.to_string_lossy().into_owned())
             .collect();
         assert!(names.is_empty(), "partial children were listed: {names:?}");
+        // The cached row still knows the document is incomplete, so a read is
+        // WouldBlock instead of a torn file.
+        assert_eq!(
+            store
+                .read_bytes(&store.root().join("Ready.md"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        // A folder whose only child is partial is not empty: deleting it would
+        // remove a document the provider has not finished writing.
+        store
+            .create_dir(&store.root().join("Busy"))
+            .expect("folder");
+        store
+            .write_atomic(&store.root().join("Busy").join("Loading.md"), b"x")
+            .expect("note");
+        let loading = tree
+            .inner
+            .lock()
+            .unwrap()
+            .documents
+            .iter()
+            .find(|(_, doc)| doc.name == "Loading.md")
+            .map(|(id, _)| id.clone())
+            .expect("document");
+        tree.inner
+            .lock()
+            .unwrap()
+            .documents
+            .get_mut(&loading)
+            .unwrap()
+            .flags |= FLAG_PARTIAL;
+        assert_eq!(
+            store
+                .remove_dir(&store.root().join("Busy"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::DirectoryNotEmpty,
+            "a folder with a partial child is not empty"
+        );
+
+        // A later complete listing is what clears the bit; the same listing
+        // also hides nothing it should show.
+        tree.inner
+            .lock()
+            .unwrap()
+            .documents
+            .get_mut(&id)
+            .unwrap()
+            .flags &= !FLAG_PARTIAL;
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Busy", "Ready.md"]);
+        assert_eq!(
+            store
+                .read_bytes(&store.root().join("Ready.md"))
+                .expect("read"),
+            b"ready"
+        );
     }
 
     #[test]
@@ -1518,15 +2053,46 @@ mod tests {
         store
             .write_atomic(&folder.join("Old.md"), b"x")
             .expect("note");
+        let folder_id = store.resolve("Trash").expect("folder id");
+        let note_id = store.resolve("Trash/Old.md").expect("note id");
         assert_eq!(
             store.remove_dir(&folder).unwrap_err().kind(),
             io::ErrorKind::DirectoryNotEmpty
         );
         store.remove_dir_all(&folder).expect("recursive removal");
         assert!(!store.exists(&folder));
+        {
+            // The recursive purge clears kinds as well as paths and flags; a
+            // leftover kind would answer for a document id that is gone.
+            let cache = store.cache_read();
+            assert!(!cache.by_path.contains_key("Trash"));
+            assert!(!cache.by_path.contains_key("Trash/Old.md"));
+            for id in [&folder_id, &note_id] {
+                assert!(!cache.by_id.contains_key(id), "by_id kept {id}");
+                assert!(!cache.flags.contains_key(id), "flags kept {id}");
+                assert!(!cache.kinds.contains_key(id), "kinds kept {id}");
+            }
+        }
         store
             .remove_dir_all(&folder)
             .expect("removing a missing folder is a no-op");
+    }
+
+    #[test]
+    fn a_folder_cannot_be_moved_into_itself() {
+        let (store, _) = fake_store();
+        let folder = store.root().join("A");
+        store.create_dir_all(&folder.join("Sub")).expect("folders");
+        assert_eq!(
+            store
+                .rename(&folder, &folder.join("New"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput,
+            "moving A into A/New would duplicate the subtree"
+        );
+        assert!(!store.exists(&folder.join("New")));
+        assert!(store.is_dir(&folder.join("Sub")));
     }
 
     #[test]

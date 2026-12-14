@@ -124,11 +124,10 @@ impl SafVault {
             .get("uri")
             .and_then(Value::as_str)
             .filter(|uri| uri.starts_with("content://"))?;
-        let grant = value
-            .get("grant")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            .min(u64::from(SAF_GRANT_READ | SAF_GRANT_WRITE));
+        // Mask, do not clamp: clamping would turn an out-of-range value such as
+        // 4 into read+write (3), granting permission the descriptor never had.
+        let grant = value.get("grant").and_then(Value::as_u64).unwrap_or(0)
+            & u64::from(SAF_GRANT_READ | SAF_GRANT_WRITE);
         Some(SafVault {
             uri: uri.to_owned(),
             label: value
@@ -154,6 +153,12 @@ fn saf_vaults_json(vaults: &[SafVault]) -> Value {
 
 /// Load the stored SAF descriptors, dropping anything that is not a
 /// `content://` tree, duplicate URIs, and entries past [`SAF_VAULTS_MAX`].
+///
+/// The load path has no way to release an Android grant: a file with more than
+/// [`SAF_VAULTS_MAX`] entries (hand-edited or written by an older build) drops
+/// the tail here without releasing it. Only [`Settings::remember_saf_vault`]
+/// hands evictions back, so the picker slice should also reconcile the load
+/// path when it wires grant release.
 fn load_saf_vaults(value: Option<&Value>) -> Vec<SafVault> {
     let Some(items) = value.and_then(Value::as_array) else {
         return Vec::new();
@@ -1169,13 +1174,23 @@ impl Settings {
     /// Promote a SAF tree to the front of its list, de-duplicating by URI and
     /// capping the list. Only a `content://` tree is accepted: a local path in
     /// this list would be a second, conflicting vault contract.
-    pub fn remember_saf_vault(&mut self, vault: SafVault) {
+    ///
+    /// Returns the descriptors the [`SAF_VAULTS_MAX`] cap dropped, oldest
+    /// first. Each one is a persisted Android grant: the caller must release
+    /// them (with `muninn_android_saf::release_tree`) or the grant outlives the
+    /// descriptor. No host calls this yet; the picker slice owns that loop.
+    #[must_use = "release the evicted tree grants with release_tree"]
+    pub fn remember_saf_vault(&mut self, vault: SafVault) -> Vec<SafVault> {
         if !vault.uri.starts_with("content://") {
-            return;
+            return Vec::new();
         }
         self.saf_vaults.retain(|known| known.uri != vault.uri);
         self.saf_vaults.insert(0, vault);
-        self.saf_vaults.truncate(SAF_VAULTS_MAX);
+        if self.saf_vaults.len() > SAF_VAULTS_MAX {
+            self.saf_vaults.split_off(SAF_VAULTS_MAX)
+        } else {
+            Vec::new()
+        }
     }
 
     fn from_value(value: &Value) -> Settings {
@@ -1890,7 +1905,7 @@ mod tests {
         let home = temp_config("saf-vaults");
         let mut settings = Settings::default();
         for index in 0..(SAF_VAULTS_MAX + 2) {
-            settings.remember_saf_vault(SafVault {
+            let _ = settings.remember_saf_vault(SafVault {
                 uri: format!(
                     "content://com.android.externalstorage.documents/tree/primary%3AFolder{index}"
                 ),
@@ -1907,7 +1922,7 @@ mod tests {
 
         // Re-opening an older tree promotes it without duplicating it.
         let older = settings.saf_vaults[3].clone();
-        settings.remember_saf_vault(older.clone());
+        let _ = settings.remember_saf_vault(older.clone());
         assert_eq!(settings.saf_vaults[0].uri, older.uri);
         assert_eq!(
             settings
@@ -1919,7 +1934,7 @@ mod tests {
         );
 
         // A local path is not a SAF descriptor and is refused.
-        settings.remember_saf_vault(SafVault {
+        let _ = settings.remember_saf_vault(SafVault {
             uri: "/tmp/notes".to_owned(),
             label: "not a tree".to_owned(),
             provider: String::new(),
@@ -1951,6 +1966,74 @@ mod tests {
                 .all(|vault| vault.uri.starts_with("content://"))
         );
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn saf_vault_eviction_returns_the_dropped_descriptors() {
+        let mut settings = Settings::default();
+        let mut evicted = Vec::new();
+        for index in 0..(SAF_VAULTS_MAX + 2) {
+            evicted.extend(settings.remember_saf_vault(SafVault {
+                uri: format!(
+                    "content://com.android.externalstorage.documents/tree/primary%3AFolder{index}"
+                ),
+                label: format!("Folder {index}"),
+                provider: "com.android.externalstorage.documents".to_owned(),
+                grant: SAF_GRANT_READ | SAF_GRANT_WRITE,
+                last_opened: Some(1_700_000_000 + index as u64),
+            }));
+        }
+        assert_eq!(settings.saf_vaults.len(), SAF_VAULTS_MAX);
+        assert_eq!(evicted.len(), 2);
+        assert_eq!(
+            evicted
+                .iter()
+                .map(|vault| vault.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Folder 0", "Folder 1"],
+            "evictions are oldest first so the caller can release their grants"
+        );
+        // A promotion under the cap evicts nothing.
+        let older = settings.saf_vaults[3].clone();
+        assert!(settings.remember_saf_vault(older).is_empty());
+    }
+
+    #[test]
+    fn saf_grant_bits_are_masked_not_clamped() {
+        // Clamping used to turn 4 into read+write (3), granting permission the
+        // descriptor never had.
+        let masked = Settings::from_value(&serde_json::json!({
+            "saf_vaults": [
+                {"uri": "content://provider/tree/zero", "grant": 0},
+                {"uri": "content://provider/tree/four", "grant": 4},
+                {"uri": "content://provider/tree/eight", "grant": 8},
+                {"uri": "content://provider/tree/five", "grant": 5},
+                {"uri": "content://provider/tree/three", "grant": 3},
+            ]
+        }));
+        let grant_of = |uri: &str| {
+            masked
+                .saf_vaults
+                .iter()
+                .find(|vault| vault.uri == uri)
+                .map(|vault| vault.grant)
+                .expect("descriptor")
+        };
+        assert_eq!(grant_of("content://provider/tree/zero"), 0);
+        assert_eq!(grant_of("content://provider/tree/four"), 0);
+        assert_eq!(grant_of("content://provider/tree/eight"), 0);
+        assert_eq!(grant_of("content://provider/tree/five"), SAF_GRANT_READ);
+        assert_eq!(
+            grant_of("content://provider/tree/three"),
+            SAF_GRANT_READ | SAF_GRANT_WRITE
+        );
+        let four = masked
+            .saf_vaults
+            .iter()
+            .find(|vault| vault.uri == "content://provider/tree/four")
+            .expect("descriptor");
+        assert!(!four.can_read(), "grant 4 must not imply read");
+        assert!(!four.can_write(), "grant 4 must not imply write");
     }
 
     #[test]

@@ -4,13 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.ContentResolver
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.DocumentsContract
+import android.util.Log
 import android.webkit.MimeTypeMap
+import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 
 /**
  * Muninn's Storage Access Framework wrapper: one user-chosen tree, addressed
@@ -41,19 +45,26 @@ import java.io.IOException
  * reopens the document. Calls arrive from Rust worker threads; `ContentResolver`
  * is safe to use there.
  */
+/**
+ * Largest document this bridge materialises, in bytes. A vault note or board is
+ * far smaller; the cap stops a hostile or broken provider from handing the app
+ * an unbounded `readBytes`, which would OOM the process. Mirrored in
+ * `muninn-android-saf`, which checks again before copying into Rust.
+ */
+private const val MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
+
+/** Most rows one folder listing may return. Mirrored in Rust. */
+private const val MAX_LIST_ROWS = 65_536
+
+/** Longest one encoded listing row, in UTF-8 bytes. Mirrored in Rust. */
+private const val MAX_ROW_BYTES = 64 * 1024
+
 object SafVault {
     /** The persisted grant allows reading the tree. Mirrored in Rust. */
     private const val GRANT_READ = 1
 
     /** The persisted grant allows writing the tree. Mirrored in Rust. */
     private const val GRANT_WRITE = 2
-
-    private const val COLUMN_ID = 0
-    private const val COLUMN_NAME = 1
-    private const val COLUMN_MIME = 2
-    private const val COLUMN_FLAGS = 3
-    private const val COLUMN_SIZE = 4
-    private const val COLUMN_MODIFIED = 5
 
     private val PROJECTION = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -64,6 +75,10 @@ object SafVault {
         DocumentsContract.Document.COLUMN_LAST_MODIFIED,
     )
 
+    // Written by install() on the main thread and read by every SAF operation,
+    // including Rust worker threads. Without @Volatile a worker has no
+    // happens-before edge to the assignment and can see null after install.
+    @Volatile
     private var installedContext: Context? = null
 
     /** JNI: register this singleton with the Rust bridge. */
@@ -75,7 +90,12 @@ object SafVault {
      */
     fun install(context: Context) {
         installedContext = context.applicationContext
-        nativeInstall(this)
+        if (!nativeInstall(this)) {
+            // A false return means the Rust half is missing or its JNI install
+            // failed; every later folder operation would fail at the boundary.
+            // Log the failure instead of leaving an unexplained empty UI.
+            Log.e("Muninn", "the SAF bridge install failed; folder vaults are unavailable")
+        }
     }
 
     /**
@@ -83,7 +103,11 @@ object SafVault {
      *
      * [persist] asks Android to keep the read/write grant for the next launch.
      * A read-only tree is accepted; the store refuses writes by the provider's
-     * own flags. A missing grant is a [SecurityException] so the UI can offer
+     * own flags. When [persist] is true the call reads the grant back from
+     * [ContentResolver.getPersistedUriPermissions] and refuses to report
+     * success when Android kept no persistable read grant: a descriptor that
+     * dies at the next relaunch is worse than "choose the folder again". A
+     * missing runtime grant is a [SecurityException] so the UI can offer
      * **Reconnect** instead of showing an empty vault.
      */
     fun openTree(treeUri: String, persist: Boolean): Tree {
@@ -94,7 +118,12 @@ object SafVault {
             throw IllegalArgumentException("not a Storage Access Framework tree URI")
         }
         if (persist) {
-            takePersistable(context, uri)
+            val persisted = takePersistable(context, uri)
+            if ((persisted and GRANT_READ) == 0) {
+                throw SecurityException(
+                    "Android did not persist the folder grant; choose the folder again",
+                )
+            }
         }
         if (!granted(context, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
             throw SecurityException("the folder grant was lost; choose the folder again")
@@ -127,7 +156,17 @@ object SafVault {
     @Suppress("unused") // Read by Settings through the Rust bridge.
     fun grantStatus(treeUri: String): Int {
         val context = installedContext ?: return 0
-        val uri = Uri.parse(treeUri)
+        return persistedGrant(context, Uri.parse(treeUri))
+    }
+
+    /**
+     * The bits Android actually persisted for [uri], read back from
+     * [ContentResolver.getPersistedUriPermissions]. This is the authority:
+     * `takePersistableUriPermission` returning without throwing does not prove
+     * the provider kept a grant, and a descriptor without one cannot be reopened
+     * after a relaunch.
+     */
+    private fun persistedGrant(context: Context, uri: Uri): Int {
         var bits = 0
         for (permission in context.contentResolver.persistedUriPermissions) {
             if (permission.uri != uri) {
@@ -163,24 +202,29 @@ object SafVault {
         return false
     }
 
-    private fun takePersistable(context: Context, uri: Uri) {
+    /**
+     * Take the widest persistable grant the provider offers and report the bits
+     * Android actually kept. A provider that only offers a transient grant
+     * returns zero; [openTree] refuses that when persistence was requested.
+     */
+    private fun takePersistable(context: Context, uri: Uri): Int {
         val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        try {
-            context.contentResolver.takePersistableUriPermission(uri, both)
-            return
-        } catch (_: SecurityException) {
-            // Not a write grant (or already persisted); try read-only below.
+        if (!takePersistableMode(context, uri, both)) {
+            // Not a write grant (or already persisted read-only); try the
+            // narrower mode. The readback below is the authority either way.
+            takePersistableMode(context, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        } catch (_: SecurityException) {
-            // The provider does not offer a persistable grant; the transient
-            // grant still serves this run and Reconnect is the honest fallback.
-        }
+        return persistedGrant(context, uri)
     }
+
+    /** One `takePersistableUriPermission` attempt; a refusal is not fatal. */
+    private fun takePersistableMode(context: Context, uri: Uri, mode: Int): Boolean =
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, mode)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
 
     private fun granted(context: Context, uri: Uri, flag: Int): Boolean =
         context.checkUriPermission(uri, Process.myPid(), Process.myUid(), flag) ==
@@ -208,37 +252,62 @@ object SafVault {
          * which a POSIX file name cannot contain, so no display name can
          * forge a field boundary.
          *
+         * Columns are looked up by name, never by position: a provider may
+         * return the projection in another order or omit an optional column,
+         * and a positional read would put a name into size or flags.
+         *
          * A child marked [DocumentsContract.Document.FLAG_PARTIAL] is still
-         * being fetched by the provider; its bytes are incomplete, so it is
-         * omitted until a later listing has the whole document. The store's
-         * explicit **Refresh** is the trigger for that later listing.
+         * being fetched. Its flag travels with the row and the Rust store owns
+         * the decision: it hides the document from listings, answers
+         * `WouldBlock` on a read, and clears the flag on a later listing that
+         * reports it complete. Filtering here as well would hide the only row
+         * that can refresh the cached flag.
+         *
+         * The row count and encoded row length are capped so a hostile or
+         * broken provider cannot exhaust the app's memory.
          */
         fun list(parentDocId: String): Array<String> {
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
             val rows = ArrayList<String>()
             resolver.query(children, PROJECTION, null, null, null)?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIndex =
+                    cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                if (idIndex < 0 || nameIndex < 0) {
+                    throw IOException("the folder provider omitted the document id or name column")
+                }
+                val mimeIndex =
+                    cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 while (cursor.moveToNext()) {
-                    val id = cursor.getString(COLUMN_ID) ?: continue
-                    val name = cursor.getString(COLUMN_NAME) ?: continue
-                    val mime = cursor.getString(COLUMN_MIME) ?: ""
-                    val flags = if (cursor.isNull(COLUMN_FLAGS)) 0 else cursor.getInt(COLUMN_FLAGS)
-                    if (flags and DocumentsContract.Document.FLAG_PARTIAL != 0) {
-                        continue
+                    if (rows.size >= MAX_LIST_ROWS) {
+                        throw IOException(
+                            "the folder provider returned more than $MAX_LIST_ROWS rows",
+                        )
                     }
-                    val size = if (cursor.isNull(COLUMN_SIZE)) 0L else cursor.getLong(COLUMN_SIZE).coerceAtLeast(0L)
-                    val modified = if (cursor.isNull(COLUMN_MODIFIED)) 0L else cursor.getLong(COLUMN_MODIFIED)
-                    rows.add(encode(id, name, mime, flags.toLong(), size, modified))
+                    val id = cursor.getString(idIndex) ?: continue
+                    val name = cursor.getString(nameIndex) ?: continue
+                    val mime = optionalString(cursor, mimeIndex, "")
+                    val flags = optionalLong(cursor, DocumentsContract.Document.COLUMN_FLAGS)
+                    val size = optionalLong(cursor, DocumentsContract.Document.COLUMN_SIZE)
+                        .coerceAtLeast(0L)
+                    val modified =
+                        optionalLong(cursor, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val row = encode(id, name, mime, flags, size, modified)
+                    if (row.toByteArray(Charsets.UTF_8).size > MAX_ROW_BYTES) {
+                        throw IOException("a folder row exceeds the $MAX_ROW_BYTES byte limit")
+                    }
+                    rows.add(row)
                 }
             } ?: throw IOException("the folder provider returned no listing")
             return rows.toTypedArray()
         }
 
-        /** Read one document's bytes. */
+        /** Read one document's bytes, bounded by [MAX_DOCUMENT_BYTES]. */
         fun read(docId: String): ByteArray {
             val descriptor = resolver.openFileDescriptor(documentUri(docId), "r")
                 ?: throw FileNotFoundException("document $docId cannot be opened")
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
-                return stream.readBytes()
+                return readBounded(stream, docId)
             }
         }
 
@@ -305,13 +374,17 @@ object SafVault {
                 if (!cursor.moveToFirst()) {
                     throw FileNotFoundException("document $docId is gone")
                 }
-                val mime = cursor.getString(COLUMN_MIME) ?: ""
-                val flags = if (cursor.isNull(COLUMN_FLAGS)) 0 else cursor.getInt(COLUMN_FLAGS)
-                val size = if (cursor.isNull(COLUMN_SIZE)) 0L else cursor.getLong(COLUMN_SIZE).coerceAtLeast(0L)
-                val modified = if (cursor.isNull(COLUMN_MODIFIED)) 0L else cursor.getLong(COLUMN_MODIFIED)
+                val mimeIndex =
+                    cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val mime = optionalString(cursor, mimeIndex, "")
+                val flags = optionalLong(cursor, DocumentsContract.Document.COLUMN_FLAGS)
+                val size = optionalLong(cursor, DocumentsContract.Document.COLUMN_SIZE)
+                    .coerceAtLeast(0L)
+                val modified =
+                    optionalLong(cursor, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 return StatFields(
                     mime == DocumentsContract.Document.MIME_TYPE_DIR,
-                    flags.toLong(),
+                    flags,
                     size,
                     modified,
                 )
@@ -341,4 +414,41 @@ object SafVault {
             }
         }
     }
+}
+
+/**
+ * Read [stream] to the end, refusing more than [MAX_DOCUMENT_BYTES].
+ * `readBytes()` would trust the provider's size and can allocate until the
+ * process is killed.
+ */
+private fun readBounded(stream: InputStream, docId: String): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    var total = 0
+    while (true) {
+        val read = stream.read(buffer)
+        if (read < 0) {
+            break
+        }
+        total += read
+        if (total > MAX_DOCUMENT_BYTES) {
+            throw IOException("document $docId exceeds the $MAX_DOCUMENT_BYTES byte limit")
+        }
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
+}
+
+/** One optional column as a long; an absent or null column is zero. */
+private fun optionalLong(cursor: Cursor, column: String): Long {
+    val index = cursor.getColumnIndex(column)
+    return if (index < 0 || cursor.isNull(index)) 0L else cursor.getLong(index)
+}
+
+/** One optional column as a string; an absent column is [fallback]. */
+private fun optionalString(cursor: Cursor, index: Int, fallback: String): String {
+    if (index < 0 || cursor.isNull(index)) {
+        return fallback
+    }
+    return cursor.getString(index) ?: fallback
 }

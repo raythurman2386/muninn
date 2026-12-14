@@ -190,6 +190,122 @@ fn authorization_client_bridge_is_wired_and_the_redirect_is_gone() {
     );
 }
 
+/// The SAF bridge is a wire protocol: Kotlin writes NUL-separated rows and the
+/// Rust store calls fixed method names through JNI. Pin the row shape, the
+/// method pairs and the limits on both sides so a reordered field, a renamed
+/// method, a dropped `@Volatile` or a removed cap fails here instead of on a
+/// phone with a note folder.
+#[test]
+fn saf_bridge_wire_rows_match_the_rust_reader() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let saf = std::fs::read_to_string(crate_root.join("android/java/dev/muninn/SafVault.kt"))
+        .expect("SafVault.kt");
+    let rust = std::fs::read_to_string(crate_root.join("../muninn-saf/src/lib.rs"))
+        .expect("muninn-saf/src/lib.rs");
+    let jni = std::fs::read_to_string(crate_root.join("../muninn-android-saf/src/jni.rs"))
+        .expect("muninn-android-saf/src/jni.rs");
+
+    // Field counts are Rust constants; Kotlin must write one separator fewer.
+    assert!(rust.contains("pub const SAF_ENTRY_FIELDS: usize = 6"));
+    assert!(rust.contains("pub const SAF_STAT_FIELDS: usize = 4"));
+    let entry_row = saf
+        .lines()
+        .find(|line| line.contains("= \"$id\\u0000$name"))
+        .expect("SafVault.encode");
+    assert_eq!(
+        entry_row.matches("\\u0000").count(),
+        5,
+        "encode must write six fields: {entry_row}"
+    );
+    let stat_row = saf
+        .lines()
+        .find(|line| line.contains("return \"${if (stat.isDir)"))
+        .expect("SafVault.Tree.stat");
+    assert_eq!(
+        stat_row.matches("\\u0000").count(),
+        3,
+        "stat must write four fields: {stat_row}"
+    );
+
+    // The Rust parser reads those fields in the same order.
+    for needle in [
+        "id: fields[0].to_owned()",
+        "name: fields[1].to_owned()",
+        "mime: fields[2].to_owned()",
+        "flags: fields[3].parse()",
+        "size: fields[4].parse()",
+        "modified_ms: fields[5].parse::<i64>()",
+    ] {
+        assert!(
+            rust.contains(needle),
+            "SafEntry::from_row is missing {needle}"
+        );
+    }
+
+    // Every method the bridge calls exists under the same name in Kotlin.
+    for (called, kotlin) in [
+        ("rootDocumentId", "fun rootDocumentId("),
+        ("list", "fun list("),
+        ("read", "fun read("),
+        ("write", "fun write("),
+        ("create", "fun create("),
+        ("rename", "fun rename("),
+        ("delete", "fun delete("),
+        ("stat", "fun stat("),
+        ("openTree", "fun openTree("),
+        ("grantStatus", "fun grantStatus("),
+        ("release", "fun release("),
+    ] {
+        assert!(
+            jni.contains(&format!("\"{called}\"")),
+            "jni.rs lost {called}"
+        );
+        assert!(saf.contains(kotlin), "SafVault.kt lost {kotlin}");
+    }
+
+    // The safety fixes this slice depends on.
+    assert!(
+        saf.contains("@Volatile"),
+        "installedContext is read from Rust worker threads"
+    );
+    assert!(
+        saf.contains("cursor.getColumnIndex("),
+        "projection columns must be looked up by name, not position"
+    );
+    assert!(
+        !saf.contains("cursor.getString(COLUMN_"),
+        "positional cursor reads must not return"
+    );
+    assert!(
+        !saf.contains("if (flags and DocumentsContract.Document.FLAG_PARTIAL"),
+        "the Rust store owns FLAG_PARTIAL filtering"
+    );
+    assert!(
+        saf.contains("if (!nativeInstall(this))"),
+        "a failed bridge install must be reported"
+    );
+    assert!(
+        saf.contains("return persistedGrant(context, uri)"),
+        "takePersistable must report the grants Android actually kept"
+    );
+    assert!(
+        saf.contains("(persisted and GRANT_READ) == 0"),
+        "openTree must refuse success without a persisted grant"
+    );
+
+    // The caps are mirrored constants, so neither half can silently grow them.
+    for limit in ["MAX_LIST_ROWS", "MAX_ROW_BYTES", "MAX_DOCUMENT_BYTES"] {
+        assert!(saf.contains(limit), "SafVault.kt lost {limit}");
+        assert!(jni.contains(limit), "jni.rs lost {limit}");
+    }
+    for value in ["65_536", "64 * 1024"] {
+        assert!(
+            saf.contains(value) && jni.contains(value),
+            "cap {value} drifted"
+        );
+    }
+}
+
 /// The Play services AARs are build inputs, not a Gradle download. Pin the
 /// bytes, verify them before extraction, and keep both the Kotlin classpath and
 /// the d8 inputs in step.

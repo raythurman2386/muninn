@@ -39,6 +39,24 @@ static BRIDGE: OnceLock<GlobalRef> = OnceLock::new();
 /// The VM that owns [`BRIDGE`]; every call attaches through it.
 static VM: OnceLock<JavaVM> = OnceLock::new();
 
+/// Most rows one folder listing may return. Mirrors `SafVault.MAX_LIST_ROWS`;
+/// both sides refuse the same bound so a hostile provider cannot make either
+/// half build an unbounded array.
+const MAX_LIST_ROWS: usize = 65_536;
+/// Longest one encoded listing row, in UTF-8 bytes. Mirrors
+/// `SafVault.MAX_ROW_BYTES`.
+const MAX_ROW_BYTES: usize = 64 * 1024;
+/// Most bytes one read may copy out of the JVM. Mirrors
+/// `SafVault.MAX_DOCUMENT_BYTES`; Kotlin refuses first, this is the second gate
+/// before a host-side allocation.
+const MAX_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
+/// Rows decoded per JNI local frame. A frame costs about two local references
+/// per row (the array element and its string); keeping the batch at 128 means
+/// at most ~260 references, well inside ART's default 512-local-reference
+/// table. Without the frame a folder of ~170 notes exhausts it and the process
+/// aborts.
+const LIST_FRAME_ROWS: usize = 128;
+
 /// `dev.muninn.SafVault.nativeInstall(Any): Boolean`.
 ///
 /// # Safety
@@ -244,16 +262,22 @@ impl SafBackend for JniTree {
         let length = env
             .get_array_length(&array)
             .map_err(|error| failed(env, error))?;
-        let mut entries = Vec::with_capacity(length.max(0) as usize);
-        for index in 0..length {
-            let element = env
-                .get_object_array_element(&array, index)
-                .map_err(|error| failed(env, error))?;
-            let row = String::from(
-                env.get_string(&JString::from(element))
-                    .map_err(|error| failed(env, error))?,
-            );
-            entries.push(SafEntry::from_row(&row)?);
+        let length = usize::try_from(length).unwrap_or(0);
+        if length > MAX_LIST_ROWS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Android returned {length} folder rows; the bridge accepts at most {MAX_LIST_ROWS}"
+                ),
+            ));
+        }
+        let mut entries = Vec::with_capacity(length);
+        let mut start = 0;
+        while start < length {
+            let end = (start + LIST_FRAME_ROWS).min(length);
+            let rows = decode_row_batch(env, &array, start, end)?;
+            entries.extend(rows_to_entries(rows)?);
+            start = end;
         }
         Ok(entries)
     }
@@ -275,7 +299,16 @@ impl SafBackend for JniTree {
         let length = env
             .get_array_length(&array)
             .map_err(|error| failed(env, error))?;
-        let mut buffer = vec![0i8; length.max(0) as usize];
+        let length = usize::try_from(length).unwrap_or(0);
+        if length > MAX_DOCUMENT_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "Android returned a {length}-byte document; the bridge accepts at most {MAX_DOCUMENT_BYTES}"
+                ),
+            ));
+        }
+        let mut buffer = vec![0i8; length];
         env.get_byte_array_region(&array, 0, &mut buffer)
             .map_err(|error| failed(env, error))?;
         Ok(buffer.into_iter().map(|byte| byte as u8).collect())
@@ -326,10 +359,7 @@ impl SafBackend for JniTree {
             )
             .map_err(|error| failed(env, error))?;
         let row = value.l().map_err(|error| failed(env, error))?;
-        let row = String::from(
-            env.get_string(&JString::from(row))
-                .map_err(|error| failed(env, error))?,
-        );
+        let row = checked_string(env, row)?;
         SafEntry::from_row(&row)
     }
 
@@ -347,11 +377,7 @@ impl SafBackend for JniTree {
             )
             .map_err(|error| failed(env, error))?;
         let id = value.l().map_err(|error| failed(env, error))?;
-        let id = String::from(
-            env.get_string(&JString::from(id))
-                .map_err(|error| failed(env, error))?,
-        );
-        Ok(id)
+        checked_string(env, id)
     }
 
     fn delete(&self, id: &str) -> io::Result<()> {
@@ -389,12 +415,68 @@ impl SafBackend for JniTree {
             )
             .map_err(|error| failed(env, error))?;
         let row = value.l().map_err(|error| failed(env, error))?;
-        let row = String::from(
-            env.get_string(&JString::from(row))
-                .map_err(|error| failed(env, error))?,
-        );
+        let row = checked_string(env, row)?;
         SafStat::from_row(&row)
     }
+}
+
+/// Copy one batch of listing rows out of the JVM inside a local frame.
+///
+/// Each row allocates two local references (element, string). A folder with a
+/// few hundred notes otherwise overflows ART's 512-reference table and aborts;
+/// the frame frees the batch as soon as its rows are copied into Rust.
+fn decode_row_batch(
+    env: &mut JNIEnv<'_>,
+    array: &JObjectArray<'_>,
+    start: usize,
+    end: usize,
+) -> io::Result<Vec<String>> {
+    env.with_local_frame(
+        (LIST_FRAME_ROWS * 2 + 4) as i32,
+        |env| -> ::jni::errors::Result<Vec<String>> {
+            let mut rows = Vec::with_capacity(end - start);
+            for index in start..end {
+                let element = env.get_object_array_element(array, index as i32)?;
+                let row = String::from(env.get_string(&JString::from(element))?);
+                rows.push(row);
+            }
+            Ok(rows)
+        },
+    )
+    .map_err(|error| failed(env, error))
+}
+
+/// Decode listing rows, refusing an oversized row before it becomes a
+/// `SafEntry`.
+fn rows_to_entries(rows: Vec<String>) -> io::Result<Vec<SafEntry>> {
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.len() > MAX_ROW_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Android returned a folder row longer than {MAX_ROW_BYTES} bytes"),
+            ));
+        }
+        entries.push(SafEntry::from_row(&row)?);
+    }
+    Ok(entries)
+}
+
+/// Copy one string out of the JVM, refusing anything longer than
+/// [`MAX_ROW_BYTES`]. A provider-controlled id, name or row is not a licence to
+/// allocate an arbitrary string on the Rust heap.
+fn checked_string(env: &mut JNIEnv<'_>, value: JObject<'_>) -> io::Result<String> {
+    let text = String::from(
+        env.get_string(&JString::from(value))
+            .map_err(|error| failed(env, error))?,
+    );
+    if text.len() > MAX_ROW_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Android returned a string longer than {MAX_ROW_BYTES} bytes"),
+        ));
+    }
+    Ok(text)
 }
 
 /// Turn a JNI call failure into the store's error vocabulary.
@@ -413,7 +495,21 @@ fn take_exception(env: &mut JNIEnv<'_>) -> Option<io::Error> {
     if !env.exception_check().unwrap_or(false) {
         return None;
     }
-    let throwable = env.exception_occurred().ok()?;
+    let throwable = match env.exception_occurred() {
+        Ok(throwable) => throwable,
+        Err(_) => {
+            // `exception_check` saw one but fetching it failed. Clear whatever
+            // is pending so the next JNI call starts from a clean state.
+            let _ = env.exception_clear();
+            return Some(io::Error::other(
+                "Android SAF call failed with an unreadable exception",
+            ));
+        }
+    };
+    // JNI calls are not defined while an exception is pending, so toString and
+    // getClass below would fail and often leave a second exception pending.
+    // Clear the original now and each fallback path below, and once more before
+    // returning: nothing pending may escape into the next store operation.
     let _ = env.exception_clear();
     let class = exception_class(env, &throwable);
     let object: &JObject<'_> = &throwable;
@@ -422,11 +518,20 @@ fn take_exception(env: &mut JNIEnv<'_>) -> Option<io::Error> {
         Ok(value) => match value.l() {
             Ok(text) => match env.get_string(&JString::from(text)) {
                 Ok(text) => String::from(text),
-                Err(_) => fallback(),
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    fallback()
+                }
             },
-            Err(_) => fallback(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                fallback()
+            }
         },
-        Err(_) => fallback(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            fallback()
+        }
     };
     let kind = match class.as_str() {
         "java.io.FileNotFoundException" => io::ErrorKind::NotFound,
@@ -435,25 +540,33 @@ fn take_exception(env: &mut JNIEnv<'_>) -> Option<io::Error> {
         "java.lang.IllegalStateException" => io::ErrorKind::WouldBlock,
         _ => io::ErrorKind::Other,
     };
+    let _ = env.exception_clear();
     Some(io::Error::new(kind, message))
 }
 
 fn exception_class(env: &mut JNIEnv<'_>, throwable: &::jni::objects::JThrowable<'_>) -> String {
     let object: &JObject<'_> = throwable;
     let Ok(class) = env.call_method(object, "getClass", "()Ljava/lang/Class;", &[]) else {
+        let _ = env.exception_clear();
         return String::from("java.lang.RuntimeException");
     };
     let Ok(class) = class.l() else {
+        let _ = env.exception_clear();
         return String::from("java.lang.RuntimeException");
     };
     let Ok(name) = env.call_method(&class, "getName", "()Ljava/lang/String;", &[]) else {
+        let _ = env.exception_clear();
         return String::from("java.lang.RuntimeException");
     };
     let Ok(name) = name.l() else {
+        let _ = env.exception_clear();
         return String::from("java.lang.RuntimeException");
     };
     match env.get_string(&JString::from(name)) {
         Ok(name) => String::from(name),
-        Err(_) => String::from("java.lang.RuntimeException"),
+        Err(_) => {
+            let _ = env.exception_clear();
+            String::from("java.lang.RuntimeException")
+        }
     }
 }
