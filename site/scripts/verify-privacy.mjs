@@ -29,8 +29,9 @@ function normalize(text) {
 }
 
 function markdownToText(md) {
-  // PRIVACY.md is simple: ATX headings, paragraphs, backticks, bare URLs. No
-  // reference links or images. Strip the syntax and leave the visible text.
+  // PRIVACY.md uses ATX headings, paragraphs, bullet lists, backticks and bare
+  // URLs. No reference links or images. Strip the syntax and leave the visible
+  // text, including one blank line around each list.
   return normalize(
     md
       .replace(/^#{1,6}\s+/gm, '')
@@ -45,6 +46,13 @@ function htmlToText(html) {
   const text = article[1]
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    // Astro puts each list item on its own line. The </li> conversion below
+    // already adds a newline, so keep only the blank lines the markdown has:
+    // between the intro paragraph and the list, and after the list. Without
+    // this, a PRIVACY.md bullet list can never match its rendered page.
+    .replace(/<\/li>\s*<li\b/gi, '</li><li')
+    .replace(/(<(?:ul|ol)\b[^>]*>)\s*/gi, '$1')
+    .replace(/\s*(<\/(?:ul|ol)>)/gi, '$1')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|h[1-6]|li|div|tr|section|article)>/gi, '\n')
     .replace(/<li\b[^>]*>/gi, '- ')
