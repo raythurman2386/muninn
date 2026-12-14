@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{BoardView, Mode, Settings, State, on_key, poll, view};
+use muninn_ui::{BoardView, Density, Mode, Settings, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, WheelEvent};
 
 const SMOKE: &str = include_str!("../../muninn-core/tests/fixtures/board/smoke.excalidraw");
@@ -55,6 +55,24 @@ fn launch_at(root: &Path, config: &Path, state_home: &Path, size: (f32, f32)) ->
         state_home.to_path_buf(),
         config.to_path_buf(),
         Settings::load_from(config),
+    );
+    runtime(state, size)
+}
+
+fn launch_at_density(
+    root: &Path,
+    config: &Path,
+    state_home: &Path,
+    size: (f32, f32),
+    density: Density,
+) -> Runtime<State> {
+    let mut settings = Settings::load_from(config);
+    settings.density = density;
+    let state = State::with_settings(
+        root.to_path_buf(),
+        state_home.to_path_buf(),
+        config.to_path_buf(),
+        settings,
     );
     runtime(state, size)
 }
@@ -680,4 +698,92 @@ fn switching_to_a_vault_with_no_boards_lists_none_and_remembers_none() {
     assert!(s.rt.state.board_open.is_none());
     s.rt.state.flush_before_quit();
     assert_eq!(Settings::load_from(&s.config).board, None);
+}
+
+#[test]
+fn density_changes_board_palette_and_toolbar_spacing_not_drawing_geometry() {
+    let tmp = vault();
+    type Drawing = (
+        [f32; 2],
+        [f32; 2],
+        Option<[f32; 4]>,
+        usize,
+        usize,
+        Vec<(String, [f32; 2], f32, f32, Vec<String>)>,
+    );
+    for size in [(840.0, 640.0), (360.0, 780.0)] {
+        let mut toolbar: Vec<(f32, f32, [f32; 4])> = Vec::new();
+        let mut palette: Vec<([f32; 4], [f32; 4])> = Vec::new();
+        let mut drawing: Option<Drawing> = None;
+        for density in Density::ALL {
+            let (config, state_home) = (unique_dir("config"), unique_dir("state"));
+            let mut rt = launch_at_density(tmp.path(), &config, &state_home, size, density);
+            open(&mut rt, "Smoke");
+            frames(&mut rt, 60);
+            let bar = rt.presented("board-toolbar").expect("toolbar").0;
+            let hand = rt.presented("board-tool-hand").expect("hand").0;
+            toolbar.push((hand[0] - bar[0], hand[1] - bar[1], bar));
+            if size.0 >= 600.0 {
+                rt.update(|s, _| s.toggle_board_palette());
+                frames(&mut rt, 2);
+                let panel = rt.presented("board-palette").expect("palette").0;
+                let swatch = rt.presented("board-stroke-black").expect("swatch").0;
+                assert!(
+                    (swatch[2] - 24.0).abs() <= 0.5 && (swatch[3] - 24.0).abs() <= 0.5,
+                    "swatch target scaled under {density:?}: {swatch:?}"
+                );
+                palette.push((panel, swatch));
+            }
+            let open = rt.state.board_open.as_ref().expect("open");
+            let scene = open.scene.as_ref().expect("scene");
+            let geom: Drawing = (
+                scene.origin,
+                scene.size,
+                scene.bounds,
+                scene.drawn,
+                scene.outlined,
+                scene
+                    .texts
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.id.clone(),
+                            t.at,
+                            t.font_size,
+                            t.line_height,
+                            t.lines.clone(),
+                        )
+                    })
+                    .collect(),
+            );
+            match &drawing {
+                None => drawing = Some(geom),
+                Some(expected) => assert_eq!(
+                    &geom, expected,
+                    "board drawing geometry changed under {density:?} at {size:?}"
+                ),
+            }
+        }
+        if size.0 < 600.0 {
+            assert_ne!(
+                toolbar[0].0, toolbar[1].0,
+                "compact vs comfortable at {size:?}"
+            );
+            assert_ne!(
+                toolbar[1].0, toolbar[2].0,
+                "comfortable vs spacious at {size:?}"
+            );
+        } else {
+            assert_ne!(
+                toolbar[1], toolbar[2],
+                "comfortable vs spacious toolbar at {size:?}"
+            );
+            assert_ne!(palette[0].0, palette[1].0, "compact vs comfortable palette");
+            assert_ne!(
+                palette[1].0, palette[2].0,
+                "comfortable vs spacious palette"
+            );
+            assert_ne!(palette[0].0, palette[2].0, "compact vs spacious palette");
+        }
+    }
 }

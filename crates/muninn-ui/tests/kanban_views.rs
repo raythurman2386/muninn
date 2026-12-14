@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::KanbanView;
 use muninn_core::testing::TempVault;
-use muninn_ui::{Mode, Settings, State, on_key, poll, view};
+use muninn_ui::{Density, Mode, Settings, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -96,6 +96,22 @@ fn fresh(tmp: &TempVault, width: f32) -> (Runtime<State>, PathBuf, PathBuf) {
     let state_home = unique_dir("state");
     let rt = runtime(state_at(tmp.path(), &config, &state_home), width);
     (rt, config, state_home)
+}
+
+fn fresh_density(tmp: &TempVault, width: f32, density: Density) -> Runtime<State> {
+    let config = unique_dir("config");
+    let state_home = unique_dir("state");
+    let mut settings = Settings::load_from(&config);
+    settings.density = density;
+    let state = State::with_settings(tmp.path().to_path_buf(), state_home, config, settings);
+    runtime(state, width)
+}
+
+fn assert_close(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 0.75,
+        "{what}: got {actual}, want {expected}"
+    );
 }
 
 /// A keyed element's laid-out rect, as Rune presented it.
@@ -860,5 +876,187 @@ fn the_desktop_table_columns_are_unchanged_at_840_and_1180() {
             (offset - 168.0).abs() < 1.0,
             "the card column keeps its offset from the table at {width}: {offset}"
         );
+    }
+}
+
+#[test]
+fn density_scales_list_spacing_and_keeps_checkbox_targets() {
+    let tmp = views_vault();
+    for width in [1180.0, 390.0] {
+        let phone = width < 500.0;
+        let mut fixed = Vec::new();
+        for density in [Density::Compact, Density::Comfortable, Density::Spacious] {
+            let mut rt = fresh_density(&tmp, width, density);
+            show(&mut rt, "List");
+            settle(&mut rt);
+
+            let lane0 = rect(&rt, "kanban-list-lane-0");
+            let lane1 = rect(&rt, "kanban-list-lane-1");
+            let card0 = rect(&rt, "kanban-card-0-0");
+            let card1 = rect(&rt, "kanban-card-0-1");
+            let mark = rect(&rt, "kanban-card-0-0-mark");
+
+            assert_close(
+                lane1[1] - (lane0[1] + lane0[3]),
+                density.spacing(14.0),
+                &format!("{density:?} list lane gap at {width}"),
+            );
+            assert_close(
+                card0[0] - lane0[0],
+                density.spacing(12.0),
+                &format!("{density:?} list lane padding at {width}"),
+            );
+            assert_close(
+                mark[0] - card0[0],
+                density.spacing(10.0),
+                &format!("{density:?} list card padding at {width}"),
+            );
+            assert_close(
+                card1[1] - (card0[1] + card0[3]),
+                density.spacing(6.0),
+                &format!("{density:?} list card gap at {width}"),
+            );
+
+            let target = if phone { 48.0 } else { 14.0 };
+            assert_close(
+                mark[2],
+                target,
+                &format!("{density:?} list checkbox width at {width}"),
+            );
+            assert_close(
+                mark[3],
+                target,
+                &format!("{density:?} list checkbox height at {width}"),
+            );
+            fixed.push((mark[2], mark[3]));
+        }
+        for pair in fixed.windows(2) {
+            assert_close(
+                pair[1].0,
+                pair[0].0,
+                &format!("list checkbox width at {width}"),
+            );
+            assert_close(
+                pair[1].1,
+                pair[0].1,
+                &format!("list checkbox height at {width}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn density_scales_table_spacing_and_keeps_widths_and_targets() {
+    let tmp = views_vault();
+    for width in [1180.0, 390.0] {
+        let phone = width < 500.0;
+        let mut fixed = Vec::new();
+        for density in [Density::Compact, Density::Comfortable, Density::Spacious] {
+            let mut rt = fresh_density(&tmp, width, density);
+            show(&mut rt, "Table");
+            settle(&mut rt);
+
+            let table = rect(&rt, "kanban-table");
+            let head = rect(&rt, "kanban-table-head");
+            let row = rect(&rt, "kanban-table-0-0");
+            let mark = rect(&rt, "kanban-card-0-0-mark");
+            let text = rect(&rt, "kanban-table-0-0-text");
+
+            let table_width = if phone { width - 24.0 } else { 1080.0 };
+            assert_close(
+                table[2],
+                table_width,
+                &format!("{density:?} table width at {width}"),
+            );
+            assert_close(
+                head[3],
+                32.0,
+                &format!("{density:?} table head height at {width}"),
+            );
+            assert_close(
+                text[0] - (mark[0] + mark[2]),
+                density.spacing(6.0),
+                &format!("{density:?} table card-cell gap at {width}"),
+            );
+
+            let target = if phone { 48.0 } else { 14.0 };
+            assert_close(
+                mark[2],
+                target,
+                &format!("{density:?} table checkbox width at {width}"),
+            );
+            assert_close(
+                mark[3],
+                target,
+                &format!("{density:?} table checkbox height at {width}"),
+            );
+            if phone {
+                assert_close(
+                    mark[0] - row[0],
+                    density.spacing(10.0),
+                    &format!("{density:?} table row padding at {width}"),
+                );
+                let date = rect(&rt, "kanban-table-0-0-date");
+                let date_head = rect(&rt, "kanban-table-head-date");
+                assert_close(
+                    date[2],
+                    72.0,
+                    &format!("{density:?} compact date column at {width}"),
+                );
+                assert_close(
+                    date_head[2],
+                    72.0,
+                    &format!("{density:?} compact date header at {width}"),
+                );
+            } else {
+                let lane = rect(&rt, "kanban-table-0-0-lane");
+                assert_close(
+                    lane[0] - row[0],
+                    density.spacing(10.0),
+                    &format!("{density:?} table row padding at {width}"),
+                );
+                assert_close(
+                    mark[0] - (lane[0] + lane[2]),
+                    density.spacing(8.0),
+                    &format!("{density:?} table row gap at {width}"),
+                );
+                for (key, column) in [
+                    ("kanban-table-head-lane", 150.0),
+                    ("kanban-table-head-date", 150.0),
+                    ("kanban-table-head-tags", 180.0),
+                    ("kanban-table-head-progress", 76.0),
+                ] {
+                    assert_close(
+                        rect(&rt, key)[2],
+                        column,
+                        &format!("{density:?} {key} width at {width}"),
+                    );
+                }
+            }
+            fixed.push((table[2], head[3], row[3], mark[2], mark[3]));
+        }
+        for pair in fixed.windows(2) {
+            assert_close(pair[1].0, pair[0].0, &format!("table width at {width}"));
+            assert_close(
+                pair[1].1,
+                pair[0].1,
+                &format!("table head height at {width}"),
+            );
+            assert_close(
+                pair[1].2,
+                pair[0].2,
+                &format!("table row height at {width}"),
+            );
+            assert_close(
+                pair[1].3,
+                pair[0].3,
+                &format!("table checkbox width at {width}"),
+            );
+            assert_close(
+                pair[1].4,
+                pair[0].4,
+                &format!("table checkbox height at {width}"),
+            );
+        }
     }
 }

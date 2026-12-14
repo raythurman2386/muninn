@@ -665,10 +665,10 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
     let title = format_date_for_display(first, "MMMM YYYY", names);
     let head = row()
         .w_full()
-        .gap(4.0)
+        .gap(s.spaced(4.0))
         .center_y()
         .child(
-            picker_button(k, "kanban-picker-prev", "‹", |s: &mut State| {
+            picker_button(s, k, "kanban-picker-prev", "‹", |s: &mut State| {
                 s.picker_previous_month();
             })
             .label(t(TextKey::KanbanPickerPreviousMonth)),
@@ -681,7 +681,7 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
                 .grow(1.0),
         )
         .child(
-            picker_button(k, "kanban-picker-next", "›", |s: &mut State| {
+            picker_button(s, k, "kanban-picker-next", "›", |s: &mut State| {
                 s.picker_next_month();
             })
             .label(t(TextKey::KanbanPickerNextMonth)),
@@ -689,11 +689,11 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
     let mut grid = col()
         .key("kanban-picker-grid")
         .w_full()
-        .gap(2.0)
+        .gap(s.spaced(2.0))
         .role("grid")
         .label(t(TextKey::KanbanPickerDays))
         .focus_group();
-    let mut week = row().w_full().gap(2.0);
+    let mut week = row().w_full().gap(s.spaced(2.0));
     for column in 0..7 {
         week = week.child(
             text(names.narrow_weekday(column))
@@ -706,7 +706,7 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
     let offset = names.column(first.weekday() as u8);
     let days = first.days_in_month();
     let mut column = 0;
-    let mut line = row().w_full().gap(2.0);
+    let mut line = row().w_full().gap(s.spaced(2.0));
     for _ in 0..offset {
         line = line.child(rune::el().w(28.0).h(24.0));
         column += 1;
@@ -753,23 +753,29 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
         column += 1;
         if column == 7 {
             grid = grid.child(line);
-            line = row().w_full().gap(2.0);
+            line = row().w_full().gap(s.spaced(2.0));
             column = 0;
         }
     }
     if column > 0 {
         grid = grid.child(line);
     }
-    let mut foot = row().w_full().gap(4.0).center_y().child(picker_button(
-        k,
-        "kanban-picker-today",
-        t(TextKey::Today),
-        |s: &mut State| {
-            s.picker_today();
-        },
-    ));
+    let mut foot = row()
+        .w_full()
+        .gap(s.spaced(4.0))
+        .center_y()
+        .child(picker_button(
+            s,
+            k,
+            "kanban-picker-today",
+            t(TextKey::Today),
+            |s: &mut State| {
+                s.picker_today();
+            },
+        ));
     if picker_can_clear(s) {
         foot = foot.child(picker_button(
+            s,
             k,
             "kanban-picker-clear",
             t(TextKey::Clear),
@@ -781,6 +787,7 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
     foot = foot
         .child(rune::el().grow(1.0))
         .child(picker_button(
+            s,
             k,
             "kanban-picker-cancel",
             t(TextKey::Cancel),
@@ -788,6 +795,7 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
         ))
         .child(
             picker_button(
+                s,
                 k,
                 "kanban-picker-set",
                 t(TextKey::KanbanPickerAddDate),
@@ -800,8 +808,8 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
     col()
         .key("kanban-picker")
         .w(232.0)
-        .padding(8.0)
-        .gap(6.0)
+        .padding(s.spaced(8.0))
+        .gap(s.spaced(6.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -820,8 +828,8 @@ fn time_picker(s: &State, k: &Kit) -> El {
         text_input(edit, k.ty.ui_compact)
             .key(key)
             .w(52.0)
-            .px(6.0)
-            .py(4.0)
+            .px(s.spaced(6.0))
+            .py(s.spaced(4.0))
             .radius(6.0)
             .border(1.0, k.c.border_base)
             .color(k.c.text_base)
@@ -854,8 +862,8 @@ fn time_picker(s: &State, k: &Kit) -> El {
     col()
         .key("kanban-picker")
         .w(210.0)
-        .padding(8.0)
-        .gap(6.0)
+        .padding(s.spaced(8.0))
+        .gap(s.spaced(6.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -869,7 +877,7 @@ fn time_picker(s: &State, k: &Kit) -> El {
         )
         .child(
             row()
-                .gap(4.0)
+                .gap(s.spaced(4.0))
                 .center_y()
                 .child(hour)
                 .child(text(":").color(k.c.text_faint))
@@ -879,16 +887,22 @@ fn time_picker(s: &State, k: &Kit) -> El {
 }
 
 fn time_picker_foot(s: &State, k: &Kit) -> El {
-    let mut foot = row().w_full().gap(4.0).center_y().child(picker_button(
-        k,
-        "kanban-picker-now",
-        t(TextKey::KanbanPickerNow),
-        |s: &mut State| {
-            s.picker_now();
-        },
-    ));
+    let mut foot = row()
+        .w_full()
+        .gap(s.spaced(4.0))
+        .center_y()
+        .child(picker_button(
+            s,
+            k,
+            "kanban-picker-now",
+            t(TextKey::KanbanPickerNow),
+            |s: &mut State| {
+                s.picker_now();
+            },
+        ));
     if picker_can_clear(s) {
         foot = foot.child(picker_button(
+            s,
             k,
             "kanban-picker-clear",
             t(TextKey::Clear),
@@ -899,6 +913,7 @@ fn time_picker_foot(s: &State, k: &Kit) -> El {
     }
     foot.child(rune::el().grow(1.0))
         .child(picker_button(
+            s,
             k,
             "kanban-picker-cancel",
             t(TextKey::Cancel),
@@ -906,6 +921,7 @@ fn time_picker_foot(s: &State, k: &Kit) -> El {
         ))
         .child(
             picker_button(
+                s,
                 k,
                 "kanban-picker-set",
                 t(TextKey::KanbanPickerAddTime),
@@ -917,13 +933,19 @@ fn time_picker_foot(s: &State, k: &Kit) -> El {
         )
 }
 
-fn picker_button(k: &Kit, key: &str, label: &str, action: impl Fn(&mut State) + 'static) -> El {
+fn picker_button(
+    s: &State,
+    k: &Kit,
+    key: &str,
+    label: &str,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
     let action: std::rc::Rc<dyn Fn(&mut State)> = std::rc::Rc::new(action);
     let enter = action.clone();
     row()
         .key(key)
         .h(26.0)
-        .px(7.0)
+        .px(s.spaced(7.0))
         .radius(5.0)
         .center()
         .cursor(rune::Cursor::Pointer)
@@ -956,6 +978,7 @@ fn picker_button(k: &Kit, key: &str, label: &str, action: impl Fn(&mut State) + 
 /// The card's own date/time row: formatted values, an optional relative day,
 /// and a link to the daily note when the board asks.
 pub(crate) fn card_when(
+    s: &State,
     k: &Kit,
     settings: &DateSettings,
     found: &CardText,
@@ -969,7 +992,7 @@ pub(crate) fn card_when(
     let mut line = row()
         .key(format!("kanban-card-{i}-{j}-when"))
         .w_full()
-        .gap(6.0)
+        .gap(s.spaced(6.0))
         .center_y();
     if let Some(token) = &found.date {
         let raw = link_target(&token.value);

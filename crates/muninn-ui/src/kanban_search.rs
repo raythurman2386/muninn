@@ -702,8 +702,8 @@ pub(crate) fn find_bar(s: &State, k: &Kit) -> El {
         .key("kanban-find-bar")
         .w_full()
         .h(40.0)
-        .px(28.0)
-        .gap(8.0)
+        .px(s.spaced(28.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(k.c.layer_01)
         .child(icon(&ic::MAGNIFYING_GLASS, 13.0).color(k.c.text_muted))
@@ -783,12 +783,12 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
     let mut panel = col()
         .key("kanban-filter-panel")
         .w_full()
-        .px(28.0)
-        .pb(10.0)
-        .gap(6.0)
+        .px(s.spaced(28.0))
+        .pb(s.spaced(10.0))
+        .gap(s.spaced(6.0))
         .child(
             row()
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(t(TextKey::KanbanFilterTitle))
@@ -812,11 +812,12 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
         )
         .child(
             row()
-                .gap(6.0)
+                .gap(s.spaced(6.0))
                 .center_y()
                 .child(label(k, t(TextKey::KanbanFilterDate)))
                 .child(
                     filter_choice(
+                        s,
                         k,
                         "kanban-filter-any-date",
                         t(TextKey::KanbanFilterAnyDate),
@@ -826,6 +827,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     filter_choice(
+                        s,
                         k,
                         "kanban-filter-today",
                         t(TextKey::Today),
@@ -837,6 +839,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     filter_choice(
+                        s,
                         k,
                         "kanban-filter-overdue",
                         t(TextKey::KanbanFilterOverdue),
@@ -865,11 +868,12 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
         )
         .child(
             row()
-                .gap(6.0)
+                .gap(s.spaced(6.0))
                 .center_y()
                 .child(label(k, t(TextKey::KanbanFilterStatus)))
                 .child(
                     filter_choice(
+                        s,
                         k,
                         "kanban-filter-done-any",
                         t(TextKey::KanbanFilterAny),
@@ -879,6 +883,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     filter_choice(
+                        s,
                         k,
                         "kanban-filter-open",
                         t(TextKey::KanbanFilterOpen),
@@ -888,6 +893,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     filter_choice(
+                        s,
                         k,
                         "kanban-filter-done",
                         t(TextKey::KanbanFilterDone),
@@ -898,6 +904,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
                 .child(rune::el().grow(1.0))
                 .child(
                     filter_choice(
+                        s,
                         k,
                         "kanban-filter-clear-all",
                         t(TextKey::KanbanFilterClearAll),
@@ -925,11 +932,11 @@ fn label(k: &Kit, words: &'static str) -> El {
         .w(46.0)
 }
 
-fn filter_choice(k: &Kit, key: &'static str, words: &'static str, selected: bool) -> El {
+fn filter_choice(s: &State, k: &Kit, key: &'static str, words: &'static str, selected: bool) -> El {
     row()
         .key(key)
         .h(22.0)
-        .px(8.0)
+        .px(s.spaced(8.0))
         .radius(5.0)
         .center_y()
         .fill(if selected {

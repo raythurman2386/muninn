@@ -1,5 +1,7 @@
 //! The window's chrome: vault sidebar, note title bar, editor, Markdown preview and links rail.
 
+use std::cell::Cell;
+
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, Icon, Key, KeyEvent, LineCap, LinkPaint, LiveRegion,
     ScrollSpec, Shadow, Shape, Span, TextStyle, Transition, Tx, canvas, col, el, icon, row, spacer,
@@ -34,7 +36,18 @@ use crate::{
 pub(crate) const SIDEBAR: f32 = 258.0;
 const RAIL: f32 = 286.0;
 
+// `complete_list` is called from the Kanban card editor with only the kit,
+// so the frame's density travels on the view thread for that one helper.
+thread_local! {
+    static FRAME_DENSITY: Cell<Density> = const { Cell::new(Density::Comfortable) };
+}
+
+fn spaced_frame(base: f32) -> f32 {
+    FRAME_DENSITY.with(|density| density.get().spacing(base))
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    FRAME_DENSITY.with(|density| density.set(s.density()));
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
@@ -240,9 +253,9 @@ fn sidebar(s: &State, k: &Kit) -> El {
     let mut list = col()
         .key("note-list")
         .w_full()
-        .px(8.0)
-        .pb(8.0)
-        .gap(2.0)
+        .px(s.spaced(8.0))
+        .pb(s.spaced(8.0))
+        .gap(s.spaced(2.0))
         .focus_group()
         .role("list");
     for (folder, ids) in groups {
@@ -327,9 +340,9 @@ fn sidebar(s: &State, k: &Kit) -> El {
         list = list.child(
             col()
                 .key("no-notes-hint")
-                .py(24.0)
-                .px(12.0)
-                .gap(5.0)
+                .py(s.spaced(24.0))
+                .px(s.spaced(12.0))
+                .gap(s.spaced(5.0))
                 .items_center()
                 .child(text(title).font(k.ty.ui_compact).color(k.c.text_muted))
                 .child(text(hint).font(caption(k)).color(k.c.text_faint)),
@@ -338,8 +351,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
 
     let mut brand = row()
         .h(58.0)
-        .px(16.0)
-        .gap(9.0)
+        .px(s.spaced(16.0))
+        .gap(s.spaced(9.0))
         .center_y()
         .child(logo_mark(24.0))
         .child(
@@ -373,8 +386,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .label(t(TextKey::SidebarSearch))
         .h(if c { 48.0 } else { 34.0 })
         .mx(12.0)
-        .px(9.0)
-        .gap(7.0)
+        .px(s.spaced(9.0))
+        .gap(s.spaced(7.0))
         .radius(7.0)
         .center_y()
         .fill(k.c.layer_01)
@@ -435,8 +448,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .h(if c { 48.0 } else { 34.0 })
         .mx(12.0)
         .mt(8.0)
-        .px(10.0)
-        .gap(7.0)
+        .px(s.spaced(10.0))
+        .gap(s.spaced(7.0))
         .radius(7.0)
         .center_y()
         .fill(k.c.layer_01)
@@ -475,7 +488,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .gap(4.0)
+                .gap(s.spaced(4.0))
                 // #135: the delete burn is placed from the row's own rect, and
                 // only while that rect is inside this viewport, so a row
                 // scrolled out of the list never pins a ghost elsewhere.
@@ -501,8 +514,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .h(44.0)
-                .px(15.0)
-                .gap(8.0)
+                .px(s.spaced(15.0))
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(sidebar_summary(count, links))
@@ -525,8 +538,8 @@ fn note_tag_summary(s: &State, k: &Kit) -> El {
     row()
         .key("note-tag-filter-summary")
         .h(28.0)
-        .px(16.0)
-        .gap(6.0)
+        .px(s.spaced(16.0))
+        .gap(s.spaced(6.0))
         .center_y()
         .child(
             text(note_tag_filter_summary(tag))
@@ -569,8 +582,8 @@ fn broken_chip(s: &State, k: &Kit) -> El {
         (broken_links(broken), k.c.warning.fg)
     };
     pressable(k, "broken-chip".to_owned())
-        .px(6.0)
-        .py(3.0)
+        .px(s.spaced(6.0))
+        .py(s.spaced(3.0))
         .center_y()
         // M2 A11Y-01: a focused button presses on Space for free; Enter needs
         // an explicit handler on a control outside a list group.
@@ -2048,7 +2061,7 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
     col()
         .key("settings-tab-editor")
         .w_full()
-        .gap(18.0)
+        .gap(s.spaced(18.0))
         .child(settings_section(
             s,
             k,
@@ -2124,7 +2137,7 @@ fn insert_dates_section(s: &State, k: &Kit) -> El {
     col()
         .key("settings-insert-dates")
         .w_full()
-        .gap(10.0)
+        .gap(s.spaced(10.0))
         .child(date_format)
         .child(help(TextKey::SettingsEditorInsertDateFormatHelp))
         .child(time_format)
@@ -4114,8 +4127,8 @@ fn phone_drawer(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .h(48.0)
-                .px(12.0)
-                .gap(8.0)
+                .px(s.spaced(12.0))
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(t(TextKey::PaletteSectionNotes))
@@ -4647,8 +4660,8 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
         .w_full()
         .max_w(460.0)
         .min_w(0.0)
-        .gap(10.0)
-        .padding(22.0)
+        .gap(s.spaced(10.0))
+        .padding(s.spaced(22.0))
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
@@ -4660,7 +4673,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
             row()
                 .w_full()
                 .min_w(0.0)
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(icon(&ic::LOCK, 16.0).color(k.c.icon_muted).a11y_hidden())
                 .child(
@@ -4702,7 +4715,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
                 .key("lock-password-box")
                 .w_full()
                 .h(field_h)
-                .px(9.0)
+                .px(s.spaced(9.0))
                 .center_y()
                 .radius(k.radius.md)
                 .fill(k.c.layer_02)
@@ -4738,7 +4751,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
                     .key("lock-confirm-box")
                     .w_full()
                     .h(field_h)
-                    .px(9.0)
+                    .px(s.spaced(9.0))
                     .center_y()
                     .radius(k.radius.md)
                     .fill(k.c.layer_02)
@@ -4778,7 +4791,7 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
             .key("lock-prompt-actions")
             .w_full()
             .min_w(0.0)
-            .gap(8.0)
+            .gap(s.spaced(8.0))
             .justify_end()
             .child(
                 Button::new(t(TextKey::Cancel))
@@ -5130,7 +5143,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
         .gap(12.0)
         .items_stretch();
     for (index, (title, shortcuts)) in shortcut_groups().into_iter().enumerate() {
-        sections = sections.child(help_section(k, index, title, shortcuts, &layout));
+        sections = sections.child(help_section(s, k, index, title, shortcuts, &layout));
     }
     col()
         .key("help-panel")
@@ -5138,7 +5151,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(help_header(k, s.compact()))
+        .child(help_header(s, k, s.compact()))
         .child(divider_h(k))
         .child(
             col()
@@ -5154,10 +5167,10 @@ fn help_panel(s: &State, k: &Kit) -> El {
                     col()
                         .w_full()
                         .min_w(0.0)
-                        .px(HELP_PAD_X)
-                        .pt(18.0)
-                        .pb(28.0)
-                        .gap(14.0)
+                        .px(s.spaced(HELP_PAD_X))
+                        .pt(s.spaced(18.0))
+                        .pb(s.spaced(28.0))
+                        .gap(s.spaced(14.0))
                         .child(sections)
                         .child(help_locked_notes(s, k))
                         .child(help_about(s, k))
@@ -5167,7 +5180,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
         )
 }
 
-fn help_header(k: &Kit, compact: bool) -> El {
+fn help_header(s: &State, k: &Kit, compact: bool) -> El {
     let close = if compact {
         close_button_compact(k, "help-close", |s: &mut State| s.close_help())
     } else {
@@ -5177,8 +5190,8 @@ fn help_header(k: &Kit, compact: bool) -> El {
         // #185: the same 58 pt header and 28 pt inset as Settings, Board and
         // the Kanban panels, so the shared Close lands on the same centre line.
         .h(58.0)
-        .px(HELP_PAD_X)
-        .gap(12.0)
+        .px(s.spaced(HELP_PAD_X))
+        .gap(s.spaced(12.0))
         .center_y()
         .child(
             text(t(TextKey::KeyboardShortcuts))
@@ -5200,6 +5213,7 @@ fn chord_is_unavailable(action: TextKey) -> bool {
 }
 
 fn help_section(
+    s: &State,
     k: &Kit,
     index: usize,
     title: TextKey,
@@ -5207,13 +5221,13 @@ fn help_section(
     layout: &HelpLayout,
 ) -> El {
     let title = t(title);
-    let mut rows = col().w_full().min_w(0.0).gap(2.0);
+    let mut rows = col().w_full().min_w(0.0).gap(s.spaced(2.0));
     for (row_index, (keys, action)) in shortcuts
         .iter()
         .filter(|(_, action)| !chord_is_unavailable(*action))
         .enumerate()
     {
-        rows = rows.child(help_row(k, index, row_index, keys, t(*action), layout));
+        rows = rows.child(help_row(s, k, index, row_index, keys, t(*action), layout));
     }
     let slug: String = title
         .chars()
@@ -5230,27 +5244,27 @@ fn help_section(
         .w_full()
         .min_w(0.0)
         .self_stretch()
-        .gap(10.0)
+        .gap(s.spaced(10.0))
         .radius(k.radius.lg)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
-        .px(14.0)
-        .pt(12.0)
-        .pb(10.0)
+        .px(s.spaced(14.0))
+        .pt(s.spaced(12.0))
+        .pb(s.spaced(10.0))
         .role("group")
         .label(title.to_owned())
-        .child(help_section_head(k, title))
+        .child(help_section_head(s, k, title))
         .child(rows)
 }
 
-fn help_section_head(k: &Kit, title: &str) -> El {
+fn help_section_head(s: &State, k: &Kit, title: &str) -> El {
     col()
         .w_full()
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(el().w(3.0).h(14.0).radius(2.0).fill(k.c.text_accent))
                 .child(
@@ -5331,9 +5345,9 @@ fn help_diagnostics(s: &State, k: &Kit) -> El {
         .w_full()
         .min_w(0.0)
         .max_h(148.0)
-        .gap(3.0)
+        .gap(s.spaced(3.0))
         .radius(6.0)
-        .padding(10.0)
+        .padding(s.spaced(10.0))
         .fill(k.c.bg_base)
         .border(1.0, k.c.border_base)
         .scroll(ScrollSpec {
@@ -5378,15 +5392,17 @@ fn help_diagnostics(s: &State, k: &Kit) -> El {
         row()
             .w_full()
             .min_w(0.0)
-            .gap(8.0)
+            .gap(s.spaced(8.0))
             .flex_wrap()
             .child(help_link(
+                s,
                 k,
                 "help-copy-diagnostics",
                 t(TextKey::SettingsCopyDiagnostics),
                 true,
             ))
             .child(help_link(
+                s,
                 k,
                 "help-report-issue",
                 t(TextKey::SettingsReportIssue),
@@ -5425,12 +5441,12 @@ fn diagnostics_parts(text: &str) -> (Vec<String>, Vec<String>) {
     (summary, logs)
 }
 
-fn help_link(k: &Kit, key: &str, label: &str, copies: bool) -> El {
+fn help_link(s: &State, k: &Kit, key: &str, label: &str, copies: bool) -> El {
     let key_owned = key.to_owned();
     let label_owned = label.to_owned();
     let mut button = pressable(k, key_owned)
-        .px(10.0)
-        .py(5.0)
+        .px(s.spaced(10.0))
+        .py(s.spaced(5.0))
         .border(1.0, k.c.border_base)
         .child(
             text(label_owned.clone())
@@ -5467,7 +5483,7 @@ fn help_trash(s: &State, k: &Kit) -> El {
             row()
                 .w_full()
                 .min_w(0.0)
-                .gap(10.0)
+                .gap(s.spaced(10.0))
                 .center_y()
                 .child(
                     text(summary)
@@ -5479,8 +5495,8 @@ fn help_trash(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     pressable(k, "help-empty-trash".to_owned())
-                        .px(10.0)
-                        .py(5.0)
+                        .px(s.spaced(10.0))
+                        .py(s.spaced(5.0))
                         .border(1.0, k.c.border_base)
                         .child(
                             text(t(TextKey::TrashEmptyAction))
@@ -5539,6 +5555,7 @@ fn trash_bytes(bytes: u64) -> String {
 }
 
 fn help_row(
+    s: &State,
     k: &Kit,
     section: usize,
     row_index: usize,
@@ -5567,8 +5584,8 @@ fn help_row(
         col()
             .w_full()
             .min_w(0.0)
-            .gap(4.0)
-            .py(6.0)
+            .gap(s.spaced(4.0))
+            .py(s.spaced(6.0))
             .child(keys_el)
             .child(action_el.w_full())
     } else {
@@ -5576,8 +5593,8 @@ fn help_row(
             .w_full()
             .min_w(0.0)
             .min_h(32.0)
-            .gap(12.0)
-            .py(4.0)
+            .gap(s.spaced(12.0))
+            .py(s.spaced(4.0))
             .center_y()
             .child(keys_el)
             .child(action_el.grow(1.0))
@@ -6743,11 +6760,11 @@ pub(crate) fn complete_list(
 ) -> El {
     let mut list = col()
         .key(key)
-        .mt(8.0)
+        .mt(spaced_frame(8.0))
         .w_full()
         .max_w(420.0)
-        .gap(1.0)
-        .padding(4.0)
+        .gap(spaced_frame(1.0))
+        .padding(spaced_frame(4.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -6763,8 +6780,8 @@ pub(crate) fn complete_list(
             row()
                 .key(row_key)
                 .w_full()
-                .h(28.0)
-                .px(8.0)
+                .h(spaced_frame(28.0))
+                .px(spaced_frame(8.0))
                 .radius(5.0)
                 .center_y()
                 .fill(if on {
@@ -6923,11 +6940,12 @@ fn sidebar_kanbans(s: &State, k: &Kit, filtering: bool) -> El {
     let mut list = col()
         .key("sidebar-kanbans")
         .w_full()
-        .px(8.0)
-        .pb(8.0)
-        .gap(2.0)
+        .px(s.spaced(8.0))
+        .pb(s.spaced(8.0))
+        .gap(s.spaced(2.0))
         .role("list")
         .child(sidebar_section_head(
+            s,
             k,
             t(TextKey::SidebarKanbans),
             kanbans.len(),
@@ -6935,17 +6953,22 @@ fn sidebar_kanbans(s: &State, k: &Kit, filtering: bool) -> El {
     for note in kanbans {
         let id = note.id;
         let current = shown == Some(note.rel.as_str());
-        let mut body = row().grow(1.0).min_w(0.0).gap(6.0).center_y().child(
-            text(&note.title)
-                .key(format!("sidebar-kanban-title-{id}"))
-                .font(k.ty.ui_compact)
-                .color(if current {
-                    k.c.text_accent
-                } else {
-                    k.c.text_base
-                })
-                .truncate(),
-        );
+        let mut body = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(s.spaced(6.0))
+            .center_y()
+            .child(
+                text(&note.title)
+                    .key(format!("sidebar-kanban-title-{id}"))
+                    .font(k.ty.ui_compact)
+                    .color(if current {
+                        k.c.text_accent
+                    } else {
+                        k.c.text_base
+                    })
+                    .truncate(),
+            );
         if !note.folder().is_empty() {
             body = body.child(
                 text(note.folder())
@@ -6957,8 +6980,8 @@ fn sidebar_kanbans(s: &State, k: &Kit, filtering: bool) -> El {
         list = list.child(
             pressable(k, format!("sidebar-kanban-{id}"))
                 .h(30.0)
-                .px(8.0)
-                .gap(8.0)
+                .px(s.spaced(8.0))
+                .gap(s.spaced(8.0))
                 .center_y()
                 .role("button")
                 .label(note.title.clone())
@@ -6971,11 +6994,11 @@ fn sidebar_kanbans(s: &State, k: &Kit, filtering: bool) -> El {
 }
 
 /// A sidebar section's caps title and count (Kanbans, Boards).
-fn sidebar_section_head(k: &Kit, title: &'static str, count: usize) -> El {
+fn sidebar_section_head(s: &State, k: &Kit, title: &'static str, count: usize) -> El {
     row()
         .h(28.0)
-        .px(8.0)
-        .gap(8.0)
+        .px(s.spaced(8.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .child(
             text(title)
@@ -6998,11 +7021,12 @@ fn sidebar_boards(s: &State, k: &Kit, filtering: bool) -> El {
     let mut list = col()
         .key("sidebar-boards")
         .w_full()
-        .px(8.0)
-        .pb(8.0)
-        .gap(2.0)
+        .px(s.spaced(8.0))
+        .pb(s.spaced(8.0))
+        .gap(s.spaced(2.0))
         .role("list")
         .child(sidebar_section_head(
+            s,
             k,
             t(TextKey::SidebarBoards),
             s.sidebar_boards.len(),
@@ -7029,8 +7053,8 @@ fn sidebar_boards(s: &State, k: &Kit, filtering: bool) -> El {
         list = list.child(
             pressable(k, format!("sidebar-board-{i}"))
                 .h(30.0)
-                .px(8.0)
-                .gap(8.0)
+                .px(s.spaced(8.0))
+                .gap(s.spaced(8.0))
                 .center_y()
                 // #188: as the Kanban rows are, a named button to a screen
                 // reader rather than an anonymous row.
@@ -7066,7 +7090,7 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
     if attachments.is_empty() {
         return el();
     }
-    let mut rows = col().w_full().gap(4.0);
+    let mut rows = col().w_full().gap(s.spaced(4.0));
     for (index, attachment) in attachments.iter().enumerate() {
         let target = attachment.target.clone();
         let board = attachment.is_board();
@@ -7077,7 +7101,7 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
         let mut body = col()
             .grow(1.0)
             .min_w(0.0)
-            .gap(1.0)
+            .gap(s.spaced(1.0))
             .child(
                 text(&attachment.name)
                     .font(k.ty.ui_compact)
@@ -7097,9 +7121,9 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
             row()
                 .key(format!("attachment-row-{index}"))
                 .w_full()
-                .px(10.0)
-                .py(7.0)
-                .gap(9.0)
+                .px(s.spaced(10.0))
+                .py(s.spaced(7.0))
+                .gap(s.spaced(9.0))
                 .radius(7.0)
                 .center_y()
                 .fill(k.c.layer_01)
@@ -7139,13 +7163,13 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
     col()
         .key("attachments")
         .w_full()
-        .mt(28.0)
-        .pt(18.0)
-        .gap(9.0)
+        .mt(s.spaced(28.0))
+        .pt(s.spaced(18.0))
+        .gap(s.spaced(9.0))
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(t(TextKey::PreviewAttachments))
@@ -7452,7 +7476,7 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
     let outgoing_len = note.links.len();
     let mut outgoing = col().w_full().gap(2.0);
     for (index, &target) in note.links.iter().enumerate() {
-        outgoing = outgoing.child(rail_link(k, target, &s.vault, false, id, index));
+        outgoing = outgoing.child(rail_link(s, k, target, &s.vault, false, id, index));
     }
     if note.links.is_empty() {
         outgoing = outgoing.child(empty(k, t(TextKey::PreviewNoOutgoing)));
@@ -7460,6 +7484,7 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
     let mut backlinks = col().w_full().gap(2.0);
     for (offset, &from) in note.backlinks.iter().enumerate() {
         backlinks = backlinks.child(rail_link(
+            s,
             k,
             from,
             &s.vault,
@@ -7479,8 +7504,8 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
         .child(
             row()
                 .h(48.0)
-                .px(15.0)
-                .gap(8.0)
+                .px(s.spaced(15.0))
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(t(TextKey::PreviewLinks))
@@ -7496,21 +7521,23 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(11.0)
-                .py(12.0)
-                .gap(18.0)
+                .px(s.spaced(11.0))
+                .py(s.spaced(12.0))
+                .gap(s.spaced(18.0))
                 .focus_group()
                 .role("list")
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
                 .child(section(
+                    s,
                     k,
                     t(TextKey::PreviewOutgoing),
                     note.links.len(),
                     outgoing,
                 ))
                 .child(section(
+                    s,
                     k,
                     t(TextKey::PreviewBacklinks),
                     note.backlinks.len(),
@@ -7518,12 +7545,16 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
                 ))
                 .child(
                     col()
-                        .gap(7.0)
+                        .gap(s.spaced(7.0))
                         .child(section(
+                            s,
                             k,
                             t(TextKey::PreviewGraph),
                             0,
-                            col().w_full().gap(6.0).child(local_graph_button(k)),
+                            col()
+                                .w_full()
+                                .gap(s.spaced(6.0))
+                                .child(local_graph_button(s, k)),
                         ))
                         .child(
                             text(t(TextKey::PreviewGraphHint))
@@ -7559,8 +7590,8 @@ fn links_sheet(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .h(48.0)
-                .px(15.0)
-                .gap(8.0)
+                .px(s.spaced(15.0))
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(t(TextKey::PreviewLinks))
@@ -7585,12 +7616,17 @@ fn links_sheet(s: &State, k: &Kit) -> El {
         )
 }
 
-fn section(k: &Kit, title: &str, count: usize, body: El) -> El {
-    let mut head = row().w_full().px(4.0).gap(7.0).center_y().child(
-        text(title)
-            .font(TextStyle::new(10.0, 650.0).tracking(0.9))
-            .color(k.c.text_muted),
-    );
+fn section(s: &State, k: &Kit, title: &str, count: usize, body: El) -> El {
+    let mut head = row()
+        .w_full()
+        .px(s.spaced(4.0))
+        .gap(s.spaced(7.0))
+        .center_y()
+        .child(
+            text(title)
+                .font(TextStyle::new(10.0, 650.0).tracking(0.9))
+                .color(k.c.text_muted),
+        );
     if count > 0 {
         head = head.child(
             text(count.to_string())
@@ -7598,10 +7634,11 @@ fn section(k: &Kit, title: &str, count: usize, body: El) -> El {
                 .color(k.c.text_faint),
         );
     }
-    col().w_full().gap(5.0).child(head).child(body)
+    col().w_full().gap(s.spaced(5.0)).child(head).child(body)
 }
 
 fn rail_link(
+    s: &State,
     k: &Kit,
     id: usize,
     vault: &Vault,
@@ -7628,9 +7665,9 @@ fn rail_link(
     row()
         .key(format!("rail-link-{index}-{id}"))
         .w_full()
-        .px(8.0)
-        .py(if with_snippet { 7.0 } else { 6.0 })
-        .gap(8.0)
+        .px(s.spaced(8.0))
+        .py(s.spaced(if with_snippet { 7.0 } else { 6.0 }))
+        .gap(s.spaced(8.0))
         .radius(6.0)
         .center_y()
         .hover(k.c.hover)
@@ -7646,12 +7683,12 @@ fn rail_link(
         .child(body)
 }
 
-fn local_graph_button(k: &Kit) -> El {
+fn local_graph_button(s: &State, k: &Kit) -> El {
     row()
         .key("open-local-graph")
         .h(33.0)
-        .px(9.0)
-        .gap(7.0)
+        .px(s.spaced(9.0))
+        .gap(s.spaced(7.0))
         .radius(7.0)
         .center_y()
         .fill(k.c.layer_01)

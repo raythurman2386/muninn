@@ -898,6 +898,75 @@ fn graph_effect_intensity_defaults_to_balanced_and_round_trips_through_settings_
     let _ = fs::remove_dir_all(&config);
 }
 
+/// Issue #432: the density picker applies every choice on a phone and on a
+/// desktop, writes it immediately, and can return to Comfortable.
+#[test]
+fn density_picker_cycles_every_choice_and_returns_to_comfortable_on_phone_and_desktop() {
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    for size in [(360.0, 780.0), (1180.0, 780.0)] {
+        let vault = vault_fixture();
+        let config = unique_dir("density-cycle-config");
+        let state_home = unique_dir("density-cycle-state");
+        let settings = Settings {
+            theme: ThemeMode::Dark,
+            last_vault: Some(vault.path().to_path_buf()),
+            ..Settings::default()
+        };
+        let mut rt = Runtime::new(
+            State::with_settings(
+                vault.path().to_path_buf(),
+                state_home.clone(),
+                config.clone(),
+                settings,
+            ),
+            view,
+            size,
+            Env::new(true, 2.0),
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        if rt.state.compact() {
+            click(&mut rt, "phone-settings");
+        } else {
+            click(&mut rt, "settings-open");
+        }
+        click(&mut rt, "settings-tabs/segment2");
+        assert_eq!(rt.state.density(), Density::Comfortable);
+
+        for density in [
+            Density::Compact,
+            Density::Comfortable,
+            Density::Spacious,
+            Density::Comfortable,
+        ] {
+            let key = format!("settings-density/option{}", density.index());
+            click(&mut rt, &key);
+            assert_eq!(
+                rt.state.density(),
+                density,
+                "{key} did not apply at {size:?}"
+            );
+            assert_eq!(
+                Settings::load_from(&config).density,
+                density,
+                "{key} did not persist at {size:?}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&config);
+        let _ = fs::remove_dir_all(&state_home);
+    }
+}
+
 #[test]
 fn the_graph_tab_intensity_picker_applies_and_persists_immediately() {
     let vault = vault_fixture();

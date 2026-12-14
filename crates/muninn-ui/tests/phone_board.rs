@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
 use muninn_i18n::{Key as TextKey, t};
-use muninn_ui::{Settings, State, on_key, poll, view};
+use muninn_ui::{Density, Settings, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 const SMOKE: &str = include_str!("../../muninn-core/tests/fixtures/board/smoke.excalidraw");
@@ -27,15 +27,26 @@ fn unique_dir(tag: &str) -> PathBuf {
 }
 
 fn runtime(width: f32) -> (TempVault, Runtime<State>, PathBuf) {
+    runtime_with_density((width, 780.0), Density::Comfortable)
+}
+
+fn runtime_with_density(
+    size: (f32, f32),
+    density: Density,
+) -> (TempVault, Runtime<State>, PathBuf) {
     let vault = TempVault::new(&[("Alpha.md", "# Alpha\n"), ("Draw.excalidraw", SMOKE)]);
     let path = vault.path().join("Draw.excalidraw");
+    let settings = Settings {
+        density,
+        ..Settings::default()
+    };
     let state = State::with_settings(
         vault.path().to_path_buf(),
         unique_dir("state"),
         unique_dir("config"),
-        Settings::default(),
+        settings,
     );
-    let mut rt = Runtime::new(state, view, (width, 780.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
@@ -184,4 +195,43 @@ fn board_zoom_controls_have_distinct_names() {
     assert_eq!(named("board-zoom-in"), t(TextKey::BoardZoomIn));
     assert_eq!(named("board-zoom-out"), t(TextKey::BoardZoomOut));
     assert_ne!(t(TextKey::BoardZoomIn), t(TextKey::BoardZoomOut));
+}
+
+#[test]
+fn density_changes_board_toolbar_spacing_and_keeps_phone_targets() {
+    for size in [(360.0, 780.0), (840.0, 640.0)] {
+        let mut spacing: Vec<(f32, f32, f32)> = Vec::new();
+        for density in Density::ALL {
+            let (_vault, mut rt, _path) = runtime_with_density(size, density);
+            frames(&mut rt, 60);
+            let toolbar = rect(&rt, "board-toolbar");
+            let hand = rect(&rt, "board-tool-hand");
+            let pad = (hand[0] - toolbar[0], hand[1] - toolbar[1]);
+            if size.0 < 600.0 {
+                let fit = rect(&rt, "board-fit");
+                for (key, r) in [("board-tool-hand", hand), ("board-fit", fit)] {
+                    assert!(
+                        r[2] >= 48.0 && r[3] >= 48.0,
+                        "{key} lost its 48 pt target under {density:?} at {size:?}: {r:?}"
+                    );
+                }
+                let gap = fit[0] - (hand[0] + hand[2]);
+                spacing.push((pad.0, pad.1, gap));
+            } else {
+                spacing.push((pad.0, pad.1, toolbar[2]));
+            }
+        }
+        if size.0 < 600.0 {
+            assert_ne!(spacing[0], spacing[1], "compact vs comfortable at {size:?}");
+            assert_ne!(
+                spacing[1], spacing[2],
+                "comfortable vs spacious at {size:?}"
+            );
+        } else {
+            assert_ne!(
+                spacing[1], spacing[2],
+                "comfortable vs spacious toolbar at {size:?}"
+            );
+        }
+    }
 }

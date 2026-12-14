@@ -619,8 +619,8 @@ pub fn kanban(s: &State, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(if s.compact() { PHONE_BODY_PAD_X } else { 28.0 })
-                .pb(24.0)
+                .px(s.spaced(if s.compact() { PHONE_BODY_PAD_X } else { 28.0 }))
+                .pb(s.spaced(24.0))
                 .child(body),
         )
 }
@@ -654,9 +654,9 @@ fn message(s: &State, k: &Kit) -> El {
         None => el(),
     };
     col()
-        .px(28.0)
-        .pb(8.0)
-        .gap(4.0)
+        .px(s.spaced(28.0))
+        .pb(s.spaced(8.0))
+        .gap(s.spaced(4.0))
         .w_full()
         .child(line("kanban-error", card))
         .child(line("kanban-app-error", s.error.as_deref()))
@@ -726,10 +726,10 @@ fn compact_header(s: &State, k: &Kit) -> El {
         .key("kanban-header")
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .pt(8.0)
-        .pb(6.0)
-        .gap(8.0);
+        .px(s.spaced(12.0))
+        .pt(s.spaced(8.0))
+        .pb(s.spaced(6.0))
+        .gap(s.spaced(8.0));
     let Some(shown) = &s.kanban else {
         return page.child(
             text(t(TextKey::KanbanPageTitle))
@@ -744,14 +744,19 @@ fn compact_header(s: &State, k: &Kit) -> El {
     let mut names = col()
         .w_full()
         .min_w(0.0)
-        .gap(2.0)
+        .gap(s.spaced(2.0))
         .child(title)
         .child(detail);
     if has_status {
         names = names.child(status);
     }
     page = page.child(names);
-    let mut controls = row().w_full().min_w(0.0).gap(8.0).center_y().flex_wrap();
+    let mut controls = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(8.0))
+        .center_y()
+        .flex_wrap();
     if shown.conflict.is_some() {
         controls = controls.child(page_button(
             true,
@@ -777,7 +782,9 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     // again.
     let layout = s.kanban_board_settings();
     let phone = s.compact();
-    let mut actions = row().gap(if compact { 8.0 } else { 10.0 }).center_y();
+    let mut actions = row()
+        .gap(s.spaced(if compact { 8.0 } else { 10.0 }))
+        .center_y();
     if phone {
         // The 48pt touch targets plus the view switch are wider than a
         // 320-390pt phone. Wrap them onto further rows rather than let the
@@ -847,7 +854,10 @@ fn header(s: &State, k: &Kit) -> El {
     // the view switcher (in English too). Drop their visible words there and
     // keep the accessible name and tooltip; the same labels return on a wider
     // window. This is why a longer translation stays inside 840.
-    let compact = s.window_width.get() < 1000.0;
+    // A 200% OS text scale doubles the action labels, so keep them icon-only
+    // even on wide windows; otherwise "Open as markdown" runs past the edge.
+    let scaled_text = k.ty.ui.size / 13.0 > 1.5;
+    let compact = s.window_width.get() < 1000.0 || scaled_text;
     let Some(shown) = &s.kanban else {
         return head.child(
             text(t(TextKey::KanbanPageTitle))
@@ -900,7 +910,7 @@ fn filter_summary(s: &State, k: &Kit) -> El {
     let (shown, total) = s.kanban_filter_counts();
     row()
         .key("kanban-filter-summary")
-        .gap(6.0)
+        .gap(s.spaced(6.0))
         .center_y()
         .child(
             text(format!("{shown}/{total} · {summary}"))
@@ -943,8 +953,8 @@ fn view_switch(s: &State, k: &Kit) -> El {
     row()
         .key("kanban-view-switch")
         .h(if phone { 48.0 } else { 28.0 })
-        .gap(2.0)
-        .px(2.0)
+        .gap(s.spaced(2.0))
+        .px(s.spaced(2.0))
         .radius(7.0)
         .center_y()
         .fill(k.c.layer_01)
@@ -955,12 +965,12 @@ fn view_switch(s: &State, k: &Kit) -> El {
         .children(
             [KanbanView::Board, KanbanView::List, KanbanView::Table]
                 .into_iter()
-                .map(|view| view_tab(k, view, view == current, phone)),
+                .map(|view| view_tab(s, k, view, view == current, phone)),
         )
 }
 
 /// One tab of [`view_switch`].
-fn view_tab(k: &Kit, view: KanbanView, active: bool, phone: bool) -> El {
+fn view_tab(s: &State, k: &Kit, view: KanbanView, active: bool, phone: bool) -> El {
     let label = t(match view {
         KanbanView::Board => TextKey::KanbanViewBoardTab,
         KanbanView::List => TextKey::KanbanViewListTab,
@@ -973,7 +983,7 @@ fn view_tab(k: &Kit, view: KanbanView, active: bool, phone: bool) -> El {
             KanbanView::Table => "kanban-view-table",
         })
         .h(if phone { 48.0 } else { 24.0 })
-        .px(if phone { 14.0 } else { 8.0 })
+        .px(s.spaced(if phone { 14.0 } else { 8.0 }))
         .radius(6.0)
         .center_y()
         .fill(if active {
@@ -1108,7 +1118,7 @@ fn lanes(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
     columns.push(if new_lane == Some(count) {
         new_lane_column(s, k)
     } else {
-        add_lane_button(k, count)
+        add_lane_button(s, k, count)
     });
     col()
         .key("kanban-scroll")
@@ -1211,6 +1221,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         .collect();
     if lane.collapsed() {
         return collapsed_lane(
+            s,
             k,
             i,
             lane,
@@ -1245,7 +1256,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
     let mut head = row()
         .key(format!("kanban-lane-{i}-head"))
         .w_full()
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .center_y()
         .role("group")
         .label(lane_controls(lane.title()))
@@ -1335,7 +1346,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         column = column.child(
             row()
                 .key(format!("kanban-lane-{i}-complete"))
-                .gap(6.0)
+                .gap(s.spaced(6.0))
                 .center_y()
                 .child(icon(&ic::CHECK, 12.0).color(k.c.success.fg))
                 .child(
@@ -1353,7 +1364,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
     let mut list = col()
         .key(format!("kanban-lane-{i}-cards"))
         .w_full()
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .role("list")
         .label(lane_cards(lane.title()))
         .focus_group()
@@ -1405,8 +1416,8 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
             .key(format!("kanban-lane-{i}-add"))
             .w_full()
             .h(30.0)
-            .px(8.0)
-            .gap(6.0)
+            .px(s.spaced(8.0))
+            .gap(s.spaced(6.0))
             .radius(7.0)
             .center_y()
             .hover(k.c.hover)
@@ -1440,6 +1451,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
 /// while a card dragged over it would drop at its end.
 #[allow(clippy::too_many_arguments)]
 fn collapsed_lane(
+    s: &State,
     k: &Kit,
     i: usize,
     lane: &Lane,
@@ -1459,8 +1471,8 @@ fn collapsed_lane(
     col()
         .key(format!("kanban-lane-{i}"))
         .w(STRIP_W)
-        .padding(8.0)
-        .gap(8.0)
+        .padding(s.spaced(8.0))
+        .gap(s.spaced(8.0))
         .radius(10.0)
         .items_center()
         .fill(k.c.layer_01)
@@ -1551,7 +1563,7 @@ fn new_lane_column(s: &State, k: &Kit) -> El {
     col()
         .key("kanban-new-lane")
         .w(lane_width(&s.kanban_board_settings()))
-        .padding(10.0)
+        .padding(s.spaced(10.0))
         .radius(10.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
@@ -1561,12 +1573,12 @@ fn new_lane_column(s: &State, k: &Kit) -> El {
 }
 
 /// **+ Add lane**, after the last lane.
-fn add_lane_button(k: &Kit, count: usize) -> El {
+fn add_lane_button(s: &State, k: &Kit, count: usize) -> El {
     row()
         .key("kanban-add-lane")
         .h(34.0)
-        .px(12.0)
-        .gap(6.0)
+        .px(s.spaced(12.0))
+        .gap(s.spaced(6.0))
         .radius(10.0)
         .center_y()
         .border(1.0, k.c.border_muted)
@@ -1872,9 +1884,10 @@ fn card_view(
                         .build(k),
                 )
                 .child(crate::kanban_dates::card_when(
-                    k, when.dates, &found, when.today, i, j,
+                    s, k, when.dates, &found, when.today, i, j,
                 ))
                 .child(crate::kanban_tags::card_tags(
+                    s,
                     k,
                     &tag_settings,
                     &found,
@@ -1889,7 +1902,7 @@ fn card_view(
                     i,
                     j,
                 ))
-                .child(checklist_section(k, i, j, &checklist)),
+                .child(checklist_section(s, k, i, j, &checklist)),
         )
         .child(menu_button(
             k,
@@ -1942,7 +1955,13 @@ pub(crate) fn without_checklist_lines(text: &str, items: &[ChecklistItem]) -> St
 /// #72: the rows are a named `list` of checkboxes, as rune-kit's Markdown task
 /// items are, each with its 1-based `position_in_set`, so AT announces the
 /// task structure ("1 of 2") instead of reading the rows as loose text.
-pub(crate) fn checklist_section(k: &Kit, i: usize, j: usize, items: &[ChecklistItem]) -> El {
+pub(crate) fn checklist_section(
+    s: &State,
+    k: &Kit,
+    i: usize,
+    j: usize,
+    items: &[ChecklistItem],
+) -> El {
     if items.is_empty() {
         return el();
     }
@@ -1950,12 +1969,12 @@ pub(crate) fn checklist_section(k: &Kit, i: usize, j: usize, items: &[ChecklistI
     let section = col()
         .key(format!("kanban-card-{i}-{j}-checklist"))
         .w_full()
-        .gap(2.0)
-        .pt(4.0)
+        .gap(s.spaced(2.0))
+        .pt(s.spaced(4.0))
         .child(
             row()
                 .key(format!("kanban-card-{i}-{j}-checklist-progress"))
-                .gap(5.0)
+                .gap(s.spaced(5.0))
                 .center_y()
                 .child(icon(&ic::CHECKLIST, 11.0).color(k.c.text_faint))
                 .child(
@@ -1970,7 +1989,7 @@ pub(crate) fn checklist_section(k: &Kit, i: usize, j: usize, items: &[ChecklistI
     let mut list = col()
         .key(format!("kanban-card-{i}-{j}-checklist-items"))
         .w_full()
-        .gap(2.0)
+        .gap(s.spaced(2.0))
         .role("list")
         .label(checklist_label(done, items.len()));
     for (n, item) in items.iter().enumerate() {
@@ -1986,10 +2005,10 @@ pub(crate) fn checklist_section(k: &Kit, i: usize, j: usize, items: &[ChecklistI
                 .key(format!("kanban-card-{i}-{j}-task-{n}"))
                 .w_full()
                 .min_h(24.0)
-                .gap(6.0)
+                .gap(s.spaced(6.0))
                 // The card indent is already stripped; deeper items keep
                 // their extra columns.
-                .pl((item.indent() as f32 * 4.0).min(32.0))
+                .pl(s.spaced((item.indent() as f32 * 4.0).min(32.0)))
                 .center_y()
                 .radius(4.0)
                 .hover(k.c.hover)

@@ -247,8 +247,8 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
     col()
         .key("board-palette")
         .pin(Some(12.0), Some(54.0), None, None)
-        .padding(4.0)
-        .gap(3.0)
+        .padding(s.spaced(4.0))
+        .gap(s.spaced(3.0))
         .radius(8.0)
         // Opaque on purpose (#72): at 98% a white or near-black board paper
         // tints the panel enough to drop the faint labels under 4.5:1, and
@@ -264,7 +264,7 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
 fn swatch_row(s: &State, k: &Kit, kind: Kind) -> El {
     let mut line = row()
         .key(format!("board-{}-row", kind.key()))
-        .gap(3.0)
+        .gap(s.spaced(3.0))
         .center_y()
         .child(
             text(kind.label())

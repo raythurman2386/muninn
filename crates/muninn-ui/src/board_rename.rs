@@ -312,8 +312,8 @@ pub(crate) fn rename_field(s: &State, k: &Kit) -> El {
         .key("board-rename-prompt")
         .w_full()
         .h(32.0)
-        .px(8.0)
-        .gap(6.0)
+        .px(s.spaced(8.0))
+        .gap(s.spaced(6.0))
         .radius(7.0)
         .center_y()
         .fill(k.alpha(k.c.text_accent, 0.10))
@@ -344,11 +344,11 @@ pub(crate) fn rename_field(s: &State, k: &Kit) -> El {
     let Some(error) = error else {
         return field;
     };
-    col().w_full().gap(2.0).child(field).child(
+    col().w_full().gap(s.spaced(2.0)).child(field).child(
         text(error)
             .key("board-rename-error")
             .font(crate::view::caption(k))
             .color(k.c.danger.fg)
-            .padding(4.0),
+            .padding(s.spaced(4.0)),
     )
 }

@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::{TempVault, remove_on_thread_exit};
-use muninn_ui::{Mode, ReduceMotion, Scope, Settings, State, on_key, poll, view};
+use muninn_ui::{Density, Mode, ReduceMotion, Scope, Settings, State, on_key, poll, view};
+
+type GraphBaseline = (Vec<[f32; 2]>, [f32; 4], Vec<(String, [f32; 4])>);
 use rune::{Env, Runtime};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -57,8 +59,18 @@ fn sample_vault() -> TempVault {
 }
 
 fn runtime(tmp: &TempVault, size: (f32, f32), mode: ReduceMotion) -> Runtime<State> {
+    runtime_with_density(tmp, size, mode, Density::Comfortable)
+}
+
+fn runtime_with_density(
+    tmp: &TempVault,
+    size: (f32, f32),
+    mode: ReduceMotion,
+    density: Density,
+) -> Runtime<State> {
     let settings = Settings {
         reduce_motion: mode,
+        density,
         ..Settings::default()
     };
     let mut state = State::with_settings(
@@ -190,6 +202,48 @@ fn every_drawn_node_is_at_least_a_point_apart_after_settling() {
                 "{width}x{height} {mode:?}: drawn nodes are only {min_gap:.2} pt apart, \
                  expected at least 1"
             );
+        }
+    }
+}
+
+#[test]
+fn density_leaves_graph_world_and_node_rects_identical() {
+    for size in [(840.0, 640.0), (360.0, 780.0)] {
+        let mut baseline: Option<GraphBaseline> = None;
+        for density in Density::ALL {
+            let tmp = TempVault::new(&[
+                ("Alpha.md", "# Alpha\n\nSee [[Beta]] and [[Gamma]].\n"),
+                ("Beta.md", "# Beta\n\nBack to [[Alpha]].\n"),
+                ("Gamma.md", "# Gamma\n\nA quiet note.\n"),
+            ]);
+            let mut rt = runtime_with_density(&tmp, size, ReduceMotion::On, density);
+            rt.update(|s, _| {
+                s.scope = Scope::Global;
+                s.set_mode(Mode::Graph);
+            });
+            for _ in 0..240 {
+                rt.frame(1.0 / 60.0);
+            }
+            let positions = positions(&rt);
+            let world = rt.presented("graph-world").expect("graph world").0;
+            let mut nodes: Vec<(String, [f32; 4])> = rt
+                .elements()
+                .into_iter()
+                .filter_map(|e| {
+                    let key = e.key?;
+                    key.starts_with("graph-node-").then_some((key, e.rect))
+                })
+                .collect();
+            nodes.sort_by(|a, b| a.0.cmp(&b.0));
+            assert!(!nodes.is_empty(), "graph nodes drawn at {size:?}");
+            let geometry = (positions, world, nodes);
+            match &baseline {
+                None => baseline = Some(geometry),
+                Some(expected) => assert_eq!(
+                    &geometry, expected,
+                    "graph geometry moved under {density:?} at {size:?}"
+                ),
+            }
         }
     }
 }

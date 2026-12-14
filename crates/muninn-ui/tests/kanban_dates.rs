@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use muninn_core::{CivilDate, KanbanDefaults, Vault, format_date, testing::TempVault};
-use muninn_ui::{Mode, PickerKind, Settings, State, on_key, poll, view};
+use muninn_ui::{Density, Mode, PickerKind, Settings, State, on_key, poll, view};
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 
 const PLAIN: &str = "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] Plain\n";
@@ -57,6 +57,35 @@ fn on_board_with(tmp: &TempVault, defaults: KanbanDefaults) -> Runtime<State> {
 
 fn on_board(tmp: &TempVault) -> Runtime<State> {
     on_board_with(tmp, KanbanDefaults::default())
+}
+
+fn on_board_at_density(tmp: &TempVault, width: f32, density: Density) -> Runtime<State> {
+    let config = unique_dir("config");
+    let state_home = unique_dir("state");
+    let state = State::with_settings(
+        tmp.path().to_path_buf(),
+        state_home,
+        config.clone(),
+        Settings {
+            density,
+            kanban_autosave: false,
+            ..Settings::load_from(&config)
+        },
+    );
+    let mut rt = Runtime::new(state, view, (width, 780.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    let id = rt.state.vault.resolve("Board").expect("Board");
+    act(&mut rt, |s| s.open_kanban(id));
+    rt
+}
+
+fn assert_close(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 0.75,
+        "{what}: got {actual}, want {expected}"
+    );
 }
 
 fn frame(rt: &mut Runtime<State>) {
@@ -767,4 +796,70 @@ fn undo_after_accept_does_not_reopen_the_picker_and_retyping_does() {
         rt.state.kanban_picker.is_some(),
         "a changed text opens the picker again"
     );
+}
+
+#[test]
+fn density_scales_card_when_gap_and_keeps_picker_geometry() {
+    let board = "---\nkanban-plugin: board\n---\n\n## To do\n\n\
+                 - [ ] Due @{2026-11-12} @@{09:30}\n";
+    let tmp = vault_with(board);
+    for width in [1180.0, 390.0] {
+        for density in [Density::Compact, Density::Comfortable, Density::Spacious] {
+            let mut rt = on_board_at_density(&tmp, width, density);
+            for _ in 0..4 {
+                frame(&mut rt);
+            }
+            let date = rt
+                .presented("kanban-card-0-0-date")
+                .unwrap_or_else(|| panic!("missing date at {width} {density:?}"))
+                .0;
+            let time = rt
+                .presented("kanban-card-0-0-time")
+                .unwrap_or_else(|| panic!("missing time at {width} {density:?}"))
+                .0;
+            assert_close(
+                time[0] - (date[0] + date[2]),
+                density.spacing(6.0),
+                &format!("{density:?} card date row gap at {width}"),
+            );
+
+            click(&mut rt, "kanban-card-0-0-menu");
+            click(&mut rt, "menu-add_date");
+            for _ in 0..4 {
+                frame(&mut rt);
+            }
+            let panel = rt
+                .presented("kanban-picker")
+                .unwrap_or_else(|| panic!("missing picker at {width} {density:?}"))
+                .0;
+            let prev = rt
+                .presented("kanban-picker-prev")
+                .unwrap_or_else(|| panic!("missing picker prev at {width} {density:?}"))
+                .0;
+            let day = rt
+                .presented("kanban-picker-day-1")
+                .unwrap_or_else(|| panic!("missing picker day at {width} {density:?}"))
+                .0;
+            assert_close(
+                prev[0] - panel[0],
+                density.spacing(8.0),
+                &format!("{density:?} picker padding at {width}"),
+            );
+            assert_close(
+                panel[2],
+                232.0,
+                &format!("{density:?} date picker width at {width}"),
+            );
+            assert_close(
+                day[2],
+                28.0,
+                &format!("{density:?} picker day width at {width}"),
+            );
+            assert_close(
+                day[3],
+                24.0,
+                &format!("{density:?} picker day height at {width}"),
+            );
+        }
+    }
 }
