@@ -24,13 +24,14 @@
 //! created. No descriptor, cursor or JNI local reference outlives the call.
 #![allow(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use ::jni::errors::Error as JniError;
 use ::jni::objects::{GlobalRef, JByteArray, JObject, JObjectArray, JString, JValue};
-use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean};
+use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint};
 use ::jni::{JNIEnv, JavaVM};
 use muninn_saf::{GRANT_READ, GRANT_WRITE, SafBackend, SafEntry, SafStat, SafStore};
 
@@ -38,6 +39,38 @@ use muninn_saf::{GRANT_READ, GRANT_WRITE, SafBackend, SafEntry, SafStat, SafStor
 static BRIDGE: OnceLock<GlobalRef> = OnceLock::new();
 /// The VM that owns [`BRIDGE`]; every call attaches through it.
 static VM: OnceLock<JavaVM> = OnceLock::new();
+/// Folder-picker answers waiting for the host's poll.
+///
+/// The system dialog is another activity, so the picker answer cannot be the
+/// return value of the Rust call that launched it. Kotlin pushes one outcome
+/// here from the activity result and the Android host drains it on its next
+/// frame, exactly as `muninn-android`'s export/import queue does.
+static PICKED: Mutex<VecDeque<PickOutcome>> = Mutex::new(VecDeque::new());
+
+/// One `ACTION_OPEN_DOCUMENT_TREE` answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickOutcome {
+    /// The person chose a tree and Android kept at least a read grant.
+    Picked {
+        /// The `content://…/tree/…` URI.
+        uri: String,
+        /// The folder's display name from the provider, possibly empty.
+        label: String,
+        /// The document provider authority.
+        provider: String,
+        /// Grant bits Android reported after taking the persistable grant.
+        grant: u32,
+    },
+    /// The person closed the picker.
+    Cancelled,
+    /// DocumentsUI is still materialising the folder.
+    Loading,
+    /// The picker could not launch or the provider refused.
+    Failed {
+        /// Detail for the log; never shown as copy.
+        detail: String,
+    },
+}
 
 /// Most rows one folder listing may return. Mirrors `SafVault.MAX_LIST_ROWS`;
 /// both sides refuse the same bound so a hostile provider cannot make either
@@ -159,6 +192,184 @@ pub fn open_tree(tree_uri: &str, persist: bool) -> io::Result<Arc<SafStore>> {
 #[must_use]
 pub fn bridge_installed() -> bool {
     BRIDGE.get().is_some()
+}
+
+/// Ask Kotlin to launch `ACTION_OPEN_DOCUMENT_TREE`.
+///
+/// The answer arrives later: Kotlin calls
+/// `Java_dev_muninn_SafVault_nativeTreePickResult`, which queues one
+/// [`PickOutcome`], and the host's poll drains it with [`take_pick`]. A
+/// cancellation, `EXTRA_LOADING` and a refused persistable grant are separate
+/// outcomes, so the Settings surface can say what to do instead of opening a
+/// folder that will not survive a relaunch.
+///
+/// # Errors
+///
+/// `NotFound` when the bridge is not installed (a host called too early), and
+/// `Other` when Kotlin has no activity to launch the dialog from.
+pub fn pick_tree() -> io::Result<()> {
+    let vm = vm()?;
+    let mut guard = attach(vm)?;
+    let env = &mut *guard;
+    let bridge = bridge()?;
+    let value = env
+        .call_method(bridge.as_obj(), "pickTree", "()Z", &[])
+        .map_err(|error| failed(env, error))?;
+    if value.z().map_err(|error| failed(env, error))? {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "no Android folder picker is attached; reopen Muninn",
+        ))
+    }
+}
+
+/// Take the next folder-picker answer, if one arrived.
+///
+/// One call removes one outcome; the queue is drained by the host's poll, so a
+/// resting window does not ask Kotlin again.
+#[must_use]
+pub fn take_pick() -> Option<PickOutcome> {
+    pending().pop_front()
+}
+
+/// Hand one document to another app through `ACTION_VIEW`.
+///
+/// `tree_uri` is the tree the document belongs to and `document_id` is the
+/// provider's id for it (`SafStore::document_id`). Android gives the viewer a
+/// temporary read grant; Muninn's own folder permission is unchanged.
+///
+/// # Errors
+///
+/// When the bridge is missing or Kotlin reports that no app accepted the
+/// document.
+pub fn view_document(tree_uri: &str, document_id: &str) -> io::Result<()> {
+    let vm = vm()?;
+    let mut guard = attach(vm)?;
+    let env = &mut *guard;
+    let bridge = bridge()?;
+    let tree = env
+        .new_string(tree_uri)
+        .map_err(|error| failed(env, error))?;
+    let document = env
+        .new_string(document_id)
+        .map_err(|error| failed(env, error))?;
+    let value = env
+        .call_method(
+            bridge.as_obj(),
+            "viewDocument",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+            &[
+                JValue::Object(tree.as_ref()),
+                JValue::Object(document.as_ref()),
+            ],
+        )
+        .map_err(|error| failed(env, error))?;
+    if value.z().map_err(|error| failed(env, error))? {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no app on this device opens that document",
+        ))
+    }
+}
+
+/// `dev.muninn.SafVault.nativeTreePickResult(state, uri, label, provider, grant, error)`.
+///
+/// Kotlin reports one outcome from the activity result. The state is a small
+/// integer so one entry point covers picked, cancelled, loading and failed
+/// without four method names on the wire. Every string is capped like a
+/// listing row: a provider display name is not a licence to allocate.
+///
+/// # Safety
+///
+/// Called by the JVM with the `SafVault` singleton as `this`; all other
+/// arguments are Java `String` references valid for the call. A panic is
+/// caught and reported as a failed outcome rather than unwinding into the VM.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_muninn_SafVault_nativeTreePickResult(
+    mut env: JNIEnv<'_>,
+    _this: JObject<'_>,
+    state: jint,
+    uri: JString<'_>,
+    label: JString<'_>,
+    provider: JString<'_>,
+    grant: jint,
+    error: JString<'_>,
+) {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        decode_pick(&mut env, state, &uri, &label, &provider, grant, &error)
+    }))
+    .unwrap_or_else(|_| {
+        eprintln!("muninn: the folder-picker result entry point panicked; dropping the answer");
+        PickOutcome::Failed {
+            detail: "the folder picker result could not be read".to_owned(),
+        }
+    });
+    // One answer per dialog. A duplicate result (a delivery bug, or an activity
+    // recreated mid-dialog) replaces the older one rather than queueing two
+    // opens for one pick.
+    let mut queue = pending();
+    queue.clear();
+    queue.push_back(outcome);
+}
+
+/// Kotlin's `state` codes, mirrored from `SafVault.PICK_*`.
+const PICK_PICKED: jint = 0;
+const PICK_CANCELLED: jint = 1;
+const PICK_LOADING: jint = 2;
+
+fn decode_pick(
+    env: &mut JNIEnv<'_>,
+    state: jint,
+    uri: &JString<'_>,
+    label: &JString<'_>,
+    provider: &JString<'_>,
+    grant: jint,
+    error: &JString<'_>,
+) -> PickOutcome {
+    match state {
+        PICK_PICKED => {
+            let Some(uri) = string_arg(env, uri) else {
+                return PickOutcome::Failed {
+                    detail: "Android reported a picked folder with no URI".to_owned(),
+                };
+            };
+            PickOutcome::Picked {
+                uri,
+                label: string_arg(env, label).unwrap_or_default(),
+                provider: string_arg(env, provider).unwrap_or_default(),
+                grant: u32::try_from(grant).unwrap_or(0) & (GRANT_READ | GRANT_WRITE),
+            }
+        }
+        PICK_CANCELLED => PickOutcome::Cancelled,
+        PICK_LOADING => PickOutcome::Loading,
+        _ => PickOutcome::Failed {
+            detail: string_arg(env, error).unwrap_or_else(|| "the folder picker failed".to_owned()),
+        },
+    }
+}
+
+/// One optional Java string, capped at [`MAX_ROW_BYTES`].
+///
+/// A null argument (Kotlin passes null for fields the outcome does not carry)
+/// is `None`, not an error.
+fn string_arg(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
+    if value.as_raw().is_null() {
+        return None;
+    }
+    let text = String::from(env.get_string(value).ok()?);
+    if text.len() > MAX_ROW_BYTES {
+        return None;
+    }
+    Some(text)
+}
+
+fn pending() -> MutexGuard<'static, VecDeque<PickOutcome>> {
+    PICKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The persisted grant bits ([`GRANT_READ`] / [`GRANT_WRITE`]) for a tree.

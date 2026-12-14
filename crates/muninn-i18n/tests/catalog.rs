@@ -42,6 +42,43 @@ fn vault_index_copy_is_present_in_every_language() {
     assert_eq!(files(2), "2 files");
 }
 
+#[test]
+fn android_folder_vault_copy_is_present_in_every_language() {
+    // #471: the phone's Settings › Vaults folder surface and the Sync refusal
+    // are user-facing copy in every shipped language.
+    for &lang in Lang::SHIPPED {
+        for key in [
+            Key::SettingsVaultsSafTitle,
+            Key::SettingsVaultsSafCaption,
+            Key::SettingsVaultsSafOpenAction,
+            Key::SettingsVaultsSafRefresh,
+            Key::SettingsVaultsSafEmpty,
+            Key::SettingsVaultsSafGrantLost,
+            Key::SettingsVaultsSafReconnect,
+            Key::SettingsVaultsSafRemove,
+            Key::SettingsVaultsSafRemoveHint,
+            Key::SettingsVaultsSafGrantMissing,
+            Key::SettingsVaultsSafRestoreFailed,
+            Key::AndroidSyncSafTitle,
+            Key::AndroidSyncSafBody,
+        ] {
+            let text = t_in(lang, key);
+            assert!(
+                !text.trim().is_empty(),
+                "{} has no text in {}",
+                key.id(),
+                lang.tag()
+            );
+            assert!(
+                !text.contains('\u{2014}'),
+                "{} in {} uses an em dash",
+                key.id(),
+                lang.tag()
+            );
+        }
+    }
+}
+
 /// A file-format token is part of the on-disk contract, not display copy: every
 /// shipped language keeps `YYYY-MM-DD`, `@{` and `@@{` exactly as the parser
 /// and file formatter write them. A pack that localises one (for example

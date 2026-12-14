@@ -169,6 +169,45 @@ pub(crate) fn text(key: Key) -> &'static str {
             "A pasta fica dentro do Muninn. Letras, números, espaços e hífens são aceitos."
         }
         Key::SettingsVaultsPrivateNewAction => "Criar cofre",
+        Key::SettingsVaultsSafTitle => "Cofres de pastas",
+        Key::SettingsVaultsSafCaption => {
+            "Pastas que você escolheu com o seletor de pastas do Android. O Muninn lê e grava os arquivos Markdown ali, e o Android mantém sua permissão entre reinicializações."
+        }
+        Key::SettingsVaultsSafOpenAction => "Abrir pasta",
+        Key::SettingsVaultsSafRefresh => "Atualizar",
+        Key::SettingsVaultsSafPicking => "Aguardando o seletor de pastas do Android.",
+        Key::SettingsVaultsSafEmpty => "Nenhuma pasta escolhida ainda",
+        Key::SettingsVaultsSafUntitled => "Pasta",
+        Key::SettingsVaultsSafReadWrite => "Leitura e gravação",
+        Key::SettingsVaultsSafReadOnly => "Somente leitura",
+        Key::SettingsVaultsSafGrantLost => {
+            "Permissão perdida. Escolha a pasta de novo para reconectar."
+        }
+        Key::SettingsVaultsSafReconnect => "Reconectar",
+        Key::SettingsVaultsSafRemove => "Remover",
+        Key::SettingsVaultsSafRemoveHint => {
+            "Remover uma pasta apenas esquece a permissão do Android. Seus arquivos ficam onde estão."
+        }
+        Key::SettingsVaultsSafProviderDevice => "Armazenamento do aparelho",
+        Key::SettingsVaultsSafProviderDownloads => "Downloads",
+        Key::SettingsVaultsSafPickerFailed => "O seletor de pastas do Android não abriu.",
+        Key::SettingsVaultsSafLoading => {
+            "O Android ainda está carregando essa pasta. Tente de novo."
+        }
+        Key::SettingsVaultsSafGrantMissing => {
+            "O Android não manteve a permissão para essa pasta. Escolha-a de novo."
+        }
+        Key::SettingsVaultsSafReconnectNeeded => {
+            "O Muninn não tem mais permissão para essa pasta. Escolha-a de novo para reconectar."
+        }
+        Key::SettingsVaultsSafOpenFailed => "O Muninn não conseguiu abrir essa pasta.",
+        Key::SettingsVaultsSafRefreshUnsaved => "Salve a nota aberta antes de atualizar a pasta.",
+        Key::SettingsVaultsSafRestoreFailed => {
+            "O Muninn não conseguiu reabrir seu cofre de pasta. Escolha a pasta de novo em Configurações, Cofres."
+        }
+        Key::SettingsVaultsSafAttachmentFailed => {
+            "Nenhum aplicativo neste aparelho pode abrir esse anexo."
+        }
         Key::SettingsEditorAutosaveTitle => "Atraso do salvamento automático",
         Key::SettingsEditorAutosaveCaption => {
             "Segundos de inatividade antes de salvar a nota aberta."
@@ -474,6 +513,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::AndroidSyncDriveNote => {
             "O Drive mantém um histórico de commits gerenciado pelo app nos dados privados do Muninn, não em uma pasta visível. Conectar pede acesso ao Google Play services; nenhum token é exibido ou colado."
+        }
+        Key::AndroidSyncSafTitle => {
+            "A sincronização com o Drive não está disponível para cofres de pastas"
+        }
+        Key::AndroidSyncSafBody => {
+            "A sincronização funciona com cofres guardados dentro do Muninn. Volte para um cofre do aplicativo em Configurações, Cofres para usar a sincronização com o Drive. Uma pasta escolhida fica neste telefone e não é enviada."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Esta pasta de cofre não pode ser canonicalizada, então não pode ser vinculada."

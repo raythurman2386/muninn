@@ -24,19 +24,17 @@
 //! - **no atomic replace**: [`SafStore::write_atomic`] rewrites the document in
 //!   place (`openFileDescriptor(uri, "wt")`). A reader can see a torn file and a
 //!   crash can leave one; the vault's recovery copy is the safety net, not a
-//!   temp-file rename. There is no **Refresh** action in this slice either:
-//!   [`SafStore::invalidate`] is the hook a later slice's Refresh will call,
-//!   and nothing calls it today.
+//!   temp-file rename.
 //! - **no reliable mtime**: providers report whole seconds, zero, or nothing.
 //!   The external-change watcher therefore takes an empty snapshot and never
 //!   claims it saw an edit.
-//! - **no change notify**: there is no `ContentObserver` wired in this slice, so
-//!   a reload is explicit. [`SafStore::invalidate`] is the store-side hook; the
-//!   UI that calls it is a future slice.
+//! - **no change notify**: there is no `ContentObserver`, so a reload is the
+//!   explicit **Refresh** action, which drops the cache with
+//!   [`SafStore::invalidate`] and re-lists every folder.
 //! - **no local path**: the synthetic root is an identifier. `std::fs` on it
 //!   reads the wrong place, so hosts must not hand it to a file manager or a
-//!   shell. Attachments open through `ACTION_VIEW` when the picker UI lands;
-//!   there is no "Reveal".
+//!   shell. Attachments open through `ACTION_VIEW` with
+//!   [`SafStore::document_id`]; there is no "Reveal".
 //!
 //! Document providers are also the reason [`SafStore::rename`] is not POSIX
 //! `rename(2)`: a move across folders is a copy followed by a delete, and
@@ -297,13 +295,29 @@ impl SafStore {
         &self.backend
     }
 
+    /// The provider's document id for `path`, resolving folders from the
+    /// provider when the cache does not know them yet.
+    ///
+    /// This is for a host that hands one document to another app: Android's
+    /// `ACTION_VIEW` takes a document URI under the tree, not a synthetic
+    /// path. The id is provider data and is only meaningful with this store's
+    /// tree URI; it is never a local path.
+    ///
+    /// # Errors
+    ///
+    /// A path outside the vault is [`io::ErrorKind::InvalidInput`]; a document
+    /// the provider no longer returns is [`io::ErrorKind::NotFound`].
+    pub fn document_id(&self, path: &Path) -> io::Result<String> {
+        self.resolve(&self.rel_of(path)?)
+    }
+
     /// Drop every cached path, id and flag except the root.
     ///
-    /// The next operation lists from the provider again. This is the store-side
-    /// hook an explicit **Refresh** action will call; no UI calls it in this
-    /// slice, and the store never triggers it itself. A plain folder listing
-    /// already prunes the paths that folder no longer contains, so this is only
-    /// needed when a host wants to distrust the whole cache at once.
+    /// The next operation lists from the provider again. Settings › Vaults'
+    /// **Refresh** action calls this and then re-indexes the vault; the store
+    /// never triggers it itself. A plain folder listing already prunes the
+    /// paths that folder no longer contains, so this is only needed when a host
+    /// wants to distrust the whole cache at once.
     pub fn invalidate(&self) {
         let root_id = self.backend.root_id().to_owned();
         let mut cache = self.cache_write();
@@ -1764,6 +1778,32 @@ mod tests {
         assert!(store.exists(&note));
         assert_eq!(store.read_to_string(&note).expect("read"), "a");
         assert!(tree.lists() > lists, "the next lookup re-listed the folder");
+    }
+
+    #[test]
+    fn document_id_resolves_a_note_for_action_view() {
+        // A host handing one note to another app needs the provider's document
+        // id, not the synthetic path. Nesting proves the folder levels resolve.
+        let (store, _) = fake_store();
+        let folder = store.root().join("Folder");
+        store.create_dir_all(&folder).expect("seed folder");
+        let nested = folder.join("Note.md");
+        store.write_atomic(&nested, b"note").expect("seed note");
+        let id = store.document_id(&nested).expect("document id");
+        assert!(!id.is_empty(), "the provider id is the ACTION_VIEW handle");
+        assert_eq!(
+            store.document_id(store.root()).expect("root id"),
+            store.backend().root_id(),
+            "the root resolves to the selected tree's document id"
+        );
+        assert_eq!(
+            store
+                .document_id(Path::new("/elsewhere/Note.md"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput,
+            "a path outside the vault is not a document"
+        );
     }
 
     #[test]

@@ -1,11 +1,14 @@
 //! Native Android host for Muninn.
 //!
 //! Rune owns the Android `Activity`/`SurfaceView` and the JNI bridge; this
-//! crate supplies the app state and the shared `muninn-ui` view. The vault is
-//! app-private POSIX storage under the Android app's home directory, so it is
-//! not a folder in the Files app; the command palette's **Export vault** and
-//! **Import vault** rows are the way to keep or restore a copy through Rune's
-//! single-file SAF pickers (`crates/muninn-android/src/export_import.rs`). See
+//! crate supplies the app state and the shared `muninn-ui` view. The default
+//! vault is app-private POSIX storage under the Android app's home directory,
+//! so it is not a folder in the Files app; the command palette's **Export
+//! vault** and **Import vault** rows are the way to keep or restore a copy
+//! through Rune's single-file SAF pickers
+//! (`crates/muninn-android/src/export_import.rs`). Settings › Vaults can also
+//! open a folder the person owns through Android's folder dialog; the
+//! `saf_host` module is that half (#471). See
 //! `docs/research/android/05-mobile-plan.md`.
 //!
 //! Deliberately absent here: desktop tray/autostart/self-update and the shared
@@ -48,6 +51,12 @@ mod export_import;
 // arguments live with them.
 #[allow(unsafe_code)]
 mod jni;
+
+// #471: Settings › Vaults' folder half. The shared UI owns the rows; this host
+// answers them from the JNI bridge and keeps the open stores for Refresh and
+// attachment viewing.
+#[cfg(target_os = "android")]
+mod saf_host;
 
 mod starter {
     include!(concat!(env!("OUT_DIR"), "/starter_vault.rs"));
@@ -224,6 +233,15 @@ fn init() -> State {
         state_home.clone(),
     )));
     let settings = Settings::load_from(&config_home);
+    // #471: a folder vault's root is a synthetic tree identity. It can only be
+    // reopened once the activity installs the Kotlin bridge, which happens
+    // after `RuneView`'s `init()` built this state. Keep the saved value (and
+    // any descriptors a settings file held past the cap) for the first poll
+    // that sees the bridge.
+    #[cfg(target_os = "android")]
+    let saf_restore = settings.last_vault.clone();
+    #[cfg(target_os = "android")]
+    let saf_overflow = settings.saf_vaults_overflow.clone();
     // The last chosen vault wins when it still opens; otherwise the seeded
     // default does. `settings.last_vault` is never created here.
     let root = boot_root(&layout, settings.last_vault.as_deref());
@@ -250,19 +268,29 @@ fn init() -> State {
     // The palette's export/import rows exist only where a host registered its
     // archive destination; the phone answers with Rune's SAF file pickers.
     export_import::install();
-    // The SAF tree vault's JNI bridge is a later slice's Vaults-tab entry, but
-    // its Kotlin half is installed by the activity at every boot. Referencing
-    // the crate here keeps its `#[no_mangle]` entry points in the cdylib: an
-    // unused dependency would be dropped, and the first "Open folder" tap
-    // would then hit UnsatisfiedLinkError.
+    // The SAF tree vault's JNI bridge is installed by the activity at every
+    // boot, after this function. Register the host hooks here and defer the
+    // reopen of a persisted folder vault until the bridge exists; the first
+    // poll that sees it restores the tree (or reports Reconnect). Referencing
+    // the crate keeps its `#[no_mangle]` entry points in the cdylib: an unused
+    // dependency would be dropped, and the first "Open folder" tap would then
+    // hit UnsatisfiedLinkError.
     #[cfg(target_os = "android")]
     {
         let _ = muninn_android_saf::bridge_installed();
+        saf_host::install();
     }
     let mut state = State::with_settings(root, state_home, config_home, settings);
     // From here the shared UI draws the phone's vault list and name field, and
     // only accepts vaults inside this layout.
     state.install_app_private_vaults(layout);
+    // #471: draw Settings › Vaults' folder surface, and restore the tree a
+    // previous session left open once Kotlin has installed its bridge.
+    #[cfg(target_os = "android")]
+    {
+        state.install_saf_vault_surface();
+        saf_host::defer_restore(saf_restore, saf_overflow);
+    }
     // A recent entry for a vault deleted outside the app must not linger. The
     // build above already persisted `last_vault` as the root it actually
     // opened, so a rejected stored path is corrected even when this prunes
@@ -284,6 +312,12 @@ fn init() -> State {
 const AUTHORIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(360);
 /// How often the authorization worker checks the hand-off holder.
 const AUTHORIZE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How long the window may rest while Android's folder dialog is up. The
+/// activity result wakes the app on resume; this is the backstop for a
+/// cancellation that arrives while a frame is otherwise not scheduled.
+#[cfg(target_os = "android")]
+const SAF_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Install the shared UI's Drive-only sync surface with this host's seams.
 ///
@@ -391,6 +425,19 @@ fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     }
     if export_import::drain(s) {
         changed = true;
+    }
+    // #471: the folder picker's answer arrives as an activity result, so the
+    // app's poll is where it becomes state. The deferred boot restore (a
+    // folder vault persisted as `last_vault`) also runs here, once the Kotlin
+    // bridge exists.
+    #[cfg(target_os = "android")]
+    {
+        if s.saf_picking() {
+            tx.wake_after(SAF_POLL);
+        }
+        if saf_host::drain(s) {
+            changed = true;
+        }
     }
     changed
 }

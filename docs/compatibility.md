@@ -107,17 +107,20 @@ the same forgiving read. The update check's schedule and response cache (`last_u
 Malformed `sync` prefs disable sync and tokens are never written here
 (`malformed_sync_disables_sync_and_settings_never_store_tokens`).
 
-`saf_vaults` (Android, stage 4b) is an ordered array of descriptors, newest first, capped at eight:
-`{"uri": "content://…/tree/…", "label": "…", "provider": "…", "grant": 3,
+`saf_vaults` (Android folder vaults) is an ordered array of descriptors, newest first, capped at
+eight: `{"uri": "content://…/tree/…", "label": "…", "provider": "…", "grant": 3,
 "last_opened": 1700000000}`. `grant` is a bit set: `1` read, `2` write, so `3` is read and write and
 `0` is a missing grant (`SAF_GRANT_READ` / `SAF_GRANT_WRITE` in `crates/muninn-ui/src/settings.rs`).
 `uri` must start with `content://`; an entry that does not is ignored on load and refused on save, so
-a local path can never become a second vault contract. `last_vault` and `recent_vaults` stay paths
-for the app-private folder: a SAF vault is a persisted URI grant, not a path, and never replaces
-them. `grant` is the last observed state only. Android can drop a tree grant while Muninn is not
-running, so a reader re-checks the live grant and treats a stale `3` as `0`
-(`saf_vaults_are_uri_keyed_mru_and_survive_a_round_trip`). Removing a descriptor releases the grant
-and never deletes a document.
+a local path can never become a folder-vault descriptor. While a folder vault is open, `last_vault`
+holds its **synthetic root** (`/android-saf/<hash of the tree URI>`); that is an identity, not a
+local path, and it never enters `recent_vaults`. On boot the app-private default opens first and the
+first poll that sees the Kotlin bridge reopens the saved tree from `saf_vaults`, or reports that the
+grant has to be restored. `grant` is the last observed state only; a reader re-checks the live grant
+and treats a stale `3` as `0` (`saf_vaults_are_uri_keyed_mru_and_survive_a_round_trip`). Removing a
+descriptor releases the grant and never deletes a document. A file with more than eight entries keeps
+the tail in `saf_vaults_overflow` (never serialised) so the host can release those grants
+(`a_file_past_the_cap_keeps_the_tail_for_grant_release`).
 
 ## 4. Sync
 

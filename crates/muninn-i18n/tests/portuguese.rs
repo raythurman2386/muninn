@@ -44,6 +44,10 @@ const INVARIANT_KEYS: &[(&str, &str)] = &[
     ("tray.tooltip", "proper noun: Muninn"),
     ("sync.provider.github.name", "proper noun: GitHub"),
     ("sync.provider.drive.name", "proper noun: Google Drive"),
+    (
+        "settings.vaults.saf.provider.downloads",
+        "provider term: Android's Downloads provider is labelled Downloads in pt-BR too",
+    ),
     ("sync.provider.drive.short_name", "proper noun: Drive"),
     ("sync.provider.tailscale.name", "proper noun: Tailscale"),
     ("settings.theme.omarchy", "proper noun: Omarchy"),

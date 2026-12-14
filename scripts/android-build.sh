@@ -293,7 +293,8 @@ build_rust_abi() {
     --nm "$NDK_BIN/llvm-nm" \
     --readelf "$NDK_BIN/llvm-readelf" \
     --require-symbol JNI_OnLoad \
-    --require-symbol Java_dev_muninn_SafVault_nativeInstall
+    --require-symbol Java_dev_muninn_SafVault_nativeInstall \
+    --require-symbol Java_dev_muninn_SafVault_nativeTreePickResult
 }
 
 # Extract the vendored AARs and jars once. `classes.jar` joins the Kotlin

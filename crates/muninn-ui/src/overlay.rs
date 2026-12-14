@@ -461,6 +461,10 @@ impl State {
         // cannot be replaced while holding another board's values.
         self.close_kanban_settings();
         self.settings_tab = SettingsTab::default();
+        // #471: Android can drop a folder grant while Muninn is closed. The
+        // Vaults tab re-reads the live grants once, rather than on every frame,
+        // so a lost grant reads as Reconnect.
+        self.refresh_saf_grants();
         // Settings is the top layer; a help page or sidebar menu cannot stay
         // live underneath it.
         self.help = false;
@@ -521,6 +525,9 @@ impl State {
         self.settings_tab = tab;
         if tab == SettingsTab::Kanban {
             self.refresh_kanban_setting_text();
+        }
+        if tab == SettingsTab::Vaults {
+            self.refresh_saf_grants();
         }
     }
 

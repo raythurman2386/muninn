@@ -143,6 +143,39 @@ pub(crate) fn text(key: Key) -> &'static str {
             "The folder stays inside Muninn. Letters, numbers, spaces and dashes are fine."
         }
         Key::SettingsVaultsPrivateNewAction => "Create vault",
+        Key::SettingsVaultsSafTitle => "Folder vaults",
+        Key::SettingsVaultsSafCaption => {
+            "Folders you picked with Android's folder picker. Muninn reads and writes the Markdown files there, and Android keeps your permission across restarts."
+        }
+        Key::SettingsVaultsSafOpenAction => "Open folder",
+        Key::SettingsVaultsSafRefresh => "Refresh",
+        Key::SettingsVaultsSafPicking => "Waiting for Android's folder picker.",
+        Key::SettingsVaultsSafEmpty => "No folders picked yet",
+        Key::SettingsVaultsSafUntitled => "Folder",
+        Key::SettingsVaultsSafReadWrite => "Read and write",
+        Key::SettingsVaultsSafReadOnly => "Read only",
+        Key::SettingsVaultsSafGrantLost => "Permission lost. Choose the folder again to reconnect.",
+        Key::SettingsVaultsSafReconnect => "Reconnect",
+        Key::SettingsVaultsSafRemove => "Remove",
+        Key::SettingsVaultsSafRemoveHint => {
+            "Removing a folder only forgets Android's permission. Your files stay where they are."
+        }
+        Key::SettingsVaultsSafProviderDevice => "Device storage",
+        Key::SettingsVaultsSafProviderDownloads => "Downloads",
+        Key::SettingsVaultsSafPickerFailed => "Android's folder picker did not open.",
+        Key::SettingsVaultsSafLoading => "Android is still loading that folder. Try again.",
+        Key::SettingsVaultsSafGrantMissing => {
+            "Android did not keep permission for that folder. Choose it again."
+        }
+        Key::SettingsVaultsSafReconnectNeeded => {
+            "Muninn no longer has permission for that folder. Choose it again to reconnect."
+        }
+        Key::SettingsVaultsSafOpenFailed => "Muninn could not open that folder.",
+        Key::SettingsVaultsSafRefreshUnsaved => "Save the open note before refreshing the folder.",
+        Key::SettingsVaultsSafRestoreFailed => {
+            "Muninn could not reopen your folder vault. Choose the folder again in Settings, Vaults."
+        }
+        Key::SettingsVaultsSafAttachmentFailed => "No app on this device can open that attachment.",
         Key::SettingsEditorAutosaveTitle => "Autosave delay",
         Key::SettingsEditorAutosaveCaption => "Idle seconds before the open note is written.",
         Key::SettingsEditorTemplateTitle => "Default note template",
@@ -426,6 +459,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::AndroidSyncDriveNote => {
             "Drive keeps an app-managed commit history in Muninn's private app data, not a visible folder. Connect asks Google Play services for access; no token is shown or pasted."
+        }
+        Key::AndroidSyncSafTitle => "Drive sync is not available for folder vaults",
+        Key::AndroidSyncSafBody => {
+            "Sync works with vaults kept inside Muninn. Switch back to an app vault in Settings, Vaults to use Drive sync. A folder you picked stays on this phone and is not uploaded."
         }
         Key::SyncErrorVaultNotCanonical => {
             "This vault folder cannot be canonicalized, so it cannot be bound."

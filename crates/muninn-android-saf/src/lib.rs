@@ -26,4 +26,12 @@
 
 mod jni;
 
-pub use jni::{bridge_installed, open_tree, release_tree, tree_grant};
+pub use jni::{
+    PickOutcome, bridge_installed, open_tree, pick_tree, release_tree, take_pick, tree_grant,
+    view_document,
+};
+
+// Re-export the store the host holds onto between operations. The phone host
+// must not depend on `muninn-saf` directly: the layering table routes it
+// through this audited crate, and a re-export costs no extra edge.
+pub use muninn_saf::{SafStore, synthetic_root};

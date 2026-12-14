@@ -168,6 +168,47 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Der Ordner bleibt in Muninn. Buchstaben, Zahlen, Leerzeichen und Bindestriche sind in Ordnung."
         }
         Key::SettingsVaultsPrivateNewAction => "Tresor erstellen",
+        Key::SettingsVaultsSafTitle => "Ordner-Tresore",
+        Key::SettingsVaultsSafCaption => {
+            "Ordner, die Sie mit Androids Ordnerauswahl gewählt haben. Muninn liest und schreibt die Markdown-Dateien dort, und Android behält Ihre Berechtigung über Neustarts hinweg."
+        }
+        Key::SettingsVaultsSafOpenAction => "Ordner öffnen",
+        Key::SettingsVaultsSafRefresh => "Aktualisieren",
+        Key::SettingsVaultsSafPicking => "Warten auf Androids Ordnerauswahl.",
+        Key::SettingsVaultsSafEmpty => "Noch keine Ordner gewählt",
+        Key::SettingsVaultsSafUntitled => "Ordner",
+        Key::SettingsVaultsSafReadWrite => "Lesen und schreiben",
+        Key::SettingsVaultsSafReadOnly => "Nur lesen",
+        Key::SettingsVaultsSafGrantLost => {
+            "Berechtigung verloren. Wählen Sie den Ordner erneut, um die Verbindung wiederherzustellen."
+        }
+        Key::SettingsVaultsSafReconnect => "Erneut verbinden",
+        Key::SettingsVaultsSafRemove => "Entfernen",
+        Key::SettingsVaultsSafRemoveHint => {
+            "Beim Entfernen vergisst Muninn nur Androids Berechtigung. Ihre Dateien bleiben, wo sie sind."
+        }
+        Key::SettingsVaultsSafProviderDevice => "Gerätespeicher",
+        Key::SettingsVaultsSafProviderDownloads => "Downloads",
+        Key::SettingsVaultsSafPickerFailed => "Androids Ordnerauswahl wurde nicht geöffnet.",
+        Key::SettingsVaultsSafLoading => {
+            "Android lädt diesen Ordner noch. Versuchen Sie es erneut."
+        }
+        Key::SettingsVaultsSafGrantMissing => {
+            "Android hat die Berechtigung für diesen Ordner nicht behalten. Wählen Sie ihn erneut."
+        }
+        Key::SettingsVaultsSafReconnectNeeded => {
+            "Muninn hat keine Berechtigung mehr für diesen Ordner. Wählen Sie ihn erneut, um die Verbindung wiederherzustellen."
+        }
+        Key::SettingsVaultsSafOpenFailed => "Muninn konnte diesen Ordner nicht öffnen.",
+        Key::SettingsVaultsSafRefreshUnsaved => {
+            "Speichern Sie die geöffnete Notiz, bevor Sie den Ordner aktualisieren."
+        }
+        Key::SettingsVaultsSafRestoreFailed => {
+            "Muninn konnte Ihren Ordner-Tresor nicht erneut öffnen. Wählen Sie den Ordner unter Einstellungen, Tresore erneut."
+        }
+        Key::SettingsVaultsSafAttachmentFailed => {
+            "Keine App auf diesem Gerät kann diesen Anhang öffnen."
+        }
         Key::SettingsEditorAutosaveTitle => "Verzögerung beim automatischen Speichern",
         Key::SettingsEditorAutosaveCaption => {
             "Sekunden ohne Eingabe, bevor die geöffnete Notiz geschrieben wird."
@@ -475,6 +516,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::AndroidSyncDriveNote => {
             "Drive speichert einen von der App verwalteten Commit-Verlauf in Muninns privaten App-Daten, nicht in einem sichtbaren Ordner. Verbinden fragt Google Play services nach Zugriff; es wird kein Token angezeigt oder eingefügt."
+        }
+        Key::AndroidSyncSafTitle => "Drive-Synchronisierung ist für Ordner-Tresore nicht verfügbar",
+        Key::AndroidSyncSafBody => {
+            "Die Synchronisierung funktioniert mit Tresoren, die in Muninn liegen. Wechseln Sie unter Einstellungen, Tresore zurück zu einem App-Tresor, um Drive-Synchronisierung zu nutzen. Ein gewählter Ordner bleibt auf diesem Telefon und wird nicht hochgeladen."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Der Pfad dieses Tresorordners kann nicht kanonisiert werden, daher kann er nicht gebunden werden."
