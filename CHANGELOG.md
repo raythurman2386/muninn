@@ -4,11 +4,23 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.18.0] - 2026-12-14
 
 ### Added
 
-- **Android vault export and import** — the phone's command palette gains **Export vault** and **Import vault**, both through Rune's single-file Storage Access Framework pickers (#468). Export writes the whole app-private vault (notes, boards, attachments, dot files and empty folders) to one stored `.zip` you choose and never reads through a symlink, so bytes outside the vault cannot leave in an archive; import merges an archive back through the ordinary save guard before the vault is re-indexed. The codec is `crates/muninn-transfer`, shared with the browser, so an archive written on either host opens in the other.
+- **Android vault export and import** — the phone's command palette gains **Export vault** and **Import vault**, both through Rune's single-file Storage Access Framework pickers (#468). Export writes the whole app-private vault (notes, boards, attachments, dot files and empty folders) to one stored `.zip` you choose and never reads through a symlink, so bytes outside the vault cannot leave in an archive; import merges an archive back through the ordinary save guard before the vault is re-indexed. The codec is `crates/muninn-transfer`, shared with the browser, so an archive written on either host opens in the other (#472).
+- **A folder you own as an Android vault** — Settings › Vaults now offers **Open folder** through Android's `ACTION_OPEN_DOCUMENT_TREE`, with provider badge and live grant state, **Reconnect**, **Refresh** and **Remove**. A picked local folder becomes the open vault with the same notes, boards and attachments; switching re-keys recovery copies and lock state, and the folder reopens after a restart without another picker. Attachments open with `ACTION_VIEW`; Drive sync is honestly refused for folder vaults (#471, #476, #477). Cloud SAF trees, sync for folder vaults and cross-app locking are not supported.
+- **Multiple app-private vaults** — the phone's Settings › Vaults lists the default plus named vaults kept inside Muninn, and a chosen vault is restored at boot instead of silently reverting (#469, #474).
+- **Store capabilities for logical vaults** — `VaultStore::capabilities()` describes atomic writes, reliable mtimes, change notification and local paths. The watcher now snapshots through the store rather than direct `fs::metadata`, and `switch_vault_with_store` re-keys recovery and lock state. A reusable conformance suite validates future logical stores (#470, #473).
+
+### Changed
+
+- **Android storage documentation** — the mobile plan records the tester-driven decision to add a local folder vault while keeping the app-private default; `docs/android.md` and `PRIVACY.md` state what SAF can and cannot guarantee, what is stored about a picked folder, and that uninstalling removes only app-private vaults (#475, #476, #477).
+- **Site privacy verification** — the verifier handles the first bullet list in `PRIVACY.md` without inventing blank lines, while still failing on a changed policy sentence (#476).
+
+### Fixed
+
+- **Android export/import worker race** — two headless test runtimes could drain a shared picker queue into the wrong state; the phone's poll now checks for a busy worker before draining, so a finished archive no longer leaves the status line blank until the next input. Export also skips symlinks so a link inside a vault cannot put bytes from outside it into an archive (#472).
 
 ## [0.17.3] - 2026-12-13
 
