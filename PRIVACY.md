@@ -10,17 +10,19 @@ We do not host your notes on a Muninn server.
 
 On a computer, Muninn stores your notes as Markdown files in a folder you choose. You can read them with any editor, copy them, or keep them in version control.
 
-On Android, notes live in the app's private storage on your phone. They are not a folder you can browse in the Files app. Uninstalling Muninn deletes that on-device vault. Android Auto Backup is off, so the system does not upload your notes.
+On Android, notes live in the app's private storage on your phone by default. They are not a folder you can browse in the Files app. Uninstalling Muninn deletes that on-device vault. Android Auto Backup is off, so the system does not upload your notes. You can instead choose a folder of your own, described next.
 
 ### Android optional folder vault
 
-A later Android update can store the notes in a folder you pick yourself, using Android's own folder picker. That is opt-in: the app-private vault remains the default, and this build does not offer the folder picker yet. When it is enabled, the following changes apply, and nothing else in this policy does:
+You can choose a folder of your own for the notes, using Android's own folder picker. That is opt-in: the app's private vault remains the default, and you can switch back at any time in Settings, Vaults. When you use it, the following changes apply, and nothing else in this policy does:
 
-- Muninn reads and writes your Markdown files in the folder you chose, so the files are visible to you in the Files app and to apps you give access to that folder.
-- Android gives Muninn a permission for that folder and remembers it across restarts. Muninn stores the folder's address, its display name, the app that provides it, the last permission state and the last time you opened it, in its settings file on the device.
+- Muninn reads and writes your Markdown files in the folder you chose, so the files are visible to you in the Files app and to apps you give access to that folder. Android grants Muninn access to that one folder, not to the rest of your storage.
+- Android gives Muninn a permission for that folder and remembers it across restarts. Muninn stores the folder's address, its display name, the app that provides it, the last permission state and the last time you opened it, in its settings file on the device. A note's unsaved recovery copy is stored inside the app's private storage, not in your folder, and is deleted with the app.
 - Removing the folder from Muninn releases that permission. It never deletes your files; they stay where they are until you delete them.
-- Android may withdraw the permission if the folder is moved or deleted. Muninn then asks you to choose the folder again and shows the notes as unavailable rather than guessing.
-- All other statements here still apply: no Muninn account, no upload of your notes to us, no automatic backup, and the same optional Drive, GitHub or Tailscale sync choices you make yourself. Sync is not offered for a picked folder in the first release of this feature.
+- Uninstalling Muninn does not delete a folder you picked. The app's permission goes with the uninstall, so a reinstall asks you to pick the folder again. The app's own private vault, by contrast, is deleted on uninstall.
+- Android may withdraw the permission if the folder is moved or deleted. Muninn then asks you to choose the folder again and shows the notes as unavailable rather than guessing. Tapping Refresh re-reads the folder and its permission.
+- A folder served by a cloud provider is not supported as a live vault. Google Drive is used through optional sync, not as a picked folder, and OneDrive is limited to import and export.
+- Sync is not offered for a picked folder in this release, because the sync engine needs a local path and atomic renames that Android's folder access does not provide. The Sync tab says so. All other statements here still apply: no Muninn account, no upload of your notes to us, no automatic backup, and the same optional Drive, GitHub or Tailscale sync choices you make yourself for app vaults.
 
 If you lock a note with its own password, its file is ciphertext on disk, in backups and in the
 connected sync store: Muninn uploads the envelope bytes and never the body. Muninn keeps only the

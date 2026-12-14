@@ -176,6 +176,47 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Le dossier reste dans Muninn. Lettres, chiffres, espaces et tirets conviennent."
         }
         Key::SettingsVaultsPrivateNewAction => "Créer le coffre",
+        Key::SettingsVaultsSafTitle => "Coffres de dossiers",
+        Key::SettingsVaultsSafCaption => {
+            "Dossiers choisis avec le sélecteur de dossiers d’Android. Muninn lit et écrit les fichiers Markdown à cet endroit, et Android conserve votre autorisation après un redémarrage."
+        }
+        Key::SettingsVaultsSafOpenAction => "Ouvrir le dossier",
+        Key::SettingsVaultsSafRefresh => "Actualiser",
+        Key::SettingsVaultsSafPicking => "En attente du sélecteur de dossiers d’Android.",
+        Key::SettingsVaultsSafEmpty => "Aucun dossier choisi pour le moment",
+        Key::SettingsVaultsSafUntitled => "Dossier",
+        Key::SettingsVaultsSafReadWrite => "Lecture et écriture",
+        Key::SettingsVaultsSafReadOnly => "Lecture seule",
+        Key::SettingsVaultsSafGrantLost => {
+            "Autorisation perdue. Choisissez le dossier de nouveau pour vous reconnecter."
+        }
+        Key::SettingsVaultsSafReconnect => "Se reconnecter",
+        Key::SettingsVaultsSafRemove => "Retirer",
+        Key::SettingsVaultsSafRemoveHint => {
+            "Retirer un dossier oublie seulement l’autorisation d’Android. Vos fichiers restent où ils sont."
+        }
+        Key::SettingsVaultsSafProviderDevice => "Stockage de l’appareil",
+        Key::SettingsVaultsSafProviderDownloads => "Téléchargements",
+        Key::SettingsVaultsSafPickerFailed => {
+            "Le sélecteur de dossiers d’Android ne s’est pas ouvert."
+        }
+        Key::SettingsVaultsSafLoading => "Android charge encore ce dossier. Réessayez.",
+        Key::SettingsVaultsSafGrantMissing => {
+            "Android n’a pas conservé l’autorisation pour ce dossier. Choisissez-le de nouveau."
+        }
+        Key::SettingsVaultsSafReconnectNeeded => {
+            "Muninn n’a plus l’autorisation pour ce dossier. Choisissez-le de nouveau pour vous reconnecter."
+        }
+        Key::SettingsVaultsSafOpenFailed => "Muninn n’a pas pu ouvrir ce dossier.",
+        Key::SettingsVaultsSafRefreshUnsaved => {
+            "Enregistrez la note ouverte avant d’actualiser le dossier."
+        }
+        Key::SettingsVaultsSafRestoreFailed => {
+            "Muninn n’a pas pu rouvrir votre coffre de dossier. Choisissez le dossier de nouveau dans Réglages, Coffres."
+        }
+        Key::SettingsVaultsSafAttachmentFailed => {
+            "Aucune application de cet appareil ne peut ouvrir cette pièce jointe."
+        }
         Key::SettingsEditorAutosaveTitle => "Délai de sauvegarde automatique",
         Key::SettingsEditorAutosaveCaption => {
             "Secondes d’inactivité avant l’enregistrement de la note ouverte."
@@ -485,6 +526,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::AndroidSyncDriveNote => {
             "Drive conserve un historique de validations géré par l’application dans les données privées de Muninn, pas dans un dossier visible. Connecter demande l’accès à Google Play services ; aucun jeton n’est affiché ni collé."
+        }
+        Key::AndroidSyncSafTitle => {
+            "La synchronisation Drive n’est pas disponible pour les coffres de dossiers"
+        }
+        Key::AndroidSyncSafBody => {
+            "La synchronisation fonctionne avec les coffres conservés dans Muninn. Revenez à un coffre de l’application dans Réglages, Coffres pour utiliser la synchronisation Drive. Un dossier choisi reste sur ce téléphone et n’est pas envoyé."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Le dossier de ce coffre ne peut pas être résolu en chemin canonique\u{a0}; il ne peut donc pas être lié à la synchronisation."

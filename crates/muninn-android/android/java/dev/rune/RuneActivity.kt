@@ -131,13 +131,16 @@ open class RuneActivity : Activity() {
         runCatching { MuninnAuthorization.install(this) }
         runeView = RuneView(this, nativeLibraryName())
         // Stage 4b: remember the application context and hand the SAF tree
-        // wrapper to the Rust bridge. Nothing opens a tree until the Vaults
-        // tab lands, but the Kotlin half must be installed before that slice's
-        // picker can ask for one. Installing after RuneView guarantees the
+        // wrapper to the Rust bridge. Stage 4c (#471): also give it a way to
+        // start `ACTION_OPEN_DOCUMENT_TREE`, so Settings › Vaults can open a
+        // folder the person owns. Installing after RuneView guarantees the
         // native library is loaded even when the Keystore handshake above
         // failed and skipped its own load; a missing bridge stays a caught
         // failure, never a crash before the first note is drawn.
-        runCatching { dev.muninn.SafVault.install(applicationContext) }
+        runCatching {
+            dev.muninn.SafVault.install(applicationContext)
+            dev.muninn.SafVault.attachTreePicker { intent -> launchTreePicker(intent) }
+        }
         // Two vsyncs: `nativeFrame` only queues the GPU work, so give the
         // compositor a beat before uncovering the surface. `onFirstFrame`
         // fires on the second drawn frame, not on a no-draw tick.
@@ -211,6 +214,21 @@ open class RuneActivity : Activity() {
     }
 
     /**
+     * Starts the Storage Access Framework folder dialog for
+     * `dev.muninn.SafVault` (#471). Returns false when no picker accepted the
+     * intent; the wrapper then reports the failure to Rust instead of leaving
+     * the Settings row waiting.
+     */
+    private fun launchTreePicker(intent: Intent): Boolean = try {
+        startActivityForResult(intent, REQUEST_CODE_TREE_PICK)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    /**
      * Token-free diagnostic for a bridge failure. Only the exception class is
      * logged: a message could in principle carry request material.
      */
@@ -229,6 +247,12 @@ open class RuneActivity : Activity() {
             .onFailure { logAuthorizationUnavailable(it) }
             .getOrDefault(false)
         if (authorizationHandled) {
+            return
+        }
+        if (requestCode == REQUEST_CODE_TREE_PICK) {
+            // #471: the folder picker's answer is validated (and its grant read
+            // back) in the wrapper, then queued for Rust's poll.
+            runCatching { dev.muninn.SafVault.onTreePickResult(resultCode, data) }
             return
         }
         if (requestCode == REQUEST_CODE_DOCUMENT_PICK) {
@@ -278,6 +302,9 @@ open class RuneActivity : Activity() {
             container.removeCallbacks(removeCoverFallback)
         }
         coverContainer = null
+        // #471: the launcher captures this activity; do not keep it alive past
+        // the view hierarchy it starts dialogs from.
+        runCatching { dev.muninn.SafVault.detachTreePicker() }
         runeViewOrNull()?.onDestroy()
         super.onDestroy()
     }
@@ -286,5 +313,6 @@ open class RuneActivity : Activity() {
         const val META_LIB_NAME: String = "dev.rune.lib_name"
         const val DEFAULT_LIB_NAME: String = "rune_app"
         private const val REQUEST_CODE_DOCUMENT_PICK: Int = 0x5255
+        private const val REQUEST_CODE_TREE_PICK: Int = 0x5257
     }
 }

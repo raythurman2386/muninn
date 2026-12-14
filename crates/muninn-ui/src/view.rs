@@ -25,6 +25,7 @@ use muninn_i18n::{
 use muninn_i18n::{login_item_error, tray_error, update_available};
 
 use crate::accent::AccentChoice;
+use crate::saf_vaults::SafVaultState;
 use crate::{
     BurnSpace, DeleteConfirm, Density, GraphEffectIntensity, GraphEffects, LanguageChoice,
     LockPromptKind, MenuTarget, Mode, PaletteItem, ReduceMotion, SettingsTab, State, ThemeMode,
@@ -1643,6 +1644,9 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
                 tab = tab
                     .child(app_private_vaults_section(s, k))
                     .child(app_private_new_vault_section(s, k));
+                if s.saf_vaults_available() {
+                    tab = tab.child(saf_vaults_section(s, k));
+                }
             }
         }
         VaultStorage::WebPrivate => {}
@@ -1812,6 +1816,193 @@ fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
             .on_press(|s: &mut State| s.submit_new_vault()),
     );
     settings_section(s, k, t(TextKey::SettingsVaultsNewAction), None, panel)
+}
+
+/// A phone host: the folders the person picked with Android's folder dialog.
+///
+/// Rows show the provider's own display name, the provider it came from and the
+/// live grant state. A lost grant offers **Reconnect** (the picker again), not a
+/// silent re-open: only Android can restore the permission. Refresh re-checks
+/// every grant and re-lists the open tree; Remove gives the grant back and
+/// never deletes a document. There is no path and no "Reveal" here, because a
+/// SAF tree has no local path.
+fn saf_vaults_section(s: &State, k: &Kit) -> El {
+    let mut list = col().key("settings-saf-vaults").w_full().gap(6.0);
+    let mut actions = row()
+        .key("settings-saf-actions")
+        .w_full()
+        .gap(8.0)
+        .center_y();
+    actions = actions.child(saf_button(
+        k,
+        "settings-saf-open",
+        TextKey::SettingsVaultsSafOpenAction,
+        |s: &mut State| {
+            s.pick_saf_vault();
+        },
+    ));
+    actions = actions.child(saf_button(
+        k,
+        "settings-saf-refresh",
+        TextKey::SettingsVaultsSafRefresh,
+        |s: &mut State| {
+            s.refresh_saf_vaults();
+        },
+    ));
+    if s.saf_picking() {
+        actions = actions.child(
+            text(t(TextKey::SettingsVaultsSafPicking))
+                .key("settings-saf-picking")
+                .font(caption(k))
+                .color(k.c.text_faint),
+        );
+    }
+    list = list.child(actions);
+    if s.saf_vaults().is_empty() {
+        list = list.child(
+            text(t(TextKey::SettingsVaultsSafEmpty))
+                .key("settings-saf-empty")
+                .font(caption(k))
+                .color(k.c.text_faint)
+                .padding(4.0),
+        );
+    } else {
+        for (index, vault) in s.saf_vaults().iter().enumerate() {
+            let state = s.saf_vault_state(vault);
+            let uri = vault.uri.clone();
+            let label = if vault.label.trim().is_empty() {
+                t(TextKey::SettingsVaultsSafUntitled).to_owned()
+            } else {
+                vault.label.clone()
+            };
+            let provider = saf_provider_label(&vault.provider);
+            let (grant_text, grant_colour) = match state {
+                SafVaultState::Open | SafVaultState::Ready if vault.can_write() => {
+                    (t(TextKey::SettingsVaultsSafReadWrite), k.c.text_muted)
+                }
+                SafVaultState::Open | SafVaultState::Ready => {
+                    (t(TextKey::SettingsVaultsSafReadOnly), k.c.text_muted)
+                }
+                SafVaultState::GrantLost => (t(TextKey::SettingsVaultsSafGrantLost), k.c.danger.fg),
+            };
+            let mut meta = col().gap(1.0).w_full();
+            if !provider.is_empty() {
+                meta = meta.child(
+                    text(provider)
+                        .font(caption(k))
+                        .color(k.c.text_faint)
+                        .truncate(),
+                );
+            }
+            meta = meta.child(
+                text(grant_text)
+                    .font(caption(k))
+                    .color(grant_colour)
+                    .wrap()
+                    .w_full(),
+            );
+            let mut row = row()
+                .key(format!("settings-saf-vault-{index}"))
+                .w_full()
+                .px(8.0)
+                .py(4.0)
+                .radius(k.radius.md)
+                .center_y()
+                .gap(8.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(1.0)
+                        .child(
+                            text(label)
+                                .key(format!("settings-saf-vault-{index}-label"))
+                                .font(k.ty.ui_compact)
+                                .color(k.c.text_base)
+                                .truncate(),
+                        )
+                        .child(meta),
+                );
+            let reconnect = uri.clone();
+            let remove = uri.clone();
+            match state {
+                SafVaultState::Open => {
+                    row = row.child(
+                        text(t(TextKey::SettingsVaultsPrivateCurrent))
+                            .key(format!("settings-saf-vault-{index}-current"))
+                            .font(caption(k))
+                            .color(k.c.text_muted),
+                    );
+                }
+                SafVaultState::Ready => {
+                    row = row.child(saf_button(
+                        k,
+                        &format!("settings-saf-vault-{index}-open"),
+                        TextKey::SettingsVaultsSafOpenAction,
+                        move |s: &mut State| {
+                            s.open_saf_vault(&reconnect);
+                        },
+                    ));
+                }
+                SafVaultState::GrantLost => {
+                    row = row.child(saf_button(
+                        k,
+                        &format!("settings-saf-vault-{index}-reconnect"),
+                        TextKey::SettingsVaultsSafReconnect,
+                        move |s: &mut State| {
+                            s.pick_saf_vault();
+                        },
+                    ));
+                }
+            }
+            row = row.child(saf_button(
+                k,
+                &format!("settings-saf-vault-{index}-remove"),
+                TextKey::SettingsVaultsSafRemove,
+                move |s: &mut State| {
+                    s.remove_saf_vault(&remove);
+                },
+            ));
+            list = list.child(row);
+        }
+    }
+    list = list.child(
+        text(t(TextKey::SettingsVaultsSafRemoveHint))
+            .key("settings-saf-remove-hint")
+            .font(caption(k))
+            .color(k.c.text_faint)
+            .wrap()
+            .w_full(),
+    );
+    settings_section(
+        s,
+        k,
+        t(TextKey::SettingsVaultsSafTitle),
+        Some(t(TextKey::SettingsVaultsSafCaption)),
+        list,
+    )
+}
+
+/// A small text action inside a folder-vault row.
+fn saf_button(k: &Kit, key: &str, label: TextKey, on_press: impl Fn(&mut State) + 'static) -> El {
+    pressable(k, key.to_owned())
+        .px(8.0)
+        .py(3.0)
+        .fill(k.c.layer_03)
+        .child(text(t(label)).font(caption(k)).color(k.c.text_base))
+        .on_press(on_press)
+}
+
+/// The friendly name of a document provider, or its authority when it is not
+/// one of the two Android ships. The authority is provider data, not copy, so
+/// showing it unchanged is honest rather than a catalogue gap.
+fn saf_provider_label(provider: &str) -> String {
+    if provider.contains("externalstorage") {
+        t(TextKey::SettingsVaultsSafProviderDevice).to_owned()
+    } else if provider.contains("downloads") {
+        t(TextKey::SettingsVaultsSafProviderDownloads).to_owned()
+    } else {
+        provider.to_owned()
+    }
 }
 
 /// Editor tab: autosave delay and the default note template.
@@ -2637,6 +2828,18 @@ fn settings_sync_tab(s: &State, k: &Kit) -> El {
 /// `android_sync` hooks.
 #[cfg(all(feature = "android-sync", any(test, not(feature = "native"))))]
 fn android_sync_section(s: &State, k: &Kit) -> El {
+    // #471: the sync engine needs POSIX rename and a local path, so a folder
+    // vault cannot be synced. Say so instead of drawing a Connect button that
+    // would fail after sign-in.
+    if s.is_saf_vault() {
+        return settings_card(s, k)
+            .key("settings-sync-saf")
+            .child(settings_heading(
+                k,
+                t(TextKey::AndroidSyncSafTitle),
+                Some(t(TextKey::AndroidSyncSafBody)),
+            ));
+    }
     settings_card(s, k)
         .key("settings-sync-android")
         .child(settings_heading(k, t(TextKey::SyncProviderDriveName), None))
@@ -3187,7 +3390,12 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
             if !locked {
                 items.push((t(TextKey::MenuOpenExternally), "open_external"));
             }
-            items.push((t(TextKey::MenuReveal), "reveal"));
+            // #471: only a host with a file manager can reveal a note, and a
+            // SAF tree has no local path at all. The phone and the browser do
+            // not offer a row that can only fail.
+            if cfg!(feature = "native") {
+                items.push((t(TextKey::MenuReveal), "reveal"));
+            }
             items.push(if unlock {
                 (t(TextKey::MenuUnlockNote), "unlock")
             } else {

@@ -1,11 +1,15 @@
 package dev.muninn
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.ContentResolver
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.DocumentsContract
@@ -31,11 +35,14 @@ import java.io.InputStream
  * ## Grants
  *
  * [install] remembers the `applicationContext` and hands this singleton to the
- * Rust bridge. [openTree] takes a persistable read/write grant when the person
- * picked the tree; the grant survives a relaunch, and [grantStatus] reports it
- * so Settings can offer **Reconnect** when Android has dropped it (a moved or
- * deleted folder is the common cause). [release] gives the grant back and never
- * deletes a file.
+ * Rust bridge; [attachTreePicker] gives it the activity's launcher, and
+ * [pickTree]/[onTreePickResult] are the `ACTION_OPEN_DOCUMENT_TREE` round trip.
+ * [openTree] takes a persistable read/write grant when the person picked the
+ * tree; the grant survives a relaunch, and [grantStatus] reports it so Settings
+ * can offer **Reconnect** when Android has dropped it (a moved or deleted
+ * folder is the common cause). [release] gives the grant back and never deletes
+ * a file, and [viewDocument] hands one note or image to another app with a
+ * temporary read grant.
  *
  * ## Threads and process death
  *
@@ -85,6 +92,39 @@ object SafVault {
     private external fun nativeInstall(bridge: Any): Boolean
 
     /**
+     * JNI: deliver one folder-picker outcome.
+     *
+     * [state] is [PICK_PICKED], [PICK_CANCELLED], [PICK_LOADING] or
+     * [PICK_ERROR]. Rust keeps the strings (it owns the caps) and the poll loop
+     * answers the waiting Settings surface. Null strings are fields the outcome
+     * does not carry.
+     */
+    private external fun nativeTreePickResult(
+        state: Int,
+        uri: String?,
+        label: String?,
+        provider: String?,
+        grant: Int,
+        error: String?,
+    )
+
+    /**
+     * Launches `ACTION_OPEN_DOCUMENT_TREE` for this process. The activity
+     * installs it before the first frame; a process without an activity (a
+     * worker) reports "picker unavailable" instead of crashing.
+     */
+    @Volatile
+    private var treePicker: ((Intent) -> Boolean)? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Picker outcome codes; mirrored in `muninn-android-saf`'s `decode_pick`. */
+    private const val PICK_PICKED = 0
+    private const val PICK_CANCELLED = 1
+    private const val PICK_LOADING = 2
+    private const val PICK_ERROR = 3
+
+    /**
      * Called once per process by the activity. Safe to repeat: Rust keeps the
      * first bridge and reports success.
      */
@@ -96,6 +136,188 @@ object SafVault {
             // Log the failure instead of leaving an unexplained empty UI.
             Log.e("Muninn", "the SAF bridge install failed; folder vaults are unavailable")
         }
+    }
+
+    /**
+     * Give the singleton a way to start the folder dialog from the activity.
+     *
+     * [launch] must start `ACTION_OPEN_DOCUMENT_TREE` for its activity result
+     * and return false when no picker activity accepted it. It is called on the
+     * main thread. The activity calls [onTreePickResult] from `onActivityResult`.
+     */
+    fun attachTreePicker(launch: (Intent) -> Boolean) {
+        treePicker = launch
+    }
+
+    /** Drop the activity launcher when the activity goes away. */
+    fun detachTreePicker() {
+        treePicker = null
+    }
+
+    /**
+     * JNI (`pickTree`): start the folder dialog.
+     *
+     * Returns whether a launch was posted. The answer is asynchronous: the
+     * activity result reaches [onTreePickResult] and then Rust's queue, which
+     * the app's poll drains. A missing launcher is reported through that queue
+     * so the Settings surface says why nothing happened.
+     */
+    fun pickTree(): Boolean {
+        val launch = treePicker ?: return false
+        // The intent is built here, on the Rust UI thread, which is the Android
+        // UI thread; the launch itself is posted so an activity transition can
+        // never run inside a frame callback.
+        mainHandler.post {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            }
+            val started = try {
+                launch(intent)
+            } catch (_: ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (!started) {
+                deliver(PICK_ERROR, error = "no Android folder picker activity is available")
+            }
+        }
+        return true
+    }
+
+    /**
+     * The activity's `ACTION_OPEN_DOCUMENT_TREE` result.
+     *
+     * [resultCode] is the activity result; [data] is null on cancellation.
+     * A cancelled dialog reports [PICK_CANCELLED], `EXTRA_LOADING` reports
+     * [PICK_LOADING], and a provider that kept no persistable read grant is
+     * [PICK_ERROR]: a descriptor that dies at the next relaunch is worse than
+     * "choose the folder again".
+     */
+    fun onTreePickResult(resultCode: Int, data: Intent?) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            deliver(PICK_CANCELLED)
+            return
+        }
+        if (data.getBooleanExtra(DocumentsContract.EXTRA_LOADING, false)) {
+            deliver(PICK_LOADING)
+            return
+        }
+        val uri = data.data
+        if (uri == null) {
+            deliver(PICK_CANCELLED)
+            return
+        }
+        if (!DocumentsContract.isTreeUri(uri)) {
+            deliver(PICK_ERROR, error = "Android returned a document, not a folder")
+            return
+        }
+        val context = installedContext
+        if (context == null) {
+            deliver(PICK_ERROR, error = "SafVault.install was not called before the picker")
+            return
+        }
+        try {
+            val bits = takePersistable(context, uri)
+            if ((bits and GRANT_READ) == 0) {
+                deliver(
+                    PICK_ERROR,
+                    error = "Android did not persist the folder grant; choose the folder again",
+                )
+                return
+            }
+            deliver(
+                PICK_PICKED,
+                uri = uri.toString(),
+                label = labelFor(context, uri),
+                provider = uri.authority ?: "",
+                grant = bits,
+            )
+        } catch (e: SecurityException) {
+            deliver(PICK_ERROR, error = e.message ?: "the folder grant was refused")
+        } catch (e: RuntimeException) {
+            deliver(PICK_ERROR, error = e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Hand one document to another app with `ACTION_VIEW`.
+     *
+     * A SAF tree has no local path, so this is the attachment path: the
+     * provider's document URI with a temporary read grant. Returns false when
+     * no app accepted it.
+     */
+    fun viewDocument(treeUri: String, docId: String): Boolean {
+        val context = installedContext ?: return false
+        val tree = Uri.parse(treeUri)
+        if (!DocumentsContract.isTreeUri(tree)) {
+            return false
+        }
+        val document = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+        val mime = mimeOf(context, document) ?: "*/*"
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(document, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    /** The folder's display name, or its last URI segment when the provider has none. */
+    private fun labelFor(context: Context, uri: Uri): String = try {
+        val document = DocumentsContract.buildDocumentUriUsingTree(
+            uri,
+            DocumentsContract.getTreeDocumentId(uri),
+        )
+        context.contentResolver.query(
+            document,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+        } ?: uri.lastPathSegment ?: ""
+    } catch (_: RuntimeException) {
+        uri.lastPathSegment ?: ""
+    }
+
+    /** One document's provider MIME type, if it reports one. */
+    private fun mimeOf(context: Context, document: Uri): String? = try {
+        context.contentResolver.query(
+            document,
+            arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+        }
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    /** Queue one outcome for Rust; the app's poll drains it. */
+    private fun deliver(
+        state: Int,
+        uri: String? = null,
+        label: String? = null,
+        provider: String? = null,
+        grant: Int = 0,
+        error: String? = null,
+    ) {
+        nativeTreePickResult(state, uri, label, provider, grant, error)
     }
 
     /**
@@ -133,23 +355,6 @@ object SafVault {
             uri,
             DocumentsContract.getTreeDocumentId(uri),
         )
-    }
-
-    /**
-     * The `ACTION_OPEN_DOCUMENT_TREE` result, validated.
-     *
-     * `EXTRA_LOADING` means DocumentsUI is still materialising the folder; the
-     * provider cannot list it yet, so the picker slice reports "try again"
-     * rather than opening a half-visible tree. A cancelled picker returns
-     * `null`.
-     */
-    @Suppress("unused") // Used by the tree picker in the settings slice.
-    fun openFromResult(result: Intent, persist: Boolean): Tree? {
-        if (result.getBooleanExtra(DocumentsContract.EXTRA_LOADING, false)) {
-            throw IllegalStateException("Android is still loading the chosen folder; try again")
-        }
-        val uri = result.data ?: return null
-        return openTree(uri.toString(), persist)
     }
 
     /** [GRANT_READ] / [GRANT_WRITE] bits for a persisted tree, or zero. */

@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
@@ -438,4 +439,153 @@ fn phone_vaults_tab_lists_switches_and_creates_app_private_vaults() {
         4,
         "no vault was added"
     );
+}
+
+// ---- #471: Android folder vaults in Settings › Vaults ----------------------
+
+fn saf_grant(uri: &str) -> u32 {
+    if uri.contains("lost") {
+        0
+    } else {
+        muninn_ui::SAF_GRANT_READ | muninn_ui::SAF_GRANT_WRITE
+    }
+}
+
+fn saf_pick() -> Result<(), String> {
+    Ok(())
+}
+
+fn saf_open(
+    _uri: &str,
+    _persist: bool,
+) -> Result<Arc<dyn muninn_core::VaultStore>, muninn_ui::SafOpenError> {
+    Err(muninn_ui::SafOpenError::Grant)
+}
+
+fn saf_release(_uri: &str) -> bool {
+    true
+}
+
+fn saf_root_of(uri: &str) -> PathBuf {
+    PathBuf::from(format!("/android-saf/{}", uri.len()))
+}
+
+fn saf_invalidate(_root: &std::path::Path) -> bool {
+    true
+}
+
+fn saf_view(_root: &std::path::Path, _path: &std::path::Path) -> bool {
+    true
+}
+
+/// The folder section lists both kinds of phone vault, says which grant is
+/// live, and offers Reconnect instead of a silent open for a lost one.
+#[test]
+fn phone_vaults_tab_lists_folder_vaults_with_grant_state_and_actions() {
+    let base = unique_dir("saf-vaults-tab");
+    let default = base.join("files/Muninn");
+    let parent = base.join("files/vaults");
+    for dir in [&default, &parent] {
+        fs::create_dir_all(dir).expect("vault folder");
+        fs::write(dir.join("Note.md"), "# Note\n").expect("note");
+    }
+    let config = base.join("config");
+    fs::create_dir_all(config.join("muninn")).expect("config root");
+    let state_home = base.join("state");
+    fs::create_dir_all(&state_home).expect("state root");
+    let settings = Settings {
+        last_vault: Some(default.clone()),
+        saf_vaults: vec![
+            muninn_ui::SafVault {
+                uri: "content://com.android.externalstorage.documents/tree/primary%3Alost"
+                    .to_owned(),
+                label: "Lost notes".to_owned(),
+                provider: "com.android.externalstorage.documents".to_owned(),
+                grant: 0,
+                last_opened: Some(1),
+            },
+            muninn_ui::SafVault {
+                uri: "content://com.android.externalstorage.documents/tree/primary%3AMuninn"
+                    .to_owned(),
+                label: "Muninn folder".to_owned(),
+                provider: "com.android.externalstorage.documents".to_owned(),
+                grant: muninn_ui::SAF_GRANT_READ | muninn_ui::SAF_GRANT_WRITE,
+                last_opened: Some(2),
+            },
+        ],
+        ..Settings::default()
+    };
+    let mut state = State::with_settings(default.clone(), state_home, config, settings);
+    state.install_app_private_vaults(AppPrivateVaults::new(default, parent));
+    state.install_saf_vault_surface();
+    muninn_ui::saf_vaults::install(muninn_ui::SafVaultHooks {
+        pick: saf_pick,
+        open: saf_open,
+        grant: saf_grant,
+        release: saf_release,
+        root_of: saf_root_of,
+        invalidate: saf_invalidate,
+        view: saf_view,
+    });
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    open_settings(&mut rt);
+
+    assert!(
+        rt.find("settings-saf-vaults").is_some(),
+        "the phone lists folder vaults beside the app-private ones"
+    );
+    assert!(rt.find("settings-saf-open").is_some(), "Open folder");
+    assert!(rt.find("settings-saf-refresh").is_some(), "Refresh");
+    assert!(rt.find("settings-saf-vault-0").is_some());
+    assert!(rt.find("settings-saf-vault-1").is_some());
+    assert!(
+        rt.find("settings-saf-vault-0-reconnect").is_some(),
+        "a lost grant offers Reconnect"
+    );
+    assert!(
+        rt.find("settings-saf-vault-1-open").is_some(),
+        "a live grant offers Open"
+    );
+    assert!(
+        rt.find("settings-saf-vault-1-reconnect").is_none(),
+        "a live grant does not ask to reconnect"
+    );
+    assert!(rt.find("settings-saf-vault-0-remove").is_some());
+    assert!(
+        rt.find("settings-saf-remove-hint").is_some(),
+        "Remove says it never deletes files"
+    );
+
+    let texts: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect();
+    for needle in [
+        "Device storage",
+        "Lost notes",
+        "Muninn folder",
+        "Permission lost",
+    ] {
+        assert!(
+            texts.iter().any(|text| text.contains(needle)),
+            "the row is missing {needle}: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|text| text.contains("Read and write")),
+        "the live grant state is drawn: {texts:?}"
+    );
+
+    // Reconnect is the picker, with the waiting state visible.
+    click(&mut rt, "settings-saf-vault-0-reconnect");
+    assert!(rt.state.saf_picking());
+    assert!(
+        rt.find("settings-saf-picking").is_some(),
+        "the row says the system picker is open"
+    );
+    muninn_ui::saf_vaults::uninstall_for_tests();
 }

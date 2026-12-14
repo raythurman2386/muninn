@@ -1064,6 +1064,21 @@ pub struct State {
     pub vault_field: TextEdit,
     /// #469: the phone host's app-private vault layout, if this build has one.
     app_private_vaults: Option<AppPrivateVaults>,
+    /// #471: the tree URI of the open vault when the open vault is an Android
+    /// folder vault. `None` for the desktop, the browser and the app-private
+    /// phone vaults.
+    pub saf_open: Option<String>,
+    /// #471: a folder picker is waiting for its activity result. Ignored second
+    /// requests and cleared by the host's outcome.
+    pub(crate) saf_picking: bool,
+    /// #471: draw the folder-vault surface on this state. Only a host that
+    /// registered [`SafVaultHooks`](crate::SafVaultHooks) sets it, so a desktop,
+    /// web or unrelated test state never draws rows it cannot drive.
+    pub(crate) saf_surface: bool,
+    /// #471: the tree URI a switch in flight is installing. The adopt tail
+    /// reads it, so a folder-vault switch fills [`State::saf_open`] and keeps a
+    /// synthetic root out of `recent_vaults`.
+    pub(crate) pending_saf: Option<String>,
     /// X-01: append-only session log (`$XDG_STATE_HOME/muninn/session.log`).
     pub(crate) log_path: PathBuf,
     /// X-01: `--trace-autosave` logs every autosave tick as well as the normal events.
@@ -1495,6 +1510,10 @@ impl State {
             palette_focus: (false, false),
             vault_field: TextEdit::new(""),
             app_private_vaults: None,
+            saf_open: None,
+            saf_picking: false,
+            saf_surface: false,
+            pending_saf: None,
             log_path,
             trace: false,
             reduced_motion_env,
@@ -2574,8 +2593,17 @@ impl State {
         self.lock_sessions.clear();
         self.lock_revs = LockRevs::at(&self.state_home, &self.vault.root);
         self.sweep_locked_recovery();
+        // #471: the switch in flight may be installing an Android folder
+        // vault. Its synthetic root is the durable identity `last_vault` keeps
+        // for the next launch, but it is not a local folder, so it stays out of
+        // the recent-vault path list. Any other switch clears the folder-vault
+        // marker.
+        let saf = self.pending_saf.take();
+        self.saf_open = saf.clone();
         let root = self.vault.root.clone();
-        self.settings.push_recent(&root);
+        if saf.is_none() {
+            self.settings.push_recent(&root);
+        }
         self.settings.last_vault = Some(root);
         self.settings.selected_rel = None;
         // Boards belong to the vault: drop the old one's list, pick,
@@ -6459,7 +6487,12 @@ impl State {
             self.focus_editor();
         }
         let root = self.vault.root.clone();
-        self.settings.push_recent(&root);
+        // #471: an Android folder vault's root is a synthetic tree identity,
+        // not a local folder; Refresh re-indexes through it, and it must not
+        // enter the recent-vault path list.
+        if self.saf_open.is_none() {
+            self.settings.push_recent(&root);
+        }
         self.settings.last_vault = Some(root);
         self.save_settings();
         self.refresh_watch();
@@ -7741,6 +7774,16 @@ impl State {
             self.error = Some(attachment_not_in_vault(target));
             return false;
         };
+        // #471: a SAF tree has no local path, so the file manager and the
+        // desktop opener cannot reach it. The host hands the provider's
+        // document URI to `ACTION_VIEW` instead.
+        if self.is_saf_vault() {
+            if crate::saf_vaults::view_attachment(&self.vault.root, &path) {
+                return true;
+            }
+            self.error = Some(t(TextKey::SettingsVaultsSafAttachmentFailed).to_owned());
+            return false;
+        }
         self.open_externally(&path)
     }
 

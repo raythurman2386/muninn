@@ -169,6 +169,47 @@ pub(crate) fn text(key: Key) -> &'static str {
             "La carpeta permanece dentro de Muninn. Letras, números, espacios y guiones son válidos."
         }
         Key::SettingsVaultsPrivateNewAction => "Crear bóveda",
+        Key::SettingsVaultsSafTitle => "Bóvedas de carpetas",
+        Key::SettingsVaultsSafCaption => {
+            "Carpetas que eligió con el selector de carpetas de Android. Muninn lee y escribe los archivos Markdown allí, y Android conserva su permiso entre reinicios."
+        }
+        Key::SettingsVaultsSafOpenAction => "Abrir carpeta",
+        Key::SettingsVaultsSafRefresh => "Actualizar",
+        Key::SettingsVaultsSafPicking => "Esperando al selector de carpetas de Android.",
+        Key::SettingsVaultsSafEmpty => "Aún no hay carpetas elegidas",
+        Key::SettingsVaultsSafUntitled => "Carpeta",
+        Key::SettingsVaultsSafReadWrite => "Lectura y escritura",
+        Key::SettingsVaultsSafReadOnly => "Solo lectura",
+        Key::SettingsVaultsSafGrantLost => {
+            "Permiso perdido. Elija la carpeta de nuevo para reconectar."
+        }
+        Key::SettingsVaultsSafReconnect => "Reconectar",
+        Key::SettingsVaultsSafRemove => "Quitar",
+        Key::SettingsVaultsSafRemoveHint => {
+            "Quitar una carpeta solo olvida el permiso de Android. Sus archivos se quedan donde están."
+        }
+        Key::SettingsVaultsSafProviderDevice => "Almacenamiento del dispositivo",
+        Key::SettingsVaultsSafProviderDownloads => "Descargas",
+        Key::SettingsVaultsSafPickerFailed => "El selector de carpetas de Android no se abrió.",
+        Key::SettingsVaultsSafLoading => {
+            "Android todavía está cargando esa carpeta. Inténtelo de nuevo."
+        }
+        Key::SettingsVaultsSafGrantMissing => {
+            "Android no conservó el permiso para esa carpeta. Elíjala de nuevo."
+        }
+        Key::SettingsVaultsSafReconnectNeeded => {
+            "Muninn ya no tiene permiso para esa carpeta. Elíjala de nuevo para reconectar."
+        }
+        Key::SettingsVaultsSafOpenFailed => "Muninn no pudo abrir esa carpeta.",
+        Key::SettingsVaultsSafRefreshUnsaved => {
+            "Guarde la nota abierta antes de actualizar la carpeta."
+        }
+        Key::SettingsVaultsSafRestoreFailed => {
+            "Muninn no pudo reabrir su bóveda de carpeta. Elija la carpeta de nuevo en Ajustes, Bóvedas."
+        }
+        Key::SettingsVaultsSafAttachmentFailed => {
+            "Ninguna aplicación de este dispositivo puede abrir ese adjunto."
+        }
         Key::SettingsEditorAutosaveTitle => "Retardo del guardado automático",
         Key::SettingsEditorAutosaveCaption => {
             "Segundos de inactividad antes de guardar la nota abierta."
@@ -476,6 +517,12 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::AndroidSyncDriveNote => {
             "Drive guarda un historial de confirmaciones gestionado por la app en los datos privados de Muninn, no en una carpeta visible. Conectar pide acceso a Google Play services; no se muestra ni se pega ningún token."
+        }
+        Key::AndroidSyncSafTitle => {
+            "La sincronización con Drive no está disponible para bóvedas de carpetas"
+        }
+        Key::AndroidSyncSafBody => {
+            "La sincronización funciona con bóvedas guardadas dentro de Muninn. Vuelva a una bóveda de la aplicación en Ajustes, Bóvedas para usar la sincronización con Drive. Una carpeta elegida se queda en este teléfono y no se sube."
         }
         Key::SyncErrorVaultNotCanonical => {
             "Esta carpeta de bóveda no se puede canonicalizar, así que no se puede vincular."

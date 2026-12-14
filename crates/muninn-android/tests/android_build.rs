@@ -255,12 +255,47 @@ fn saf_bridge_wire_rows_match_the_rust_reader() {
         ("openTree", "fun openTree("),
         ("grantStatus", "fun grantStatus("),
         ("release", "fun release("),
+        // #471: the folder picker and attachment viewer. The JNI call name and
+        // the Kotlin function are one pair, like the store methods above.
+        ("pickTree", "fun pickTree("),
+        ("viewDocument", "fun viewDocument("),
     ] {
         assert!(
             jni.contains(&format!("\"{called}\"")),
             "jni.rs lost {called}"
         );
         assert!(saf.contains(kotlin), "SafVault.kt lost {kotlin}");
+    }
+
+    // #471: the picker answer crosses back through one JNI entry point, and the
+    // activity routes `ACTION_OPEN_DOCUMENT_TREE` results to it.
+    assert!(
+        jni.contains("Java_dev_muninn_SafVault_nativeTreePickResult"),
+        "the picker-result entry point must stay exported"
+    );
+    for needle in [
+        "nativeTreePickResult(",
+        "fun onTreePickResult(",
+        "ACTION_OPEN_DOCUMENT_TREE",
+        "DocumentsContract.EXTRA_LOADING",
+        "takePersistable(context, uri)",
+        "Activity.RESULT_OK",
+    ] {
+        assert!(saf.contains(needle), "SafVault.kt is missing {needle}");
+    }
+    let activity =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
+            .expect("RuneActivity.kt");
+    for needle in [
+        "SafVault.attachTreePicker",
+        "ACTION_OPEN_DOCUMENT_TREE",
+        "REQUEST_CODE_TREE_PICK",
+        "SafVault.onTreePickResult",
+    ] {
+        assert!(
+            activity.contains(needle),
+            "RuneActivity.kt is missing {needle}"
+        );
     }
 
     // The safety fixes this slice depends on.
@@ -291,6 +326,14 @@ fn saf_bridge_wire_rows_match_the_rust_reader() {
     assert!(
         saf.contains("(persisted and GRANT_READ) == 0"),
         "openTree must refuse success without a persisted grant"
+    );
+
+    // The build refuses an APK whose cdylib dropped the new picker entry point.
+    let script = std::fs::read_to_string(crate_root.join("../../scripts/android-build.sh"))
+        .expect("scripts/android-build.sh");
+    assert!(
+        script.contains("Java_dev_muninn_SafVault_nativeTreePickResult"),
+        "android-build.sh must require the picker-result symbol"
     );
 
     // The caps are mirrored constants, so neither half can silently grow them.

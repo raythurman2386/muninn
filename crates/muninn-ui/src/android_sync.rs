@@ -313,6 +313,10 @@ impl State {
         // Every guard below returns before a new attempt starts; none may leave
         // a raw detail from an earlier failure under the new status line.
         self.android_sync.sign_in_detail = None;
+        if let Some(refusal) = self.saf_sync_refusal() {
+            self.android_sync.status = refusal;
+            return;
+        }
         let Some(hooks) = hooks() else {
             self.android_sync.status = t(TextKey::SyncWebErrorUnavailable).to_owned();
             return;
@@ -534,7 +538,20 @@ impl State {
     /// Resolve the hooks, binding, token and transport a run needs. Every
     /// failure becomes the status line, so [`Self::android_sync_now`] only
     /// starts the worker.
+    /// The catalogued refusal when the open vault is an Android folder vault.
+    ///
+    /// The sync engine assumes POSIX rename and a local path, so a SAF tree is
+    /// refused before any sign-in or worker starts. The Sync tab draws the same
+    /// explanation instead of a Connect button.
+    fn saf_sync_refusal(&self) -> Option<String> {
+        self.is_saf_vault()
+            .then(|| t(TextKey::AndroidSyncSafBody).to_owned())
+    }
+
     fn prepare_android_sync(&self) -> Result<PreparedAndroidSync, String> {
+        if let Some(refusal) = self.saf_sync_refusal() {
+            return Err(refusal);
+        }
         let hooks = hooks().ok_or_else(|| t(TextKey::SyncWebErrorUnavailable).to_owned())?;
         let credentials = hooks.credentials.clone().ok_or_else(|| {
             sync_credentials_unavailable("the Android Keystore key is unavailable; sign in again")

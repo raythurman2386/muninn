@@ -154,14 +154,16 @@ fn saf_vaults_json(vaults: &[SafVault]) -> Value {
 /// Load the stored SAF descriptors, dropping anything that is not a
 /// `content://` tree, duplicate URIs, and entries past [`SAF_VAULTS_MAX`].
 ///
-/// The load path has no way to release an Android grant: a file with more than
-/// [`SAF_VAULTS_MAX`] entries (hand-edited or written by an older build) drops
-/// the tail here without releasing it. Only [`Settings::remember_saf_vault`]
-/// hands evictions back, so the picker slice should also reconcile the load
-/// path when it wires grant release.
-fn load_saf_vaults(value: Option<&Value>) -> Vec<SafVault> {
+/// A file with more than [`SAF_VAULTS_MAX`] entries (hand-edited, or written by
+/// a build that knew a larger cap) is not truncated silently: the tail comes
+/// back as the second value so [`Settings::saf_vaults_overflow`] can hand it to
+/// the host, which releases each Android grant once its bridge is installed
+/// ([`State::release_saf_overflow`](crate::State::release_saf_overflow)).
+/// Loading is a pure settings-file operation with no Android call, so the
+/// release cannot happen here.
+fn load_saf_vaults(value: Option<&Value>) -> (Vec<SafVault>, Vec<SafVault>) {
     let Some(items) = value.and_then(Value::as_array) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut vaults: Vec<SafVault> = Vec::new();
     for item in items {
@@ -171,8 +173,12 @@ fn load_saf_vaults(value: Option<&Value>) -> Vec<SafVault> {
             vaults.push(vault);
         }
     }
-    vaults.truncate(SAF_VAULTS_MAX);
-    vaults
+    let overflow = if vaults.len() > SAF_VAULTS_MAX {
+        vaults.split_off(SAF_VAULTS_MAX)
+    } else {
+        Vec::new()
+    };
+    (vaults, overflow)
 }
 
 /// Longest default note template kept, in characters. The Settings page and
@@ -912,9 +918,15 @@ pub struct Settings {
     pub recent_vaults: Vec<PathBuf>,
     /// Android SAF tree vaults the person has chosen, newest first, capped at
     /// [`SAF_VAULTS_MAX`]. Android only: a descriptor is a persisted URI grant,
-    /// not a path, so it never enters `last_vault` or `recent_vaults`, which
-    /// remain the app-private folder's path contract.
+    /// not a path. The synthetic root of the open tree is written to
+    /// `last_vault` so a relaunch can restore it, but it is never a local
+    /// folder path and it never enters `recent_vaults`.
     pub saf_vaults: Vec<SafVault>,
+    /// SAF descriptors a loaded file held past [`SAF_VAULTS_MAX`], oldest
+    /// first. Never serialised: the host releases each one's Android grant and
+    /// the next save rewrites the file without them. Empty on every path that
+    /// did not load an over-long list.
+    pub saf_vaults_overflow: Vec<SafVault>,
     /// Markdown inserted at the top of each new note, exactly as typed (a
     /// missing trailing newline is added when the note is created). Empty —
     /// the default — keeps the original heading-only note body. Clamped to
@@ -1009,6 +1021,7 @@ impl Default for Settings {
             autosave_delay: DEFAULT_AUTOSAVE_DELAY,
             recent_vaults: Vec::new(),
             saf_vaults: Vec::new(),
+            saf_vaults_overflow: Vec::new(),
             note_template: String::new(),
             sync: SyncPrefs::default(),
             reduce_motion: ReduceMotion::System,
@@ -1178,7 +1191,7 @@ impl Settings {
     /// Returns the descriptors the [`SAF_VAULTS_MAX`] cap dropped, oldest
     /// first. Each one is a persisted Android grant: the caller must release
     /// them (with `muninn_android_saf::release_tree`) or the grant outlives the
-    /// descriptor. No host calls this yet; the picker slice owns that loop.
+    /// descriptor.
     #[must_use = "release the evicted tree grants with release_tree"]
     pub fn remember_saf_vault(&mut self, vault: SafVault) -> Vec<SafVault> {
         if !vault.uri.starts_with("content://") {
@@ -1242,7 +1255,9 @@ impl Settings {
             }
             settings.recent_vaults.truncate(RECENT_VAULTS_MAX);
         }
-        settings.saf_vaults = load_saf_vaults(value.get("saf_vaults"));
+        let (saf_vaults, saf_vaults_overflow) = load_saf_vaults(value.get("saf_vaults"));
+        settings.saf_vaults = saf_vaults;
+        settings.saf_vaults_overflow = saf_vaults_overflow;
         settings.note_template = value
             .get("note_template")
             .and_then(Value::as_str)
@@ -1506,6 +1521,7 @@ mod tests {
                 grant: SAF_GRANT_READ | SAF_GRANT_WRITE,
                 last_opened: Some(1_700_000_000),
             }],
+            saf_vaults_overflow: Vec::new(),
             note_template: "---\ntags: []\n---".to_owned(),
             sync: SyncPrefs::default(),
             reduce_motion: ReduceMotion::On,
@@ -1996,6 +2012,46 @@ mod tests {
         // A promotion under the cap evicts nothing.
         let older = settings.saf_vaults[3].clone();
         assert!(settings.remember_saf_vault(older).is_empty());
+    }
+
+    #[test]
+    fn a_file_past_the_cap_keeps_the_tail_for_grant_release() {
+        // A hand-edited file (or one written by a build with a larger cap) must
+        // not lose the drop-on-load grants silently: the tail is kept for the
+        // host to release once its Android bridge is installed.
+        let mut items = Vec::new();
+        for index in 0..(SAF_VAULTS_MAX + 2) {
+            items.push(serde_json::json!({
+                "uri": format!("content://provider/tree/{index}"),
+                "label": format!("Folder {index}"),
+                "grant": SAF_GRANT_READ,
+            }));
+        }
+        let parsed = Settings::from_value(&serde_json::json!({ "saf_vaults": items }));
+        assert_eq!(parsed.saf_vaults.len(), SAF_VAULTS_MAX);
+        assert_eq!(parsed.saf_vaults_overflow.len(), 2);
+        assert_eq!(
+            parsed
+                .saf_vaults_overflow
+                .iter()
+                .map(|vault| vault.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Folder 8", "Folder 9"],
+            "the overflow is oldest first, like an eviction"
+        );
+        // The overflow is never written back: the next save is at the cap.
+        assert_eq!(
+            parsed.to_value()["saf_vaults"]
+                .as_array()
+                .expect("saf_vaults array")
+                .len(),
+            SAF_VAULTS_MAX
+        );
+        assert!(
+            parsed.saf_vaults_overflow[0]
+                .uri
+                .starts_with("content://provider/tree/")
+        );
     }
 
     #[test]

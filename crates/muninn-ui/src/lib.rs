@@ -83,6 +83,11 @@ mod watch;
 // draws its own `sync_ui` instead and never calls into this module.
 pub mod web_sync;
 
+// Android folder vaults (#471): the host seam and the Settings actions. A
+// desktop or web build compiles it but registers no host, so Settings never
+// draws the section and no tree can be opened there.
+pub mod saf_vaults;
+
 #[cfg(feature = "native")]
 pub use autostart::{
     AUTOSTART_NAME, AutostartPort, NativeAutostart, WINDOWS_RUN_KEY, autostart_dir,
@@ -119,6 +124,7 @@ pub use omarchy::resolve_kit;
 pub use overlay::{Layer, PaletteAction, PaletteItem, PaletteState, SettingsTab};
 pub use poll::poll;
 pub use recovery::{RecoveryEntry, RecoverySlot};
+pub use saf_vaults::{SafOpenError, SafPickOutcome, SafVaultHooks, SafVaultState};
 pub use settings::{
     DEFAULT_AUTOSAVE_DELAY, Density, GraphEffectIntensity, GraphEffects, LanguageChoice,
     RECENT_VAULTS_MAX, ReduceMotion, SAF_GRANT_READ, SAF_GRANT_WRITE, SAF_VAULTS_MAX, SafVault,

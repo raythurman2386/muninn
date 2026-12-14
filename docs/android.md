@@ -21,11 +21,12 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   with settings, recovery copies and sync state in sibling directories.
   Android Auto Backup is disabled so notes are not uploaded by default.
   Atomic writes, mtime guarded saves, the watcher and the file lease keep
-  their POSIX semantics. The vaults are deliberately *not* user-visible
-  folders of `.md` files in this slice; the command palette's **Export vault**
+  their POSIX semantics. These app-private vaults are deliberately *not*
+  user-visible folders of `.md` files; the command palette's **Export vault**
   and **Import vault** rows are the supported way to keep or restore a copy
-  (see **Vault export and import** below). Copy your notes to a file before
-  uninstalling; see issue #445.
+  (see **Vault export and import** below), and an opt-in **folder vault** (see
+  **Local folder vaults** below) is the way to keep notes in a folder you own.
+  Copy your notes to a file before uninstalling; see issue #445.
   The path comes from Android's `HOME` for the app; a future slice should ask
   the host for `getFilesDir()` through JNI to cover secondary users/work
   profiles explicitly. See **Vaults on Android** below for the boot choice and
@@ -47,9 +48,11 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
 
 ## Vaults on Android
 
-The phone keeps every vault inside the app's private files directory. There is
-no folder to type and no path to paste, and Settings › Vaults shows names
-rather than the desktop's `~` paths.
+The phone keeps its own vaults inside the app's private files directory. There
+is no folder to type and no path to paste, and Settings › Vaults shows names
+rather than the desktop's `~` paths. A folder you picked with Android's folder
+dialog is the one exception: it is a persisted URI grant, listed separately and
+described under **Local folder vaults** below.
 
 - **The chosen vault survives restarts.** `settings.json` stores `last_vault`.
   On boot the app opens it only when it is one of this build's private vaults
@@ -57,7 +60,8 @@ rather than the desktop's `~` paths.
   read. A path from another install, a deleted vault, a file, or a symlink that
   leaves the app-private parent falls back to the default. The fallback is
   created; a rejected stored path never is, so a stale setting cannot seed a
-  junk folder.
+  junk folder. A folder vault is restored separately, after the Kotlin bridge
+  installs.
 - **The default vault is always the way back.** `files/Muninn` is seeded with
   the starter notes on first run and is listed first in Settings › Vaults even
   while another vault is open. Tapping it switches back.
@@ -69,16 +73,22 @@ rather than the desktop's `~` paths.
   save first, an unsaved or conflicting buffer refuses the switch, and the
   crash-recovery store, lock high-water marks and unlock sessions are re-keyed
   to the new vault.
+- **A folder you own is an opt-in third kind.** Settings › Vaults also lists
+  folders picked with Android's folder dialog, with their provider and live
+  grant state. They are not app-private and not a typed path; see **Local
+  folder vaults** below.
 - **Stale recents are pruned.** A recent-vault entry that no longer exists, or
   that is outside the app-private layout, is dropped at boot, so Settings never
   offers a vault that cannot open.
 
 **Uninstall and backup.** Android deletes the app's private files when you
-uninstall the app, so every vault is removed with it. Android Auto Backup is
-disabled. To keep a copy, run **Export vault** in the command palette for the
-vault that is open, save the `.zip` somewhere outside the app, and use
-**Import vault** after reinstalling to bring it back. Export one vault at a
-time: switch vault first, then export.
+uninstall the app, so every app-private vault is removed with it. Android Auto
+Backup is disabled. A folder you picked is **not** deleted by uninstalling: it
+is your folder, and only the app's permission goes away. To keep an
+app-private vault, run **Export vault** in the command palette for the vault
+that is open, save the `.zip` somewhere outside the app, and use **Import
+vault** after reinstalling to bring it back. Export one vault at a time: switch
+vault first, then export.
 
 ## Vault export and import
 
@@ -142,17 +152,68 @@ from the *app* darkness (`setSystemBarsAppearance` / the pre-30
 surface when the device is in light mode, which is how the bars became
 invisible.
 
-## Local SAF tree vault (stage 4b storage layer)
+## Local folder vaults (SAF tree)
 
-A SAF tree vault is the opt-in answer to "my notes are not a folder I can see":
-the person picks a folder with Android's `ACTION_OPEN_DOCUMENT_TREE` picker and
-Muninn reads and writes the Markdown files in place. The app-private vault
-stays the default. **This slice lands the storage layer, not the picker.** No
-settings row opens a tree yet, so an installed build still uses the app-private
-vault and the export/import rows below. The next slice adds the Vaults tab
-entry, Reconnect and Remove, and the switching action.
+A folder vault is the opt-in answer to "my notes are not a folder I can see":
+the person picks a folder with Android's `ACTION_OPEN_DOCUMENT_TREE` dialog and
+Muninn reads and writes the Markdown files in place. The app-private vault stays
+the default and the way back. Settings › Vaults has an **Open folder** row, the
+picked folders with their provider and grant state, and **Reconnect**,
+**Refresh** and **Remove** actions. A picked folder is visible in the Files app
+and to any app you give access to that folder.
 
-What is in the tree now:
+### How it opens, switches and restores
+
+- **The picker** is `ACTION_OPEN_DOCUMENT_TREE` launched by `RuneActivity`
+  through `dev.muninn.SafVault.attachTreePicker`/`pickTree`; the result comes
+  back in `onActivityResult` and is validated in `SafVault.onTreePickResult`.
+  The wrapper calls `takePersistableUriPermission` and then reads
+  `getPersistedUriPermissions` back: a provider that kept no persistable read
+  grant is reported as "choose the folder again", never as a successful open.
+  `EXTRA_LOADING` (DocumentsUI is still materialising the folder) says "try
+  again", and a cancelled dialog changes nothing. The answer travels to Rust as
+  one queued outcome (`Java_dev_muninn_SafVault_nativeTreePickResult`) that the
+  app's poll drains, because the system dialog is another activity and cannot
+  answer inside the frame that launched it.
+- **The store** is `SafStore` over the provider's document ids (see the storage
+  notes below). Opening it with `persist = true` takes the grant; opening it
+  again to switch to a listed folder uses `persist = false` and checks the live
+  grant first. A stale `grant` in `settings.json` is a diagnostic, never
+  permission.
+- **Switching** runs `State::switch_vault_with_store`, the same guards as every
+  other vault switch: the open note, board and kanban save first, an unsaved or
+  conflicting buffer refuses the switch, and the crash-recovery store, lock
+  high-water marks and unlock sessions are re-keyed to the tree's synthetic
+  root. A board or kanban from the old vault never follows you into the tree.
+- **The chosen folder survives restarts.** The tree's synthetic root is written
+  to `last_vault`; `saf_vaults` keeps the descriptor (URI, label, provider,
+  grant, last-opened). At boot the app opens the app-private default first,
+  because the Kotlin bridge is installed by the activity *after* `RuneView`
+  calls `init()`. The first poll that sees `bridge_installed()` reopens the
+  saved tree from its descriptor, or reports Reconnect if Android dropped the
+  grant while Muninn was closed. The synthetic root never enters
+  `recent_vaults`: it is an identifier, not a local folder. If the process is
+  killed before that first poll, the descriptor stays listed and one tap opens
+  the folder; Muninn never guesses which listed folder to reopen.
+- **Reconnect** is the picker again. Only Android can restore a tree grant, so
+  the row says "Permission lost. Choose the folder again to reconnect." and
+  never pretends a stale descriptor still works.
+- **Refresh** re-reads every descriptor's live grant and, for the open tree,
+  drops the store's cached paths and flags (`SafStore::invalidate`) and re-lists
+  every folder. It refuses while the open note has unsaved edits or a conflict
+  is waiting: SAF has no atomic replace to make a torn read safe.
+- **Remove** switches back to the app-private default first when the tree is
+  open (through the ordinary guards), releases the persisted Android grant and
+  forgets the descriptor. It never deletes a document. The MRU cap releases the
+  grant of every descriptor it evicts, and a settings file that held more than
+  eight descriptors has the extra grants released once the bridge is installed.
+- **Attachments** open with `ACTION_VIEW` on the provider's document URI with a
+  temporary read grant. There is no **Reveal in file manager** row on the phone
+  and none on the web build: neither has a local path to reveal.
+- **Eight descriptors** (`SAF_VAULTS_MAX`), newest first. The ninth evicts the
+  oldest and releases its Android grant.
+
+### What the storage layer is
 
 - **Kotlin `dev.muninn.SafVault`** (`crates/muninn-android/android/java/dev/muninn/SafVault.kt`)
   is the byte-level wrapper over `ContentResolver` and `DocumentsContract`:
@@ -164,17 +225,15 @@ What is in the tree now:
   name into size or flags. Tree URIs and document URIs are kept apart with
   `getTreeDocumentId` and `buildDocumentUriUsingTree`. Children marked
   `FLAG_PARTIAL` (the provider is still fetching them) are returned with their
-  flag and hidden by the Rust store; a later listing is what clears the bit. The
-  picker result's `EXTRA_LOADING` is refused with "try again" instead of opening
-  a half-visible folder.
+  flag and hidden by the Rust store; a later listing is what clears the bit.
 - **Rust `muninn-saf`** implements `VaultStore` over a synthetic root derived
   from the tree URI, with a relative-path to document-id map and one provider
   query per folder level the vault has not seen. A listing is authoritative for
   its folder: it prunes cached paths the provider no longer returns, so an
   external rename cannot leave a stale `exists` answer behind, and it owns the
   `FLAG_PARTIAL` decision (hidden from listings, `WouldBlock` on read). A
-  provider row whose document id already names another path — including the
-  tree root — is skipped rather than followed. It passes the #470
+  provider row whose document id already names another path (including the tree
+  root) is skipped rather than followed. It passes the #470
   `store_conformance` suite against an in-memory backend, so the vault's
   create, write, rename, move, trash and guarded-write flows are the same ones
   the native and memory stores are held to.
@@ -185,61 +244,88 @@ What is in the tree now:
   cannot exhaust ART's local-reference table. Listing row count, row length and
   document bytes are capped on both sides of the bridge. It is the workspace's
   one audited `unsafe` exception; `muninn-android` keeps its `deny(unsafe_code)`.
-  The activity installs the Kotlin bridge on every boot
-  (`SafVault.install(applicationContext)` in a `runCatching`), and
-  `scripts/android-build.sh` refuses an APK whose `.so` does not export
-  `Java_dev_muninn_SafVault_nativeInstall`, so a dropped bridge is a build
-  failure rather than an `UnsatisfiedLinkError` on a device.
+- **`muninn-android`'s `saf_host`** registers the shared UI's folder-vault
+  hooks, keeps a weak handle to each open `SafStore` (Refresh and attachment
+  viewing need the concrete store) and drains the picker queue plus the deferred
+  boot restore from the app's poll. `scripts/android-build.sh` refuses an APK
+  whose `.so` does not export both
+  `Java_dev_muninn_SafVault_nativeInstall` and
+  `Java_dev_muninn_SafVault_nativeTreePickResult`, so a dropped bridge is a
+  build failure rather than an `UnsatisfiedLinkError` on a device.
 - **Settings descriptor** (`saf_vaults` in `settings.json`): the tree URI, its
   display label, the provider authority, the last observed grant state and the
-  last time it was opened. It is deliberately separate from `last_vault` and
-  `recent_vaults`, which stay the app-private folder's path contract. A
-  descriptor is a URI grant, not a path; removing one releases the grant and
-  never deletes a file. When the `SAF_VAULTS_MAX` cap evicts an old
-  descriptor, `remember_saf_vault` returns it so the caller can release the
-  Android grant. No picker UI calls that yet, so the release loop belongs to
-  the next slice; the load path also drops descriptors past the cap and has no
-  release hook yet.
+  last time it was opened. A descriptor is a URI grant, not a path; removing one
+  releases the grant and never deletes a file.
 
 Honest limitations, because a document provider is not a filesystem:
 
 - **No atomic replace.** A save rewrites the document in place
   (`openFileDescriptor(uri, "wt")`); SAF has no temp document plus rename. A
-  crash can leave a torn file. The vault's recovery copy is the safety net in
-  this slice. There is no **Refresh** action yet either: the store exposes
-  `SafStore::invalidate()` (next operation re-lists from the provider) but
-  nothing in the UI calls it. Refresh is a future slice.
+  crash can leave a torn file. The vault's recovery copy is the safety net:
+  last-write-wins, never atomic. A cross-folder move is a copy followed by a
+  delete and is not transactional either.
 - **No inode identity.** There is no hard-link count, no symlink, and no
   `same_file` beyond "same document id". A provider may also return the same
   document under a new id after a rename.
 - **No reliable mtime or change notify.** Provider stamps can be whole seconds,
   zero, or absent, so the store reports `reliable_mtime == false` and the 1.5 s
   external-change watcher takes an empty snapshot instead of inventing a
-  change. There is no `ContentObserver` and no Refresh UI yet. The next folder
-  listing already drops paths the provider no longer returns; a host that wants
-  a full reset can call `SafStore::invalidate()`, but nothing calls it in this
-  slice.
+  change. There is no `ContentObserver`; a reload is the explicit **Refresh**
+  row. A plain folder listing already drops paths the provider no longer
+  returns.
 - **No POSIX rename.** A move across folders is a copy followed by a delete,
   and replacing an existing name writes the target before removing the source.
   A folder cannot be moved inside itself (that is refused before either side is
-  touched). A cross-folder folder move is not transactional: if a provider call
-  fails midway, the target keeps the children copied so far and the source is
-  left in place; nothing is rolled back. A provider that refuses
-  `FLAG_SUPPORTS_WRITE`, `FLAG_SUPPORTS_RENAME`, `FLAG_SUPPORTS_DELETE` or
-  `FLAG_DIR_SUPPORTS_CREATE` fails the operation with a permission error instead
-  of silently losing bytes.
+  touched). A provider that refuses `FLAG_SUPPORTS_WRITE`,
+  `FLAG_SUPPORTS_RENAME`, `FLAG_SUPPORTS_DELETE` or `FLAG_DIR_SUPPORTS_CREATE`
+  fails the operation with a permission error instead of silently losing bytes.
 - **No local path.** `Vault::root` is an identifier, not something `std::fs` or
-  a shell can open. Attachments will open through `ACTION_VIEW`; there is no
-  "Reveal in file manager".
-- **Sync is not wired to SAF vaults in this slice.** The engine assumes POSIX
-  rename and a local path.
+  a shell can open. No "Reveal"; attachments go through `ACTION_VIEW`.
+- **No cloud SAF.** Only a folder a document provider exposes as a local tree
+  is supported. Google Drive stays the sync path, not a live vault, and
+  OneDrive is import/export only.
+- **No sync, no cross-app locking.** The sync engine assumes POSIX rename and a
+  local path, so the Sync tab refuses a folder vault and says why. Another app
+  editing the same folder is not locked out; the recovery copy and mtime
+  checks (where the provider has them) are the only protection.
+- **Uninstall deletes the app, not your folder.** The app's private vault is
+  deleted when you uninstall Muninn; a folder you picked is not. The grant goes
+  with the uninstall, so a reinstall asks you to pick the folder again. To keep
+  an app-private vault, use **Export vault** as before.
+- **No device verification is claimed here.** Every check below that needs a
+  phone or a provider is a manual gate for the release; CI runs the host tests,
+  the Android cross-compile and `kotlinc`.
 
-Manual device gates (cannot run in CI or on a desktop host): cold launch with
-the new `SafVault.install` call and no `UnsatisfiedLinkError` in logcat; then,
-for the picker slice, a local Documents subfolder, an SD-card subfolder, grant
-loss and Reconnect, relaunch into the same tree, process kill mid-edit and
-recovery, and a read-only provider that must refuse writes with a readable
-status. None of these is claimed here.
+### Manual device gates
+
+Run these on a device or emulator before calling the folder feature shipped.
+Nothing in this repository claims they passed.
+
+1. Cold launch with the new `SafVault.attachTreePicker` call: no
+   `UnsatisfiedLinkError` and no `SafVault` exception in logcat; the Vaults tab
+   opens with the app-private list and the Folder vaults section.
+2. Settings › Vaults › Open folder › a subfolder of local device storage
+   (Documents or Download). The folder appears with its label and "Read and
+   write", opens, and a note edit round-trips to the Files app.
+3. The same on an SD-card tree: switch back to the default, relaunch, and the
+   folder reopens without a picker (persisted grant restored after the bridge
+   installs).
+4. A read-only provider: the folder opens, and a save reports the catalogued
+   permission error instead of a silent loss.
+5. Grant loss: revoke the folder in system settings (or delete/move it), open
+   Settings › Vaults, Refresh, and confirm the row reads Reconnect; Reconnect
+   and pick the folder again, and confirm it opens.
+6. Refresh: edit a note in the Files app while Muninn shows the folder, tap
+   Refresh, and confirm the new note appears (and an unsaved Muninn buffer
+   refuses the refresh).
+7. Remove: remove the folder, confirm the app switches to the default, no file
+   in the picked folder is deleted, and the system settings app no longer lists
+   Muninn's access to that folder.
+8. Process kill mid-edit: a recovery copy restores the note after relaunch.
+9. Attachment: tapping an image embed in a folder vault opens a viewer, and no
+   viewer installed shows the honest "No app on this device" line.
+10. Sync tab while a folder vault is open: the refusal card is drawn, Connect is
+    absent, and switching back to an app vault restores the Drive controls.
 
 ## Building
 
@@ -675,19 +761,18 @@ fail-closed path.
   **Device status**); Google Cloud console work remains manual: publishing the
   OAuth consent screen and keeping the debug and Play-app-signing Android
   clients registered. See **Sync** above.
-- SAF **document-tree** vaults are partly landed: the storage layer (Kotlin
-  `SafVault`, the `muninn-saf` store, the JNI crate and the `saf_vaults`
-  settings descriptor) is in the tree and conformance-tested, but there is no
-  picker or Vaults-tab entry yet, so no build can open a tree. The picker,
-  Reconnect/Remove, switching through `switch_vault_with_store`, SAF-aware
-  attachments and the honest sync limitation follow in the next slice; see
-  **Local SAF tree vault** above and `docs/research/android/05-mobile-plan.md`.
-  Biometrics and background sync remain deferred, and export/import still use
-  the single-file SAF pickers.
+- SAF **document-tree** folders are usable: the picker, the Vaults-tab list with
+  Reconnect/Refresh/Remove, switching through `switch_vault_with_store`, the
+  boot restore, `ACTION_VIEW` attachments and the honest sync refusal are in
+  this build. What remains is **device verification** (the manual gates under
+  **Local folder vaults** are not claimed to have run), cloud folders (Drive is
+  sync, OneDrive is import/export), and cross-app locking. Biometrics and
+  background sync remain deferred, and export/import still use the single-file
+  SAF pickers.
 - The app-private vault and the view-only phone Board are unchanged.
 
 ## Vault choice on Android (decision, 2026-12-13)
 
-The app-private vault remains the default and keeps `FsStore`'s atomic writes, mtimes and watcher. Following tester feedback, a **local SAF tree vault** (`ACTION_OPEN_DOCUMENT_TREE`, persisted grant) is planned as an opt-in so Android users can open and switch a folder they own, like desktop's `--vault`. The first two prerequisites have shipped: real export/import through Rune's single-file SAF pickers (#468/#472) and honouring `last_vault` across restarts (#469/#474). The storage layer for the tree vault is landing next; the folder picker and vault switcher are still to come.
+The app-private vault remains the default and keeps `FsStore`'s atomic writes, mtimes and watcher. Following tester feedback, a **local SAF tree folder** (`ACTION_OPEN_DOCUMENT_TREE`, persisted grant) is available as an opt-in so Android users can open and switch a folder they own, like desktop's `--vault`. The first two prerequisites have shipped: real export/import through Rune's single-file SAF pickers (#468/#472) and honouring `last_vault` across restarts (#469/#474). The folder picker, the Settings › Vaults folder list with Reconnect/Refresh/Remove, and switching through `switch_vault_with_store` are now in the tree (#471); device verification is the remaining manual gate, not an absent feature.
 
-Cloud folders are **not** a SAF live vault: Drive is served by the existing sync, OneDrive by import/export until a Graph integration. `MANAGE_EXTERNAL_STORAGE` stays out of the Play build. SAF vaults accept weaker guarantees (no atomic replace, no inode identity, no reliable change notification) and use a recovery copy; an explicit Refresh is planned but is not yet exposed in the UI. See `docs/research/android/05-mobile-plan.md` decision 2 and the umbrella issue for staged gates.
+Cloud folders are **not** a SAF live vault: Drive is served by the existing sync, OneDrive by import/export until a Graph integration. `MANAGE_EXTERNAL_STORAGE` stays out of the Play build. SAF vaults accept weaker guarantees (no atomic replace, no inode identity, no reliable change notification) and use a last-write-wins recovery copy; the explicit **Refresh** row in Settings › Vaults is the way to re-list. See `docs/research/android/05-mobile-plan.md` decision 2 and the umbrella issue for staged gates.
