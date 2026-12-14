@@ -98,14 +98,26 @@ deliberate exception: the `kanban_defaults` sub-object keeps unknown/mistyped ke
 (`kanban_defaults_keep_unknown_and_mistyped_keys_through_a_save`).
 
 The keys that carry the user-facing contract are `theme` (`omarchy|system|dark|light`, with old
-booleans still read), `ui_language`, `last_vault`, `autosave_delay`, `sync`, `reduce_motion`,
-`graph_effects`, `graph_effect_intensity`, `board_autosave`, `kanban_autosave` and
+booleans still read), `ui_language`, `last_vault`, `saf_vaults`, `autosave_delay`, `sync`,
+`reduce_motion`, `graph_effects`, `graph_effect_intensity`, `board_autosave`, `kanban_autosave` and
 `check_for_updates`. The remaining fields (`collapsed`, `selected_rel`, `mode`, `scope`,
 `recent_vaults`, `note_template`, `board`, `kanban`, `kanban_defaults`) are session/UI state with
 the same forgiving read. The update check's schedule and response cache (`last_update_check`,
 `update_next_check`, `update_failures`, `update_etag`) are bookkeeping, not named contract keys.
 Malformed `sync` prefs disable sync and tokens are never written here
 (`malformed_sync_disables_sync_and_settings_never_store_tokens`).
+
+`saf_vaults` (Android, stage 4b) is an ordered array of descriptors, newest first, capped at eight:
+`{"uri": "content://…/tree/…", "label": "…", "provider": "…", "grant": 3,
+"last_opened": 1700000000}`. `grant` is a bit set: `1` read, `2` write, so `3` is read and write and
+`0` is a missing grant (`SAF_GRANT_READ` / `SAF_GRANT_WRITE` in `crates/muninn-ui/src/settings.rs`).
+`uri` must start with `content://`; an entry that does not is ignored on load and refused on save, so
+a local path can never become a second vault contract. `last_vault` and `recent_vaults` stay paths
+for the app-private folder: a SAF vault is a persisted URI grant, not a path, and never replaces
+them. `grant` is the last observed state only. Android can drop a tree grant while Muninn is not
+running, so a reader re-checks the live grant and treats a stale `3` as `0`
+(`saf_vaults_are_uri_keyed_mru_and_survive_a_round_trip`). Removing a descriptor releases the grant
+and never deletes a document.
 
 ## 4. Sync
 

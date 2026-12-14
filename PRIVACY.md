@@ -12,6 +12,16 @@ On a computer, Muninn stores your notes as Markdown files in a folder you choose
 
 On Android, notes live in the app's private storage on your phone. They are not a folder you can browse in the Files app. Uninstalling Muninn deletes that on-device vault. Android Auto Backup is off, so the system does not upload your notes.
 
+### Android optional folder vault
+
+A later Android update can store the notes in a folder you pick yourself, using Android's own folder picker. That is opt-in: the app-private vault remains the default, and this build does not offer the folder picker yet. When it is enabled, the following changes apply, and nothing else in this policy does:
+
+- Muninn reads and writes your Markdown files in the folder you chose, so the files are visible to you in the Files app and to apps you give access to that folder.
+- Android gives Muninn a permission for that folder and remembers it across restarts. Muninn stores the folder's address, its display name, the app that provides it, the last permission state and the last time you opened it, in its settings file on the device.
+- Removing the folder from Muninn releases that permission. It never deletes your files; they stay where they are until you delete them.
+- Android may withdraw the permission if the folder is moved or deleted. Muninn then asks you to choose the folder again and shows the notes as unavailable rather than guessing.
+- All other statements here still apply: no Muninn account, no upload of your notes to us, no automatic backup, and the same optional Drive, GitHub or Tailscale sync choices you make yourself. Sync is not offered for a picked folder in the first release of this feature.
+
 If you lock a note with its own password, its file is ciphertext on disk, in backups and in the
 connected sync store: Muninn uploads the envelope bytes and never the body. Muninn keeps only the
 derived key in memory, for 15 idle minutes after the note is last used, and holds no escrow, reset

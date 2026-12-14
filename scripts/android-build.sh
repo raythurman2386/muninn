@@ -292,7 +292,8 @@ build_rust_abi() {
     --clang "$cc_path" \
     --nm "$NDK_BIN/llvm-nm" \
     --readelf "$NDK_BIN/llvm-readelf" \
-    --require-symbol JNI_OnLoad
+    --require-symbol JNI_OnLoad \
+    --require-symbol Java_dev_muninn_SafVault_nativeInstall
 }
 
 # Extract the vendored AARs and jars once. `classes.jar` joins the Kotlin
@@ -383,7 +384,8 @@ compile_kotlin_and_dex() {
   for jar in "${LIB_JARS[@]}"; do kotlin_cp="$kotlin_cp:$jar"; done
   echo "Compiling the Kotlin host..."
   kotlinc -cp "$kotlin_cp" -jvm-target 11 -d "$out/classes.jar" \
-    "$ROOT"/crates/$PKG/android/java/dev/rune/*.kt
+    "$ROOT"/crates/$PKG/android/java/dev/rune/*.kt \
+    "$ROOT"/crates/$PKG/android/java/dev/muninn/*.kt
 
   kotlinc_bin="$(command -v kotlinc)"
   kotlin_home="$(cd "$(dirname "$kotlinc_bin")/.." && pwd)"

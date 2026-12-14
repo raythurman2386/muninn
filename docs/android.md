@@ -142,6 +142,105 @@ from the *app* darkness (`setSystemBarsAppearance` / the pre-30
 surface when the device is in light mode, which is how the bars became
 invisible.
 
+## Local SAF tree vault (stage 4b storage layer)
+
+A SAF tree vault is the opt-in answer to "my notes are not a folder I can see":
+the person picks a folder with Android's `ACTION_OPEN_DOCUMENT_TREE` picker and
+Muninn reads and writes the Markdown files in place. The app-private vault
+stays the default. **This slice lands the storage layer, not the picker.** No
+settings row opens a tree yet, so an installed build still uses the app-private
+vault and the export/import rows below. The next slice adds the Vaults tab
+entry, Reconnect and Remove, and the switching action.
+
+What is in the tree now:
+
+- **Kotlin `dev.muninn.SafVault`** (`crates/muninn-android/android/java/dev/muninn/SafVault.kt`)
+  is the byte-level wrapper over `ContentResolver` and `DocumentsContract`:
+  `list`, `read`, `write`, `create`, `rename`, `delete`, `stat`. A directory is
+  one minimal-projection query (`COLUMN_DOCUMENT_ID`, `COLUMN_DISPLAY_NAME`,
+  `COLUMN_MIME_TYPE`, `COLUMN_FLAGS`, `COLUMN_SIZE`, `COLUMN_LAST_MODIFIED`),
+  never a `DocumentFile` walk with one query per child. Columns are looked up by
+  name, so a provider that reorders or omits an optional column cannot shift a
+  name into size or flags. Tree URIs and document URIs are kept apart with
+  `getTreeDocumentId` and `buildDocumentUriUsingTree`. Children marked
+  `FLAG_PARTIAL` (the provider is still fetching them) are returned with their
+  flag and hidden by the Rust store; a later listing is what clears the bit. The
+  picker result's `EXTRA_LOADING` is refused with "try again" instead of opening
+  a half-visible folder.
+- **Rust `muninn-saf`** implements `VaultStore` over a synthetic root derived
+  from the tree URI, with a relative-path to document-id map and one provider
+  query per folder level the vault has not seen. A listing is authoritative for
+  its folder: it prunes cached paths the provider no longer returns, so an
+  external rename cannot leave a stale `exists` answer behind, and it owns the
+  `FLAG_PARTIAL` decision (hidden from listings, `WouldBlock` on read). A
+  provider row whose document id already names another path — including the
+  tree root — is skipped rather than followed. It passes the #470
+  `store_conformance` suite against an in-memory backend, so the vault's
+  create, write, rename, move, trash and guarded-write flows are the same ones
+  the native and memory stores are held to.
+- **Rust `muninn-android-saf`** is the Android-only JNI crate: the Kotlin
+  wrapper is called from whatever worker thread performs the operation, each
+  call attaches to the VM, opens and closes its own descriptor, and detaches.
+  Directory rows are decoded in small JNI local frames so a large notes folder
+  cannot exhaust ART's local-reference table. Listing row count, row length and
+  document bytes are capped on both sides of the bridge. It is the workspace's
+  one audited `unsafe` exception; `muninn-android` keeps its `deny(unsafe_code)`.
+  The activity installs the Kotlin bridge on every boot
+  (`SafVault.install(applicationContext)` in a `runCatching`), and
+  `scripts/android-build.sh` refuses an APK whose `.so` does not export
+  `Java_dev_muninn_SafVault_nativeInstall`, so a dropped bridge is a build
+  failure rather than an `UnsatisfiedLinkError` on a device.
+- **Settings descriptor** (`saf_vaults` in `settings.json`): the tree URI, its
+  display label, the provider authority, the last observed grant state and the
+  last time it was opened. It is deliberately separate from `last_vault` and
+  `recent_vaults`, which stay the app-private folder's path contract. A
+  descriptor is a URI grant, not a path; removing one releases the grant and
+  never deletes a file. When the `SAF_VAULTS_MAX` cap evicts an old
+  descriptor, `remember_saf_vault` returns it so the caller can release the
+  Android grant. No picker UI calls that yet, so the release loop belongs to
+  the next slice; the load path also drops descriptors past the cap and has no
+  release hook yet.
+
+Honest limitations, because a document provider is not a filesystem:
+
+- **No atomic replace.** A save rewrites the document in place
+  (`openFileDescriptor(uri, "wt")`); SAF has no temp document plus rename. A
+  crash can leave a torn file. The vault's recovery copy is the safety net in
+  this slice. There is no **Refresh** action yet either: the store exposes
+  `SafStore::invalidate()` (next operation re-lists from the provider) but
+  nothing in the UI calls it. Refresh is a future slice.
+- **No inode identity.** There is no hard-link count, no symlink, and no
+  `same_file` beyond "same document id". A provider may also return the same
+  document under a new id after a rename.
+- **No reliable mtime or change notify.** Provider stamps can be whole seconds,
+  zero, or absent, so the store reports `reliable_mtime == false` and the 1.5 s
+  external-change watcher takes an empty snapshot instead of inventing a
+  change. There is no `ContentObserver` and no Refresh UI yet. The next folder
+  listing already drops paths the provider no longer returns; a host that wants
+  a full reset can call `SafStore::invalidate()`, but nothing calls it in this
+  slice.
+- **No POSIX rename.** A move across folders is a copy followed by a delete,
+  and replacing an existing name writes the target before removing the source.
+  A folder cannot be moved inside itself (that is refused before either side is
+  touched). A cross-folder folder move is not transactional: if a provider call
+  fails midway, the target keeps the children copied so far and the source is
+  left in place; nothing is rolled back. A provider that refuses
+  `FLAG_SUPPORTS_WRITE`, `FLAG_SUPPORTS_RENAME`, `FLAG_SUPPORTS_DELETE` or
+  `FLAG_DIR_SUPPORTS_CREATE` fails the operation with a permission error instead
+  of silently losing bytes.
+- **No local path.** `Vault::root` is an identifier, not something `std::fs` or
+  a shell can open. Attachments will open through `ACTION_VIEW`; there is no
+  "Reveal in file manager".
+- **Sync is not wired to SAF vaults in this slice.** The engine assumes POSIX
+  rename and a local path.
+
+Manual device gates (cannot run in CI or on a desktop host): cold launch with
+the new `SafVault.install` call and no `UnsatisfiedLinkError` in logcat; then,
+for the picker slice, a local Documents subfolder, an SD-card subfolder, grant
+loss and Reconnect, relaunch into the same tree, process kill mid-edit and
+recovery, and a read-only provider that must refuse writes with a readable
+status. None of these is claimed here.
+
 ## Building
 
 Prerequisites: Android SDK platform and build-tools, NDK r28+, `kotlinc`, JDK
@@ -576,10 +675,15 @@ fail-closed path.
   **Device status**); Google Cloud console work remains manual: publishing the
   OAuth consent screen and keeping the debug and Play-app-signing Android
   clients registered. See **Sync** above.
-- SAF **document-tree** vaults (a user-visible vault folder), biometrics, and
-  background sync are deferred per `docs/research/android/05-mobile-plan.md`.
-  Export and import use the single-file SAF pickers; they never grant the app a
-  folder.
+- SAF **document-tree** vaults are partly landed: the storage layer (Kotlin
+  `SafVault`, the `muninn-saf` store, the JNI crate and the `saf_vaults`
+  settings descriptor) is in the tree and conformance-tested, but there is no
+  picker or Vaults-tab entry yet, so no build can open a tree. The picker,
+  Reconnect/Remove, switching through `switch_vault_with_store`, SAF-aware
+  attachments and the honest sync limitation follow in the next slice; see
+  **Local SAF tree vault** above and `docs/research/android/05-mobile-plan.md`.
+  Biometrics and background sync remain deferred, and export/import still use
+  the single-file SAF pickers.
 - The app-private vault and the view-only phone Board are unchanged.
 
 ## Vault choice on Android (decision, 2026-12-13)

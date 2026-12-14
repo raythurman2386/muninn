@@ -27,7 +27,8 @@
 //! - **`reliable_mtime`** — the `(mtime, length)` diff is only as good as the
 //!   stamp. The native filesystem and the in-memory store claim one; a store
 //!   that does not (the conservative default: the OPFS mirror, the sync
-//!   mirrors, a future SAF `content://` store) gets an **empty snapshot**, so
+//!   mirrors, the SAF `content://` store in `muninn-saf`) gets an **empty
+//!   snapshot**, so
 //!   the poll stays quiet instead of inventing changes it cannot see. Those
 //!   hosts drive reloads themselves — `State::install_store` and the host's own
 //!   change callback are the entry points — exactly as the browser host already

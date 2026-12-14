@@ -1,0 +1,32 @@
+[package]
+name = "muninn-android-saf"
+description = "JNI bridge between the SAF vault store and the Kotlin dev.muninn.SafVault wrapper."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+# Android-only code. On a development host the crate compiles empty, so
+# `cargo test --workspace` still builds it without an Android target installed.
+crate-type = ["rlib"]
+
+[dependencies]
+muninn-saf.workspace = true
+jni = "0.21"
+
+# The JNI handshakes are this crate's whole reason to exist and its only
+# `unsafe` block. `muninn-android` keeps its deny; the exception is scoped to
+# `src/jni.rs` (see the inner attribute there) and every entry point documents
+# its safety contract. Cargo cannot override an inherited lint, so the rest of
+# the workspace table is repeated here as `muninn-android` does.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
