@@ -162,7 +162,7 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Tresore, die in Muninn liegen. Tippen Sie einen an, um zu wechseln; der geöffnete ist markiert. Der Standardtresor bleibt immer als Rückweg."
         }
         Key::SettingsVaultsPrivateDefault => "Standardtresor",
-        Key::SettingsVaultsPrivateCurrent => "Offen",
+        Key::SettingsVaultsPrivateCurrent => "Aktuell",
         Key::SettingsVaultsPrivateNewLabel => "Name des neuen Tresors",
         Key::SettingsVaultsPrivateNewHint => {
             "Der Ordner bleibt in Muninn. Buchstaben, Zahlen, Leerzeichen und Bindestriche sind in Ordnung."

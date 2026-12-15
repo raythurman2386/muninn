@@ -170,7 +170,7 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Coffres conservés dans Muninn. Touchez-en un pour changer ; celui qui est ouvert est marqué. Le coffre par défaut reste toujours là comme chemin de retour."
         }
         Key::SettingsVaultsPrivateDefault => "Coffre par défaut",
-        Key::SettingsVaultsPrivateCurrent => "Ouvert",
+        Key::SettingsVaultsPrivateCurrent => "Actuel",
         Key::SettingsVaultsPrivateNewLabel => "Nom du nouveau coffre",
         Key::SettingsVaultsPrivateNewHint => {
             "Le dossier reste dans Muninn. Lettres, chiffres, espaces et tirets conviennent."

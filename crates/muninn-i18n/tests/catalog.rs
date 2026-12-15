@@ -83,6 +83,26 @@ fn android_folder_vault_copy_is_present_in_every_language() {
 /// shipped language keeps `YYYY-MM-DD`, `@{` and `@@{` exactly as the parser
 /// and file formatter write them. A pack that localises one (for example
 /// `AAAA-MM-DD`) tells the user to type something the app rejects.
+/// #484: every vault list marks the active vault with the same word, so the
+/// catalog carries "Current" in all five shipped languages.
+#[test]
+fn vault_current_marker_is_translated_in_every_language() {
+    for (lang, expected) in [
+        (Lang::EnUs, "Current"),
+        (Lang::Es, "Actual"),
+        (Lang::Fr, "Actuel"),
+        (Lang::De, "Aktuell"),
+        (Lang::PtBr, "Atual"),
+    ] {
+        assert_eq!(
+            t_in(lang, Key::SettingsVaultsPrivateCurrent),
+            expected,
+            "{} current-vault marker",
+            lang.tag()
+        );
+    }
+}
+
 #[test]
 fn file_format_tokens_stay_english() {
     for &lang in Lang::SHIPPED {

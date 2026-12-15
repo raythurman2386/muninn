@@ -90,6 +90,7 @@ use crate::doc_sync::{DocConflict, conflict_bar, disk_conflict, file_state};
 use crate::kanban_drag::Dragged;
 use crate::kanban_edit::{CardCommit, CardSlot, KanbanHistory};
 use crate::kanban_lanes::{LaneField, lane_field};
+use crate::view::spaced_frame;
 use crate::{DiskState, MenuTarget, Mode, State};
 
 /// Width of a collapsed lane's strip.
@@ -2320,8 +2321,8 @@ fn header_button_with(
     let button = row()
         .key(key)
         .h(28.0)
-        .px(10.0)
-        .gap(6.0)
+        .px(spaced_frame(10.0))
+        .gap(spaced_frame(6.0))
         .radius(7.0)
         .center_y()
         .border(1.0, k.c.border_muted)

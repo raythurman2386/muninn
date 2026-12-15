@@ -19,7 +19,9 @@ use muninn_core::VaultFile;
 use muninn_i18n::{Key as TextKey, t};
 
 use crate::State;
-use crate::view::{caption, close_button, close_button_compact, divider_h, pressable};
+use crate::view::{
+    caption, close_button, close_button_compact, divider_h, pressable, spaced_frame,
+};
 
 /// What clicking a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,7 +321,7 @@ fn page_button(
 ) -> El {
     pressable(k, key.to_owned())
         .h(if compact { 48.0 } else { 28.0 })
-        .px(if compact { 16.0 } else { 10.0 })
+        .px(spaced_frame(if compact { 16.0 } else { 10.0 }))
         .center_y()
         .border(1.0, k.c.border_muted)
         .focusable(true)

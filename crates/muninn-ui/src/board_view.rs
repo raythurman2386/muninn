@@ -974,7 +974,7 @@ fn header(s: &State, k: &Kit) -> El {
         .center_y()
         .child(board_picker_button(s, k))
         .child(spacer())
-        .child(new_board_button(k, "board-new"))
+        .child(new_board_button(s, k, "board-new"))
 }
 
 /// #188: `Boards · N` is the picker's button: it says what the page is and
@@ -984,8 +984,8 @@ fn board_picker_button(s: &State, k: &Kit) -> El {
     row()
         .key("board-picker")
         .h(30.0)
-        .px(8.0)
-        .gap(7.0)
+        .px(s.spaced(8.0))
+        .gap(s.spaced(7.0))
         .radius(7.0)
         .center_y()
         .fill(if open {
@@ -1033,7 +1033,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
         .key("board-picker-rows")
         .w_full()
         .min_w(0.0)
-        .gap(2.0)
+        .gap(s.spaced(2.0))
         // About 60% of the page, so a long vault scrolls rather than running
         // off the window.
         .max_h((s.window_height.get() * 0.6).max(120.0))
@@ -1046,7 +1046,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
                 .key("board-list-empty")
                 .font(crate::view::caption(k))
                 .color(k.c.text_faint)
-                .padding(8.0),
+                .padding(s.spaced(8.0)),
         );
     }
     for (i, b) in s.boards.iter().enumerate() {
@@ -1058,9 +1058,9 @@ fn board_picker(s: &State, k: &Kit) -> El {
                 .key(format!("board-row-{i}"))
                 .w_full()
                 .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .gap(2.0)
+                .px(s.spaced(10.0))
+                .py(s.spaced(7.0))
+                .gap(s.spaced(2.0))
                 .radius(7.0)
                 .fill(if on {
                     k.c.layer_03
@@ -1078,6 +1078,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
                 .label(format!("{} · {}", b.file.title, detail))
                 .on_press(move |s: &mut State| s.pick_board_row(i))
                 .child(board_row_body(
+                    s,
                     k,
                     &b.file.title,
                     &detail,
@@ -1091,8 +1092,8 @@ fn board_picker(s: &State, k: &Kit) -> El {
         .key("board-picker-list")
         .w(280.0)
         .min_w(0.0)
-        .gap(2.0)
-        .padding(6.0)
+        .gap(s.spaced(2.0))
+        .padding(s.spaced(6.0))
         .radius(10.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -1111,8 +1112,8 @@ fn board_picker(s: &State, k: &Kit) -> El {
             .key("board-picker-new")
             .w_full()
             .h(30.0)
-            .px(10.0)
-            .gap(6.0)
+            .px(s.spaced(10.0))
+            .gap(s.spaced(6.0))
             .radius(6.0)
             .center_y()
             .fill(if at == s.boards.len() {
@@ -1142,12 +1143,12 @@ fn board_picker(s: &State, k: &Kit) -> El {
 }
 
 /// Slice 8: New board (an empty `Untitled board.excalidraw`, opened).
-fn new_board_button(k: &Kit, key: &str) -> El {
+fn new_board_button(s: &State, k: &Kit, key: &str) -> El {
     row()
         .key(key.to_owned())
         .h(28.0)
-        .px(10.0)
-        .gap(6.0)
+        .px(s.spaced(10.0))
+        .gap(s.spaced(6.0))
         .radius(7.0)
         .center_y()
         .border(1.0, k.c.border_muted)
@@ -1174,6 +1175,7 @@ fn new_board_button(k: &Kit, key: &str) -> El {
 /// the open board, whose title carries the accent and whose detail uses the
 /// stronger secondary ink (the picker also fills its row).
 pub(crate) fn board_row_body(
+    s: &State,
     k: &Kit,
     title: &str,
     detail: &str,
@@ -1210,14 +1212,14 @@ pub(crate) fn board_row_body(
         col()
             .w_full()
             .min_w(0.0)
-            .gap(2.0)
+            .gap(s.spaced(2.0))
             .child(title_el)
             .child(detail_el)
     } else {
         row()
             .grow(1.0)
             .min_w(0.0)
-            .gap(6.0)
+            .gap(s.spaced(6.0))
             .center_y()
             .child(title_el)
             .child(detail_el)
@@ -1270,9 +1272,9 @@ fn board_heading(
         detail.truncate()
     };
     let mut heading = if phone {
-        col().w_full().min_w(0.0).gap(2.0)
+        col().w_full().min_w(0.0).gap(s.spaced(2.0))
     } else {
-        row().h(36.0).gap(10.0).center_y()
+        row().h(36.0).gap(s.spaced(10.0)).center_y()
     }
     .child(title)
     .child(detail);
@@ -1376,7 +1378,7 @@ fn surface(s: &State, k: &Kit) -> El {
             s.compact(),
             s.spaced(8.0),
         )
-        .child(new_board_button(k, "board-new-empty")),
+        .child(new_board_button(s, k, "board-new-empty")),
     };
     let mut panel = col()
         .key("board-surface")

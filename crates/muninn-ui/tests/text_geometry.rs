@@ -278,6 +278,64 @@ fn graph_node_rects(rt: &Runtime<State>) -> Vec<(String, [f32; 4])> {
     nodes
 }
 
+fn element_index(elements: &[ElementInfo], key: &str) -> usize {
+    elements
+        .iter()
+        .position(|element| !element.exiting && element.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing element {key}"))
+}
+
+fn element_rect(elements: &[ElementInfo], key: &str) -> [f32; 4] {
+    elements[element_index(elements, key)].rect
+}
+
+fn keyed_rect_with_prefix(elements: &[ElementInfo], prefix: &str) -> ([f32; 4], String) {
+    let element = elements
+        .iter()
+        .find(|element| {
+            !element.exiting
+                && element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with(prefix))
+        })
+        .unwrap_or_else(|| panic!("missing element prefix {prefix}"));
+    (element.rect, element.key.clone().unwrap_or_default())
+}
+
+fn is_descendant(elements: &[ElementInfo], index: usize, ancestor: usize) -> bool {
+    let mut parent = elements[index].parent;
+    while let Some(i) = parent {
+        if i == ancestor {
+            return true;
+        }
+        parent = elements[i].parent;
+    }
+    false
+}
+
+fn text_descendants(elements: &[ElementInfo], ancestor: usize) -> Vec<ElementInfo> {
+    elements
+        .iter()
+        .enumerate()
+        .filter(|(index, element)| {
+            !element.exiting
+                && element.role == "text"
+                && element.text.is_some()
+                && is_descendant(elements, *index, ancestor)
+        })
+        .map(|(_, element)| element.clone())
+        .collect()
+}
+
+fn direct_children(elements: &[ElementInfo], parent: usize) -> Vec<ElementInfo> {
+    elements
+        .iter()
+        .filter(|element| !element.exiting && element.parent == Some(parent))
+        .cloned()
+        .collect()
+}
+
 /// Visible text whose drawn box is clipped beyond what a scroll viewport
 /// allows, or lies outside the window.
 fn clipped_text(elements: &[ElementInfo], window: (f32, f32)) -> Vec<Clipped> {
@@ -556,6 +614,336 @@ fn every_mode_content_rect_changes_with_density_live() {
             "{} {key} did not move from Comfortable {comfortable:?} to Spacious {spacious:?}",
             scene.name()
         );
+    }
+}
+
+/// Issue #483: density scales the internal padding and gaps of the chrome and
+/// menus, not just the page bodies. Each density has the same fixed shell and
+/// target geometry, while every measured gap and inset follows
+/// `Density::spacing`.
+#[test]
+fn density_scales_chrome_inner_spacing_and_keeps_fixed_geometry() {
+    let desktop = WINDOW_SIZES[1];
+    let phone = (360.0, 780.0);
+
+    // Desktop Editor: topbar, mode switch, status bar and the sidebar note row.
+    let (_vault, mut rt) = runtime(Scene::Editor, desktop, Lang::EnUs);
+    let mut samples = Vec::new();
+    for density in Density::ALL {
+        rt.update(|s, _| s.set_density(density));
+        for _ in 0..24 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let topbar = element_rect(&elements, "topbar");
+        let sidebar_toggle = element_rect(&elements, "sidebar-toggle");
+        let back = element_rect(&elements, "history-back");
+        let forward = element_rect(&elements, "history-forward");
+        let switch = element_rect(&elements, "mode-switch");
+        let mode_editor_index = element_index(&elements, "mode-editor");
+        let mode_editor = elements[mode_editor_index].rect;
+        let mode_children = direct_children(&elements, mode_editor_index);
+        let mode_text = mode_children
+            .iter()
+            .find(|child| child.role == "text" && child.text.is_some())
+            .expect("the mode button's label");
+        let mode_icon = mode_children
+            .iter()
+            .find(|child| child.role != "text" && child.text.is_none() && child.rect[2] > 0.0)
+            .expect("the mode button's glyph");
+        let status_bar = element_rect(&elements, "status-bar");
+        let (indicator, _) = keyed_rect_with_prefix(&elements, "status-state-");
+        let dot = element_rect(&elements, "status-dot");
+        let status_text = element_rect(&elements, "status-text");
+        let note_row_index = element_index(&elements, "note-row-0");
+        let note_row = elements[note_row_index].rect;
+        let note_children = direct_children(&elements, note_row_index);
+        let note_dot = note_children.first().expect("the note row's dot").rect;
+        let note_texts = text_descendants(&elements, note_row_index);
+        assert!(
+            note_texts.len() >= 2,
+            "the note row draws a title and a subtitle"
+        );
+        let title = note_texts[0].rect;
+        samples.push((
+            density,
+            sidebar_toggle[0] - topbar[0],
+            forward[0] - (back[0] + back[2]),
+            mode_editor[0] - switch[0],
+            mode_text.rect[0] - (mode_icon.rect[0] + mode_icon.rect[2]),
+            indicator[0] - status_bar[0],
+            status_text[0] - (dot[0] + dot[2]),
+            note_dot[0] - note_row[0],
+            title[0] - (note_dot[0] + note_dot[2]),
+            [
+                topbar[3],
+                back[2],
+                back[3],
+                switch[3],
+                mode_editor[3],
+                status_bar[3],
+                note_row[3],
+            ],
+        ));
+    }
+    let fixed = samples[0].9;
+    for sample in &samples {
+        assert!(
+            sample
+                .9
+                .iter()
+                .zip(fixed.iter())
+                .all(|(a, b)| (a - b).abs() <= 0.01),
+            "fixed chrome geometry moved under {:?}: {:?} vs {:?}",
+            sample.0,
+            sample.9,
+            fixed
+        );
+        assert!(
+            (sample.9[0] - 58.0).abs() <= 0.5,
+            "topbar height changed under {:?}: {}",
+            sample.0,
+            sample.9[0]
+        );
+        assert!(
+            (sample.9[3] - 32.0).abs() <= 0.5 && (sample.9[4] - 26.0).abs() <= 0.5,
+            "mode switch heights changed under {:?}: {:?}",
+            sample.0,
+            (&sample.9[3], &sample.9[4])
+        );
+        assert!(
+            (sample.9[5] - 36.0).abs() <= 0.5,
+            "status bar height changed under {:?}: {}",
+            sample.0,
+            sample.9[5]
+        );
+        assert!(
+            (sample.9[6] - 48.0).abs() <= 0.5,
+            "note row height changed under {:?}: {}",
+            sample.0,
+            sample.9[6]
+        );
+    }
+    let names = [
+        "topbar padding",
+        "topbar gap",
+        "mode switch padding",
+        "mode button gap",
+        "status bar padding",
+        "status indicator gap",
+        "note row inset",
+        "note row inner gap",
+    ];
+    for (index, name) in names.iter().enumerate() {
+        let values: Vec<f32> = samples
+            .iter()
+            .map(|sample| match index {
+                0 => sample.1,
+                1 => sample.2,
+                2 => sample.3,
+                3 => sample.4,
+                4 => sample.5,
+                5 => sample.6,
+                6 => sample.7,
+                _ => sample.8,
+            })
+            .collect();
+        if index == 2 {
+            // A base of 3 rounds to 3 for Compact and Comfortable; the
+            // spacious step still grows and the mode button gap proves the
+            // Compact/Comfortable difference below.
+            assert!(
+                values[0] <= values[1] && values[1] < values[2],
+                "{name} did not grow into Spacious: {values:?}"
+            );
+        } else {
+            assert!(
+                values[0] < values[1] && values[1] < values[2],
+                "{name} did not scale across Compact/Comfortable/Spacious: {values:?}"
+            );
+        }
+    }
+    for (density, sample) in samples.iter().map(|s| (s.0, s)) {
+        assert!(
+            (sample.3 - density.spacing(3.0)).abs() <= 0.1,
+            "mode switch padding at {density:?}: {}",
+            sample.3
+        );
+        assert!(
+            (sample.4 - density.spacing(6.0)).abs() <= 0.1,
+            "mode button gap at {density:?}: {}",
+            sample.4
+        );
+        assert!(
+            (sample.5 - density.spacing(20.0)).abs() <= 0.1,
+            "status bar padding at {density:?}: {}",
+            sample.5
+        );
+        assert!(
+            (sample.6 - density.spacing(7.0)).abs() <= 0.1,
+            "status indicator gap at {density:?}: {}",
+            sample.6
+        );
+        assert!(
+            (sample.7 - density.spacing(20.0)).abs() <= 0.1,
+            "note row inset at {density:?}: {}",
+            sample.7
+        );
+        assert!(
+            (sample.8 - density.spacing(9.0)).abs() <= 0.1,
+            "note row inner gap at {density:?}: {}",
+            sample.8
+        );
+    }
+
+    // Phone navigation: internal bar gap and button icon/label gap scale while
+    // the 56/52 pt heights stay fixed.
+    let (_vault, mut rt) = runtime(Scene::Editor, phone, Lang::EnUs);
+    let mut phone_samples = Vec::new();
+    for density in Density::ALL {
+        rt.update(|s, _| s.set_density(density));
+        for _ in 0..24 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let nav = element_rect(&elements, "phone-nav");
+        let button_index = element_index(&elements, "mode-editor");
+        let button = elements[button_index].rect;
+        let next = element_rect(&elements, "mode-preview");
+        let children = direct_children(&elements, button_index);
+        let text = children
+            .iter()
+            .find(|child| child.role == "text" && child.text.is_some())
+            .expect("the mode button's label");
+        let icon = children
+            .iter()
+            .find(|child| child.role != "text" && child.text.is_none() && child.rect[2] > 0.0)
+            .expect("the mode button's glyph");
+        phone_samples.push((
+            density,
+            next[0] - (button[0] + button[2]),
+            text.rect[1] - (icon.rect[1] + icon.rect[3]),
+            nav[3],
+            button[3],
+        ));
+    }
+    for sample in &phone_samples {
+        assert!(
+            (sample.3 - 56.0).abs() <= 0.5,
+            "phone nav height changed under {:?}: {}",
+            sample.0,
+            sample.3
+        );
+        assert!(
+            (sample.4 - 52.0).abs() <= 0.5,
+            "phone nav button height changed under {:?}: {}",
+            sample.0,
+            sample.4
+        );
+    }
+    assert!(
+        phone_samples[0].1 < phone_samples[1].1 && phone_samples[1].1 < phone_samples[2].1,
+        "phone nav bar gap did not scale: {:?}",
+        phone_samples.iter().map(|s| s.1).collect::<Vec<_>>()
+    );
+    for (density, sample) in phone_samples.iter().map(|s| (s.0, s)) {
+        assert!(
+            (sample.1 - density.spacing(8.0)).abs() <= 0.1,
+            "phone nav bar gap at {density:?}: {}",
+            sample.1
+        );
+        assert!(
+            (sample.2 - density.spacing(2.0)).abs() <= 0.25,
+            "phone nav button gap at {density:?}: {}",
+            sample.2
+        );
+    }
+
+    // Palette row and inline context-menu row: inner insets scale, the 30 pt
+    // menu row target does not.
+    let (_vault, mut rt) = runtime(Scene::Palette, desktop, Lang::EnUs);
+    let mut palette_offsets = Vec::new();
+    for density in Density::ALL {
+        rt.update(|s, _| s.set_density(density));
+        for _ in 0..24 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let row_index = element_index(&elements, "palette-item-0");
+        let row = elements[row_index].rect;
+        let text = text_descendants(&elements, row_index)
+            .into_iter()
+            .next()
+            .expect("the palette row's title");
+        palette_offsets.push((density, text.rect[0] - row[0]));
+    }
+    for density in Density::ALL {
+        let palette = palette_offsets
+            .iter()
+            .find(|sample| sample.0 == density)
+            .expect("palette sample");
+        assert!(
+            (palette.1 - (density.spacing(14.0) + 6.0 + density.spacing(10.0))).abs() <= 0.1,
+            "palette row inset at {density:?}: {}",
+            palette.1
+        );
+    }
+    assert!(
+        palette_offsets[0].1 < palette_offsets[1].1 && palette_offsets[1].1 < palette_offsets[2].1
+    );
+
+    let (_vault, mut rt) = runtime(Scene::Editor, desktop, Lang::EnUs);
+    rt.update(|s, _| s.open_note_menu(0, 120.0, 120.0));
+    for _ in 0..12 {
+        rt.frame(1.0 / 60.0);
+    }
+    let mut menu_samples = Vec::new();
+    for density in Density::ALL {
+        rt.update(|s, _| s.set_density(density));
+        for _ in 0..24 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let menu = element_rect(&elements, "context-menu");
+        let row_index = element_index(&elements, "menu-rename");
+        let row = elements[row_index].rect;
+        let text = text_descendants(&elements, row_index)
+            .into_iter()
+            .next()
+            .expect("the menu row's label");
+        menu_samples.push((density, row[0] - menu[0], text.rect[0] - row[0], row[3]));
+    }
+    for (density, sample) in menu_samples.iter().map(|s| (s.0, s)) {
+        assert!(
+            (sample.1 - density.spacing(20.0)).abs() <= 0.1,
+            "context-menu left inset at {density:?}: {}",
+            sample.1
+        );
+        assert!(
+            (sample.2 - density.spacing(10.0)).abs() <= 0.1,
+            "context-menu row inset at {density:?}: {}",
+            sample.2
+        );
+        assert!(
+            (sample.3 - 30.0).abs() <= 0.5,
+            "context-menu row height moved under {density:?}: {}",
+            sample.3
+        );
+    }
+
+    // The 200% text sweep stays clean for every density on the surfaces whose
+    // chrome spacing changed here.
+    for density in Density::ALL {
+        for (scene, size) in [(Scene::Editor, desktop), (Scene::Palette, desktop)] {
+            let rt = runtime_200pct(scene, size, Lang::EnUs, density);
+            let found = clipped_text(&rt.elements(), size);
+            assert!(
+                found.is_empty(),
+                "[{}] 200% {density:?} {}",
+                scene.name(),
+                report(scene, size, &found)
+            );
+        }
     }
 }
 
