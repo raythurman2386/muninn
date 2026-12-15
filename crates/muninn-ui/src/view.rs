@@ -28,6 +28,7 @@ use muninn_i18n::{login_item_error, tray_error, update_available};
 
 use crate::accent::AccentChoice;
 use crate::saf_vaults::SafVaultState;
+use crate::settings::SafVault;
 use crate::{
     BurnSpace, DeleteConfirm, Density, GraphEffectIntensity, GraphEffects, LanguageChoice,
     LockPromptKind, MenuTarget, Mode, PaletteItem, ReduceMotion, SettingsTab, State, ThemeMode,
@@ -42,7 +43,7 @@ thread_local! {
     static FRAME_DENSITY: Cell<Density> = const { Cell::new(Density::Comfortable) };
 }
 
-fn spaced_frame(base: f32) -> f32 {
+pub(crate) fn spaced_frame(base: f32) -> f32 {
     FRAME_DENSITY.with(|density| density.get().spacing(base))
 }
 
@@ -385,7 +386,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .key("search-box")
         .label(t(TextKey::SidebarSearch))
         .h(if c { 48.0 } else { 34.0 })
-        .mx(12.0)
+        .mx(s.spaced(12.0))
         .px(s.spaced(9.0))
         .gap(s.spaced(7.0))
         .radius(7.0)
@@ -446,8 +447,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
     let new_note = row()
         .key("new-note")
         .h(if c { 48.0 } else { 34.0 })
-        .mx(12.0)
-        .mt(8.0)
+        .mx(s.spaced(12.0))
+        .mt(s.spaced(8.0))
         .px(s.spaced(10.0))
         .gap(s.spaced(7.0))
         .radius(7.0)
@@ -480,7 +481,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .child(brand)
         .child(search)
         .child(new_note)
-        .child(divider_h(k).mt(8.0))
+        .child(divider_h(k).mt(s.spaced(8.0)))
         .child(note_tag_summary(s, k))
         .child({
             let mut scroller = col()
@@ -737,7 +738,7 @@ pub(crate) fn close_button(
     let label = t(TextKey::Close);
     pressable(k, key.into())
         .h(28.0)
-        .px(10.0)
+        .px(spaced_frame(10.0))
         .center_y()
         .border(1.0, k.c.border_muted)
         .focusable(true)
@@ -760,7 +761,9 @@ pub(crate) fn close_button_compact(
     key: impl Into<String>,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
-    close_button(k, key, on_press).h(48.0).px(16.0)
+    close_button(k, key, on_press)
+        .h(48.0)
+        .px(spaced_frame(16.0))
 }
 
 /// Stable test key for a folder (`""` → `root`).
@@ -802,7 +805,7 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
         .key(format!("note-row-{id}"))
         .w_full()
         .h(48.0)
-        .gap(9.0)
+        .gap(s.spaced(9.0))
         .radius(7.0)
         .center_y()
         .fill(if lit {
@@ -838,7 +841,7 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(s.spaced(2.0))
                 .child(
                     text(note.title.clone())
                         .font(k.ty.ui_medium)
@@ -1409,7 +1412,7 @@ fn settings_header(s: &State, k: &Kit) -> El {
     })
     .help(t(TextKey::SettingsClose));
     header.child(spacer()).child(if compact {
-        close.h(48.0).px(16.0)
+        close.h(48.0).px(s.spaced(16.0))
     } else {
         close
     })
@@ -1667,42 +1670,102 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     tab
 }
 
+/// A non-interactive marker on the vault Settings draws as current: a check
+/// glyph and the current-vault word. Shared by every vault list so the active
+/// vault reads the same on desktop and on a phone.
+fn current_vault_marker(k: &Kit, key: String) -> El {
+    row()
+        .key(key)
+        .gap(spaced_frame(4.0))
+        .center_y()
+        .child(
+            icon(k.glyph.check_small, 12.0)
+                .color(k.c.text_accent)
+                .a11y_hidden(),
+        )
+        .child(
+            text(t(TextKey::SettingsVaultsPrivateCurrent))
+                .font(caption(k))
+                .color(k.c.text_base),
+        )
+}
+
+/// One selectable vault row with the shared selected fill, border and
+/// accessibility state.
+fn vault_option_row(
+    k: &Kit,
+    key: String,
+    label: &str,
+    current: bool,
+    index: usize,
+    total: usize,
+    height: f32,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(height)
+        .px(spaced_frame(8.0))
+        .radius(k.radius.md)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .role("option")
+        .label(label.to_owned())
+        .position_in_set(index + 1, total)
+        .focus_selected(current)
+        .fill(if current {
+            k.c.layer_03
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(if current { 1.0 } else { 0.0 }, k.c.border_strong)
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui_compact)
+                .color(k.c.text_base)
+                .grow(1.0)
+                .truncate(),
+        )
+}
+
 /// Desktop: the most recent folders, with the plain path the person chose.
 fn recent_vaults_section(s: &State, k: &Kit) -> El {
-    let mut recents = col().key("settings-recents").w_full().gap(2.0);
+    let mut recents = col().key("settings-recents").w_full().gap(s.spaced(2.0));
     if s.recent_vaults().is_empty() {
         recents = recents.child(
             text(t(TextKey::SettingsVaultsRecentEmpty))
                 .font(caption(k))
                 .color(k.c.text_faint)
-                .padding(4.0),
+                .padding(s.spaced(4.0)),
         );
     } else {
+        let total = s.recent_vaults().len();
+        let height = if s.compact() { 48.0 } else { 30.0 };
         for (index, path) in s.recent_vaults().iter().enumerate() {
-            recents = recents.child(
-                row()
-                    .key(format!("settings-recent-{index}"))
-                    .w_full()
-                    .h(30.0)
-                    .px(8.0)
-                    .radius(k.radius.md)
-                    .center_y()
-                    .cursor(Cursor::Pointer)
-                    .hover(k.c.hover)
-                    .press(k.c.pressed)
-                    .child(
-                        text(display_path(path))
-                            .font(k.ty.ui_compact)
-                            .color(k.c.text_base)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .on_press(move |s: &mut State| {
-                        if s.open_recent_vault(index) {
-                            s.close_settings();
-                        }
-                    }),
+            let current = s.is_current_vault(path);
+            let label = display_path(path);
+            let mut row = vault_option_row(
+                k,
+                format!("settings-recent-{index}"),
+                &label,
+                current,
+                index,
+                total,
+                height,
             );
+            if current {
+                row = row.child(current_vault_marker(
+                    k,
+                    format!("settings-recent-{index}-current"),
+                ));
+            }
+            recents = recents.child(row.on_press(move |s: &mut State| {
+                if s.open_recent_vault(index) {
+                    s.close_settings();
+                }
+            }));
         }
     }
     settings_section(
@@ -1718,10 +1781,13 @@ fn recent_vaults_section(s: &State, k: &Kit) -> El {
 ///
 /// Rows show a vault *name*, never a filesystem path: the phone has no folder
 /// to reveal and a `~` path would be a desktop instruction that does nothing
-/// here. The open vault carries the "Open" marker instead of a path suffix.
+/// here. The current vault is filled, ringed and carries the Current marker
+/// instead of a path suffix.
 fn app_private_vaults_section(s: &State, k: &Kit) -> El {
     let mut list = col().key("settings-app-vaults").w_full().gap(2.0);
-    for (index, vault) in s.app_private_vault_list().iter().enumerate() {
+    let vaults = s.app_private_vault_list();
+    let total = vaults.len();
+    for (index, vault) in vaults.iter().enumerate() {
         let label = if vault.is_default() {
             t(TextKey::SettingsVaultsPrivateDefault).to_owned()
         } else {
@@ -1729,30 +1795,21 @@ fn app_private_vaults_section(s: &State, k: &Kit) -> El {
         };
         let current = s.is_current_vault(&vault.path);
         let path = vault.path.clone();
-        let mut row = row()
-            .key(format!("settings-app-vault-{index}"))
-            .w_full()
-            .h(34.0)
-            .px(8.0)
-            .radius(k.radius.md)
-            .center_y()
-            .cursor(Cursor::Pointer)
-            .hover(k.c.hover)
-            .press(k.c.pressed)
-            .child(
-                text(label)
-                    .font(k.ty.ui_compact)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .truncate(),
-            );
+        let height = if s.compact() { 48.0 } else { 34.0 };
+        let mut row = vault_option_row(
+            k,
+            format!("settings-app-vault-{index}"),
+            &label,
+            current,
+            index,
+            total,
+            height,
+        );
         if current {
-            row = row.child(
-                text(t(TextKey::SettingsVaultsPrivateCurrent))
-                    .key(format!("settings-app-vault-{index}-current"))
-                    .font(caption(k))
-                    .color(k.c.text_muted),
-            );
+            row = row.child(current_vault_marker(
+                k,
+                format!("settings-app-vault-{index}-current"),
+            ));
         }
         list = list.child(row.on_press(move |s: &mut State| {
             if s.switch_app_private_vault(&path) {
@@ -1840,13 +1897,14 @@ fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
 /// never deletes a document. There is no path and no "Reveal" here, because a
 /// SAF tree has no local path.
 fn saf_vaults_section(s: &State, k: &Kit) -> El {
-    let mut list = col().key("settings-saf-vaults").w_full().gap(6.0);
+    let mut list = col().key("settings-saf-vaults").w_full().gap(s.spaced(6.0));
     let mut actions = row()
         .key("settings-saf-actions")
         .w_full()
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .center_y();
     actions = actions.child(saf_button(
+        s,
         k,
         "settings-saf-open",
         TextKey::SettingsVaultsSafOpenAction,
@@ -1855,6 +1913,7 @@ fn saf_vaults_section(s: &State, k: &Kit) -> El {
         },
     ));
     actions = actions.child(saf_button(
+        s,
         k,
         "settings-saf-refresh",
         TextKey::SettingsVaultsSafRefresh,
@@ -1877,105 +1936,11 @@ fn saf_vaults_section(s: &State, k: &Kit) -> El {
                 .key("settings-saf-empty")
                 .font(caption(k))
                 .color(k.c.text_faint)
-                .padding(4.0),
+                .padding(s.spaced(4.0)),
         );
     } else {
         for (index, vault) in s.saf_vaults().iter().enumerate() {
-            let state = s.saf_vault_state(vault);
-            let uri = vault.uri.clone();
-            let label = if vault.label.trim().is_empty() {
-                t(TextKey::SettingsVaultsSafUntitled).to_owned()
-            } else {
-                vault.label.clone()
-            };
-            let provider = saf_provider_label(&vault.provider);
-            let (grant_text, grant_colour) = match state {
-                SafVaultState::Open | SafVaultState::Ready if vault.can_write() => {
-                    (t(TextKey::SettingsVaultsSafReadWrite), k.c.text_muted)
-                }
-                SafVaultState::Open | SafVaultState::Ready => {
-                    (t(TextKey::SettingsVaultsSafReadOnly), k.c.text_muted)
-                }
-                SafVaultState::GrantLost => (t(TextKey::SettingsVaultsSafGrantLost), k.c.danger.fg),
-            };
-            let mut meta = col().gap(1.0).w_full();
-            if !provider.is_empty() {
-                meta = meta.child(
-                    text(provider)
-                        .font(caption(k))
-                        .color(k.c.text_faint)
-                        .truncate(),
-                );
-            }
-            meta = meta.child(
-                text(grant_text)
-                    .font(caption(k))
-                    .color(grant_colour)
-                    .wrap()
-                    .w_full(),
-            );
-            let mut row = row()
-                .key(format!("settings-saf-vault-{index}"))
-                .w_full()
-                .px(8.0)
-                .py(4.0)
-                .radius(k.radius.md)
-                .center_y()
-                .gap(8.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(1.0)
-                        .child(
-                            text(label)
-                                .key(format!("settings-saf-vault-{index}-label"))
-                                .font(k.ty.ui_compact)
-                                .color(k.c.text_base)
-                                .truncate(),
-                        )
-                        .child(meta),
-                );
-            let reconnect = uri.clone();
-            let remove = uri.clone();
-            match state {
-                SafVaultState::Open => {
-                    row = row.child(
-                        text(t(TextKey::SettingsVaultsPrivateCurrent))
-                            .key(format!("settings-saf-vault-{index}-current"))
-                            .font(caption(k))
-                            .color(k.c.text_muted),
-                    );
-                }
-                SafVaultState::Ready => {
-                    row = row.child(saf_button(
-                        k,
-                        &format!("settings-saf-vault-{index}-open"),
-                        TextKey::SettingsVaultsSafOpenAction,
-                        move |s: &mut State| {
-                            s.open_saf_vault(&reconnect);
-                        },
-                    ));
-                }
-                SafVaultState::GrantLost => {
-                    row = row.child(saf_button(
-                        k,
-                        &format!("settings-saf-vault-{index}-reconnect"),
-                        TextKey::SettingsVaultsSafReconnect,
-                        move |s: &mut State| {
-                            s.pick_saf_vault();
-                        },
-                    ));
-                }
-            }
-            row = row.child(saf_button(
-                k,
-                &format!("settings-saf-vault-{index}-remove"),
-                TextKey::SettingsVaultsSafRemove,
-                move |s: &mut State| {
-                    s.remove_saf_vault(&remove);
-                },
-            ));
-            list = list.child(row);
+            list = list.child(saf_vault_row(s, k, index, vault));
         }
     }
     list = list.child(
@@ -1996,11 +1961,141 @@ fn saf_vaults_section(s: &State, k: &Kit) -> El {
 }
 
 /// A small text action inside a folder-vault row.
-fn saf_button(k: &Kit, key: &str, label: TextKey, on_press: impl Fn(&mut State) + 'static) -> El {
+fn saf_grant_copy(state: SafVaultState, can_write: bool, k: &Kit) -> (&'static str, Color) {
+    match state {
+        SafVaultState::Open | SafVaultState::Ready if can_write => {
+            (t(TextKey::SettingsVaultsSafReadWrite), k.c.text_muted)
+        }
+        SafVaultState::Open | SafVaultState::Ready => {
+            (t(TextKey::SettingsVaultsSafReadOnly), k.c.text_muted)
+        }
+        SafVaultState::GrantLost => (t(TextKey::SettingsVaultsSafGrantLost), k.c.danger.fg),
+    }
+}
+
+fn saf_meta(s: &State, k: &Kit, provider: &str, state: SafVaultState, can_write: bool) -> El {
+    let (grant_text, grant_colour) = saf_grant_copy(state, can_write, k);
+    let mut meta = col().gap(s.spaced(1.0)).w_full().min_w(0.0);
+    if !provider.is_empty() {
+        meta = meta.child(
+            text(provider.to_owned())
+                .font(caption(k))
+                .color(k.c.text_faint)
+                .truncate(),
+        );
+    }
+    meta.child(
+        text(grant_text)
+            .font(caption(k))
+            .color(grant_colour)
+            .wrap()
+            .w_full(),
+    )
+}
+
+fn saf_row_action(s: &State, k: &Kit, index: usize, state: SafVaultState, uri: &str) -> Option<El> {
+    match state {
+        SafVaultState::Open => None,
+        SafVaultState::Ready => Some(saf_button(
+            s,
+            k,
+            &format!("settings-saf-vault-{index}-open"),
+            TextKey::SettingsVaultsSafOpenAction,
+            {
+                let uri = uri.to_owned();
+                move |s: &mut State| {
+                    s.open_saf_vault(&uri);
+                }
+            },
+        )),
+        SafVaultState::GrantLost => Some(saf_button(
+            s,
+            k,
+            &format!("settings-saf-vault-{index}-reconnect"),
+            TextKey::SettingsVaultsSafReconnect,
+            move |s: &mut State| {
+                s.pick_saf_vault();
+            },
+        )),
+    }
+}
+
+fn saf_vault_row(s: &State, k: &Kit, index: usize, vault: &SafVault) -> El {
+    let state = s.saf_vault_state(vault);
+    let current = s.is_current_saf_vault(&vault.uri);
+    let label = if vault.label.trim().is_empty() {
+        t(TextKey::SettingsVaultsSafUntitled).to_owned()
+    } else {
+        vault.label.clone()
+    };
+    let provider = saf_provider_label(&vault.provider);
+    let mut row = row()
+        .key(format!("settings-saf-vault-{index}"))
+        .w_full()
+        .min_h(if s.compact() { 48.0 } else { 0.0 })
+        .px(s.spaced(8.0))
+        .py(s.spaced(4.0))
+        .radius(k.radius.md)
+        .center_y()
+        .gap(s.spaced(8.0))
+        .role("listitem")
+        .label(label.clone())
+        .focus_selected(current)
+        .fill(if current {
+            k.c.layer_03
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(if current { 1.0 } else { 0.0 }, k.c.border_strong)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(s.spaced(1.0))
+                .child(
+                    text(label)
+                        .key(format!("settings-saf-vault-{index}-label"))
+                        .font(k.ty.ui_compact)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(saf_meta(s, k, &provider, state, vault.can_write())),
+        );
+    if current {
+        row = row.child(current_vault_marker(
+            k,
+            format!("settings-saf-vault-{index}-current"),
+        ));
+    }
+    if let Some(button) = saf_row_action(s, k, index, state, &vault.uri) {
+        row = row.child(button);
+    }
+    let remove = vault.uri.clone();
+    row.child(saf_button(
+        s,
+        k,
+        &format!("settings-saf-vault-{index}-remove"),
+        TextKey::SettingsVaultsSafRemove,
+        move |s: &mut State| {
+            s.remove_saf_vault(&remove);
+        },
+    ))
+}
+
+fn saf_button(
+    s: &State,
+    k: &Kit,
+    key: &str,
+    label: TextKey,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
     pressable(k, key.to_owned())
-        .px(8.0)
-        .py(3.0)
+        .min_h(if s.compact() { 48.0 } else { 0.0 })
+        .px(s.spaced(8.0))
+        .py(s.spaced(3.0))
+        .center_y()
         .fill(k.c.layer_03)
+        .border(1.0, k.c.border_muted)
         .child(text(t(label)).font(caption(k)).color(k.c.text_base))
         .on_press(on_press)
 }
@@ -3188,9 +3283,9 @@ fn new_note_row(s: &State, k: &Kit) -> El {
     row()
         .key("new-note-prompt")
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .gap(9.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(9.0))
         .center_y()
         .child(
             text_input(&s.new_note_field, k.ty.ui_compact)
@@ -3215,8 +3310,8 @@ fn new_note_row(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .key("new-note-cancel")
-                .px(8.0)
-                .py(4.0)
+                .px(s.spaced(8.0))
+                .py(s.spaced(4.0))
                 .radius(6.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
@@ -3236,9 +3331,9 @@ fn rename_note_row(s: &State, k: &Kit) -> El {
         .key("rename-note-prompt")
         .w_full()
         .h(48.0)
-        .px(10.0)
-        .pl(20.0)
-        .gap(9.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(9.0))
         .radius(7.0)
         .center_y()
         .fill(k.alpha(k.c.text_accent, 0.10))
@@ -3264,8 +3359,8 @@ fn rename_note_row(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .key("rename-note-cancel")
-                .px(8.0)
-                .py(4.0)
+                .px(s.spaced(8.0))
+                .py(s.spaced(4.0))
                 .radius(6.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
@@ -3300,9 +3395,9 @@ fn folder_field_row(s: &State, k: &Kit, key: &str, placeholder: &str, is_new: bo
     row()
         .key(format!("{key}-row"))
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .gap(9.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(9.0))
         .center_y()
         .child(
             text_input(
@@ -3502,10 +3597,10 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
     let mut col_menu = col()
         .key("context-menu")
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .gap(2.0)
-        .py(4.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(2.0))
+        .py(s.spaced(4.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -3527,7 +3622,7 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
                 .key(format!("menu-{action}"))
                 .w_full()
                 .h(30.0)
-                .px(10.0)
+                .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
@@ -3562,7 +3657,7 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
             .key("menu-cancel")
             .w_full()
             .h(30.0)
-            .px(10.0)
+            .px(s.spaced(10.0))
             .radius(6.0)
             .center_y()
             .cursor(Cursor::Pointer)
@@ -3658,10 +3753,10 @@ fn move_picker(s: &State, k: &Kit, id: usize) -> El {
     let mut list = col()
         .key("move-picker")
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .gap(2.0)
-        .py(4.0);
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(2.0))
+        .py(s.spaced(4.0));
     for folder in s.vault.folders() {
         let label = if folder.is_empty() {
             t(TextKey::CommonVaultRoot).to_owned()
@@ -3673,7 +3768,7 @@ fn move_picker(s: &State, k: &Kit, id: usize) -> El {
                 .key(format!("move-to-{}", folder_slug(&folder)))
                 .w_full()
                 .h(30.0)
-                .px(10.0)
+                .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
@@ -3777,10 +3872,10 @@ fn link_impact_row(
     col()
         .key(key.to_owned())
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .py(6.0)
-        .gap(4.0)
+        .px(spaced_frame(10.0))
+        .pl(spaced_frame(20.0))
+        .py(spaced_frame(6.0))
+        .gap(spaced_frame(4.0))
         .radius(7.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -3794,7 +3889,7 @@ fn link_impact_row(
                 .key(toggle_key)
                 .w_full()
                 .h(26.0)
-                .gap(6.0)
+                .gap(spaced_frame(6.0))
                 .center_y()
                 .cursor(Cursor::Pointer)
                 .hover(k.c.hover)
@@ -3821,20 +3916,20 @@ fn link_impact_row(
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(spaced_frame(6.0))
                 .center_y()
                 .child(
                     pressable(k, confirm_key)
-                        .px(8.0)
-                        .py(3.0)
+                        .px(spaced_frame(8.0))
+                        .py(spaced_frame(3.0))
                         .fill(k.c.layer_03)
                         .child(text(confirm_label).font(caption(k)).color(k.c.text_base))
                         .on_press(move |s: &mut State| confirm(s)),
                 )
                 .child(
                     pressable(k, cancel_key)
-                        .px(8.0)
-                        .py(3.0)
+                        .px(spaced_frame(8.0))
+                        .py(spaced_frame(3.0))
                         .child(
                             text(t(TextKey::Cancel))
                                 .font(caption(k))
@@ -3855,16 +3950,16 @@ fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
     row()
         .key("delete-confirm")
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .gap(8.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .child(text(label).font(caption(k)).color(k.c.danger.fg).grow(1.0))
         .child(
             row()
                 .key("delete-yes")
-                .px(10.0)
-                .py(5.0)
+                .px(s.spaced(10.0))
+                .py(s.spaced(5.0))
                 .radius(6.0)
                 .center_y()
                 .fill(k.c.danger.fg)
@@ -3880,8 +3975,8 @@ fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
         .child(
             row()
                 .key("delete-cancel")
-                .px(10.0)
-                .py(5.0)
+                .px(s.spaced(10.0))
+                .py(s.spaced(5.0))
                 .radius(6.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
@@ -4003,7 +4098,7 @@ pub(crate) fn phone_nav(s: &State, k: &Kit) -> El {
         .key("phone-nav")
         .h(56.0)
         .w_full()
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .center()
         .fill(k.c.bg_deep);
     for (label, glyph, key, mode) in [
@@ -4082,7 +4177,7 @@ fn phone_nav_button(
         .checked(active)
         .grow(1.0)
         .h(52.0)
-        .gap(2.0)
+        .gap(spaced_frame(2.0))
         .center()
         .radius(8.0)
         .focusable(true)
@@ -4180,8 +4275,8 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(28.0)
-        .py(24.0)
+        .px(s.spaced(28.0))
+        .py(s.spaced(24.0))
         .center()
         .items_center()
         .child(
@@ -4190,8 +4285,8 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
                 .w_full()
                 .max_w(460.0)
                 .min_w(0.0)
-                .gap(8.0)
-                .padding(24.0)
+                .gap(s.spaced(8.0))
+                .padding(s.spaced(24.0))
                 .radius(k.radius.lg)
                 .fill(k.c.layer_01)
                 .border(1.0, k.c.border_base)
@@ -4222,7 +4317,7 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
                         .wrap()
                         .w_full()
                         .align(Align::Center)
-                        .pt(6.0),
+                        .pt(s.spaced(6.0)),
                 )
                 .child(
                     text(t(TextKey::LockedNoteBody))
@@ -4352,9 +4447,9 @@ fn welcome_banner(s: &State, k: &Kit) -> El {
     row()
         .key("welcome-banner")
         .w_full()
-        .px(20.0)
-        .py(9.0)
-        .gap(9.0)
+        .px(s.spaced(20.0))
+        .py(s.spaced(9.0))
+        .gap(s.spaced(9.0))
         .center_y()
         .fill(k.alpha(k.c.text_accent, 0.10))
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.text_accent))
@@ -4391,8 +4486,8 @@ fn welcome_banner(s: &State, k: &Kit) -> El {
 /// headline feature without adding a second page.
 fn welcome_graph_hint(k: &Kit) -> El {
     pressable(k, "welcome-graph-hint".to_owned())
-        .px(9.0)
-        .py(4.0)
+        .px(spaced_frame(9.0))
+        .py(spaced_frame(4.0))
         .radius(999.0)
         .fill(k.alpha(k.c.text_accent, 0.12))
         .border(1.0, k.alpha(k.c.text_accent, 0.35))
@@ -4876,8 +4971,8 @@ fn palette_layer(s: &State, k: &Kit) -> El {
         .key("palette-items")
         .w_full()
         .min_w(0.0)
-        .gap(1.0)
-        .pb(6.0);
+        .gap(s.spaced(1.0))
+        .pb(s.spaced(6.0));
     let mut section = "";
     for (index, item) in items.iter().enumerate() {
         if item.section() != section {
@@ -4920,8 +5015,8 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .key("palette-search")
                 .w_full()
                 .h(52.0)
-                .px(16.0)
-                .gap(10.0)
+                .px(s.spaced(16.0))
+                .gap(s.spaced(10.0))
                 .center_y()
                 .child(icon(&ic::MAGNIFYING_GLASS, 15.0).color(k.c.icon_muted))
                 .child(
@@ -4987,8 +5082,8 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .key("palette-footer")
                 .w_full()
                 .h(34.0)
-                .px(14.0)
-                .gap(10.0)
+                .px(s.spaced(14.0))
+                .gap(s.spaced(10.0))
                 .center_y()
                 .fill(k.c.layer_02)
                 .child(
@@ -5022,9 +5117,9 @@ fn palette_section(k: &Kit, title: &str) -> El {
     row()
         .key(format!("palette-section-{}", title.to_lowercase()))
         .w_full()
-        .px(14.0)
-        .pt(8.0)
-        .pb(3.0)
+        .px(spaced_frame(14.0))
+        .pt(spaced_frame(8.0))
+        .pb(spaced_frame(3.0))
         // Slice 16 fix: the listbox holds options only; a section heading is
         // visual grouping, not an option.
         .a11y_hidden()
@@ -5072,7 +5167,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
             k.c.text_muted,
         ),
     };
-    let mut text_column = col().grow(1.0).min_w(0.0).gap(1.0).child(
+    let mut text_column = col().grow(1.0).min_w(0.0).gap(s.spaced(1.0)).child(
         text(title.clone())
             .font(k.ty.ui_medium)
             .color(if selected {
@@ -5094,9 +5189,9 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
         .key(format!("palette-item-{index}"))
         .w_full()
         .min_h(42.0)
-        .px(14.0)
-        .py(6.0)
-        .gap(10.0)
+        .px(s.spaced(14.0))
+        .py(s.spaced(6.0))
+        .gap(s.spaced(10.0))
         .radius(6.0)
         .center_y()
         .fill(if selected {
@@ -5140,7 +5235,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
         .w_full()
         .min_w(0.0)
         .equal_columns(layout.columns)
-        .gap(12.0)
+        .gap(s.spaced(12.0))
         .items_stretch();
     for (index, (title, shortcuts)) in shortcut_groups().into_iter().enumerate() {
         sections = sections.child(help_section(s, k, index, title, shortcuts, &layout));
@@ -5603,7 +5698,11 @@ fn help_row(
 
 fn shortcut_keys(k: &Kit, section: usize, row_index: usize, raw: &str, width: Option<f32>) -> El {
     let label = shortcut_label(raw);
-    let mut keys = row().gap(6.0).center_y().flex_wrap().min_w(0.0);
+    let mut keys = row()
+        .gap(spaced_frame(6.0))
+        .center_y()
+        .flex_wrap()
+        .min_w(0.0);
     keys = match width {
         Some(width) => keys.w(width),
         None => keys.w_full(),
@@ -5613,7 +5712,7 @@ fn shortcut_keys(k: &Kit, section: usize, row_index: usize, raw: &str, width: Op
         if chord_index > 0 {
             keys = keys.child(text("/").font(caption(k)).color(k.c.text_faint));
         }
-        let mut group = row().gap(3.0).center_y();
+        let mut group = row().gap(spaced_frame(3.0)).center_y();
         for key in chord {
             group = group.child(keycap(
                 k,
@@ -5640,7 +5739,7 @@ fn keycap(k: &Kit, key: &str, label: &str) -> El {
         .key(key.to_owned())
         .h(22.0)
         .min_w(22.0)
-        .px(6.0)
+        .px(spaced_frame(6.0))
         .center()
         .radius(5.0)
         .fill(k.c.layer_03)
@@ -5690,7 +5789,7 @@ fn loading_page(s: &State, k: &Kit) -> El {
         .min_h(0.0)
         .center()
         .items_center()
-        .gap(12.0)
+        .gap(s.spaced(12.0))
         .child(
             text(t(TextKey::StartupScanning))
                 .font(k.ty.ui_medium)
@@ -5748,10 +5847,10 @@ fn vault_error_page(s: &State, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(40.0)
+        .px(s.spaced(40.0))
         .center()
         .items_center()
-        .gap(9.0)
+        .gap(s.spaced(9.0))
         .child(text(title).font(k.ty.ui_medium).color(k.c.danger.fg))
         .child(
             text(message)
@@ -5785,9 +5884,9 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
     let mut list = col()
         .key("broken-list")
         .w_full()
-        .gap(4.0)
-        .px(28.0)
-        .pb(24.0)
+        .gap(s.spaced(4.0))
+        .px(s.spaced(28.0))
+        .pb(s.spaced(24.0))
         .focus_group()
         .role("list");
     if broken.is_empty() {
@@ -5796,7 +5895,7 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
                 .key("broken-empty")
                 .font(k.ty.ui_compact)
                 .color(k.c.success.fg)
-                .padding(8.0),
+                .padding(s.spaced(8.0)),
         );
     }
     for entry in broken {
@@ -5808,8 +5907,8 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
                 .key(format!("broken-target-{slug}"))
                 .w_full()
                 .h(38.0)
-                .px(10.0)
-                .gap(8.0)
+                .px(s.spaced(10.0))
+                .gap(s.spaced(8.0))
                 .radius(7.0)
                 .center_y()
                 .hover(k.c.hover)
@@ -5839,9 +5938,9 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
                     .key(format!("broken-ref-{slug}-{id}"))
                     .w_full()
                     .h(30.0)
-                    .pl(40.0)
-                    .pr(10.0)
-                    .gap(7.0)
+                    .pl(s.spaced(40.0))
+                    .pr(s.spaced(10.0))
+                    .gap(s.spaced(7.0))
                     .radius(6.0)
                     .center_y()
                     .hover(k.c.hover)
@@ -5868,8 +5967,8 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .h(58.0)
-                .px(28.0)
-                .gap(10.0)
+                .px(s.spaced(28.0))
+                .gap(s.spaced(10.0))
                 .center_y()
                 .child(
                     text(t(TextKey::BrokenTitle))
@@ -5906,9 +6005,9 @@ fn startup_banner(s: &State, k: &Kit) -> El {
     row()
         .key("startup-banner")
         .w_full()
-        .px(20.0)
-        .py(7.0)
-        .gap(8.0)
+        .px(s.spaced(20.0))
+        .py(s.spaced(7.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(k.alpha(k.c.danger.fg, 0.08))
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.danger.fg))
@@ -5940,9 +6039,9 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
     let mut banner = row()
         .key("recovery-banner")
         .w_full()
-        .px(20.0)
-        .py(7.0)
-        .gap(8.0)
+        .px(s.spaced(20.0))
+        .py(s.spaced(7.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(k.alpha(k.c.warning.fg, 0.10))
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.warning.fg))
@@ -5959,7 +6058,7 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
         // Two copies of one note say which buffer each row restores.
         let both = s.recovered.iter().filter(|other| other.rel == rel).count() > 1;
         let mut row_el = row()
-            .gap(4.0)
+            .gap(s.spaced(4.0))
             .center_y()
             // The path gives up its 190 pt budget first, so the slot suffix
             // below stays whole and two rows for one note stay distinct.
@@ -5987,8 +6086,8 @@ fn recovery_banner(s: &State, k: &Kit) -> El {
         banner = banner.child(
             row_el.child(
                 pressable(k, format!("recovery-restore-{index}"))
-                    .px(6.0)
-                    .py(3.0)
+                    .px(s.spaced(6.0))
+                    .py(s.spaced(3.0))
                     .child(
                         text(t(TextKey::RecoveryRestore))
                             .font(caption(k))
@@ -6048,9 +6147,9 @@ fn update_banner(s: &State, k: &Kit) -> El {
     let mut banner = row()
         .key("update-banner")
         .w_full()
-        .px(20.0)
-        .py(7.0)
-        .gap(8.0)
+        .px(s.spaced(20.0))
+        .py(s.spaced(7.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(k.alpha(k.c.success.fg, 0.08))
         .label(t(TextKey::UpdateAvailableTitle))
@@ -6074,8 +6173,8 @@ fn update_banner(s: &State, k: &Kit) -> El {
         if s.self_update_supported() {
             banner = banner.child(
                 pressable(k, "update-now".to_owned())
-                    .px(6.0)
-                    .py(3.0)
+                    .px(s.spaced(6.0))
+                    .py(s.spaced(3.0))
                     .child(
                         text(t(TextKey::UpdateNow))
                             .font(caption(k))
@@ -6087,8 +6186,8 @@ fn update_banner(s: &State, k: &Kit) -> El {
         banner = banner
             .child(
                 pressable(k, "update-release-notes".to_owned())
-                    .px(6.0)
-                    .py(3.0)
+                    .px(s.spaced(6.0))
+                    .py(s.spaced(3.0))
                     .child(
                         text(t(TextKey::UpdateReleaseNotes))
                             .font(caption(k))
@@ -6098,8 +6197,8 @@ fn update_banner(s: &State, k: &Kit) -> El {
             )
             .child(
                 pressable(k, "update-dismiss".to_owned())
-                    .px(6.0)
-                    .py(3.0)
+                    .px(s.spaced(6.0))
+                    .py(s.spaced(3.0))
                     .child(
                         text(t(TextKey::UpdateDismiss))
                             .font(caption(k))
@@ -6157,10 +6256,10 @@ fn topbar(s: &State, k: &Kit) -> El {
     let title_col = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(2.0)
+        .gap(s.spaced(2.0))
         .child(
             row()
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(title)
@@ -6178,11 +6277,12 @@ fn topbar(s: &State, k: &Kit) -> El {
         .child(text(path).font(caption(k)).color(k.c.text_faint).truncate());
     let compact = s.compact();
     let mut bar = row()
+        .key("topbar")
         // 58 pt at 100%; the column grows instead of clipping the title and
         // path when the OS text scale makes them taller than the bar.
         .min_h(58.0)
-        .px(if compact { 12.0 } else { 20.0 })
-        .gap(if compact { 8.0 } else { 12.0 })
+        .px(s.spaced(if compact { 12.0 } else { 20.0 }))
+        .gap(s.spaced(if compact { 8.0 } else { 12.0 }))
         .center_y();
     if !compact {
         bar = bar.child(sidebar_toggle(s, k));
@@ -6447,8 +6547,8 @@ fn mode_switch(s: &State, k: &Kit) -> El {
     row()
         .key("mode-switch")
         .h(32.0)
-        .padding(3.0)
-        .gap(2.0)
+        .padding(s.spaced(3.0))
+        .gap(s.spaced(2.0))
         .radius(8.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
@@ -6514,8 +6614,8 @@ fn mode_button(
         .label(label)
         .role("button")
         .h(26.0)
-        .px(if icon_only { 6.0 } else { 9.0 })
-        .gap(6.0)
+        .px(spaced_frame(if icon_only { 6.0 } else { 9.0 }))
+        .gap(spaced_frame(6.0))
         .radius(6.0)
         .center_y()
         .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
@@ -6553,8 +6653,8 @@ fn find_bar(s: &State, k: &Kit) -> El {
         .key("find-bar")
         .w_full()
         .h(40.0)
-        .px(20.0)
-        .gap(8.0)
+        .px(s.spaced(20.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(k.c.layer_01)
         .child(icon(&ic::MAGNIFYING_GLASS, 13.0).color(k.c.text_muted))
@@ -7043,6 +7143,7 @@ fn sidebar_boards(s: &State, k: &Kit, filtering: bool) -> El {
         // #188: one row builder for the page's picker and this section, so a
         // board's title, folder and detail read the same in both.
         let body = crate::board_view::board_row_body(
+            s,
             k,
             &board.title,
             board.folder(),
@@ -7135,8 +7236,8 @@ fn attachment_strip(s: &State, current: usize, k: &Kit) -> El {
                 .child(body)
                 .child(
                     pressable(k, format!("attachment-open-{index}"))
-                        .px(9.0)
-                        .py(4.0)
+                        .px(s.spaced(9.0))
+                        .py(s.spaced(4.0))
                         .center_y()
                         .border(1.0, k.c.border_muted)
                         .child(
@@ -7199,7 +7300,7 @@ fn no_note(k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .center()
-        .gap(10.0)
+        .gap(spaced_frame(10.0))
         .child(
             text(t(TextKey::TopbarNoNoteSelected))
                 .font(k.ty.ui_medium)
@@ -7214,8 +7315,8 @@ fn no_note(k: &Kit) -> El {
             row()
                 .key("empty-new-note")
                 .h(34.0)
-                .px(13.0)
-                .gap(7.0)
+                .px(spaced_frame(13.0))
+                .gap(spaced_frame(7.0))
                 .radius(8.0)
                 .center_y()
                 .fill(k.c.layer_01)
@@ -7307,7 +7408,7 @@ fn status_bar(s: &State, k: &Kit) -> El {
     // a clean save keeps the muted text and only lights the dot.
     let indicator = row()
         .key(format!("status-state-{}", tone.slug()))
-        .gap(7.0)
+        .gap(s.spaced(7.0))
         .center_y()
         .child(
             el().key("status-dot")
@@ -7327,8 +7428,8 @@ fn status_bar(s: &State, k: &Kit) -> El {
         .h(36.0)
         // At 200% text the right-hand count is the last thing to fit; tighter
         // side padding keeps it inside the window on wider Windows metrics.
-        .px(if text_scale(k) > 1.5 { 8.0 } else { 20.0 })
-        .gap(7.0)
+        .px(s.spaced(if text_scale(k) > 1.5 { 8.0 } else { 20.0 }))
+        .gap(s.spaced(7.0))
         .center_y()
         .child(indicator);
     if s.error.is_some() && s.dirty() {
@@ -7392,8 +7493,8 @@ fn conflict_bar(s: &State, k: &Kit) -> El {
     let mut bar = row()
         .key("conflict-bar")
         .h(36.0)
-        .px(20.0)
-        .gap(7.0)
+        .px(s.spaced(20.0))
+        .gap(s.spaced(7.0))
         .center_y()
         .child(
             el().key("conflict-dot")
@@ -7459,8 +7560,8 @@ fn status_button(k: &Kit, label: &str, key: &str, action: fn(&mut State) -> bool
     let label = label.to_owned();
     let key = key.to_owned();
     pressable(k, key)
-        .px(8.0)
-        .py(4.0)
+        .px(spaced_frame(8.0))
+        .py(spaced_frame(4.0))
         .center_y()
         .child(text(label).font(caption(k)).color(k.c.text_base))
         .on_press(move |s: &mut State| {
@@ -7474,14 +7575,14 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
     };
     let note = &s.vault.notes[id];
     let outgoing_len = note.links.len();
-    let mut outgoing = col().w_full().gap(2.0);
+    let mut outgoing = col().w_full().gap(s.spaced(2.0));
     for (index, &target) in note.links.iter().enumerate() {
         outgoing = outgoing.child(rail_link(s, k, target, &s.vault, false, id, index));
     }
     if note.links.is_empty() {
         outgoing = outgoing.child(empty(k, t(TextKey::PreviewNoOutgoing)));
     }
-    let mut backlinks = col().w_full().gap(2.0);
+    let mut backlinks = col().w_full().gap(s.spaced(2.0));
     for (offset, &from) in note.backlinks.iter().enumerate() {
         backlinks = backlinks.child(rail_link(
             s,
@@ -7648,7 +7749,7 @@ fn rail_link(
 ) -> El {
     // Duplicate titles need their folder to be distinguishable here too.
     let title = vault.display_label(id);
-    let mut body = col().grow(1.0).min_w(0.0).gap(3.0).child(
+    let mut body = col().grow(1.0).min_w(0.0).gap(s.spaced(3.0)).child(
         text(title)
             .font(k.ty.ui_compact)
             .color(k.c.text_base)
@@ -7709,7 +7810,7 @@ fn empty(k: &Kit, message: &str) -> El {
     text(message)
         .font(caption(k))
         .color(k.c.text_faint)
-        .padding(8.0)
+        .padding(spaced_frame(8.0))
 }
 
 fn divider(k: &Kit) -> El {

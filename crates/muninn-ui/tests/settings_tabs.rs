@@ -11,8 +11,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{AppPrivateVaults, Settings, SettingsTab, State, on_key, poll, view};
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use muninn_i18n::Lang;
+use muninn_ui::{
+    AppPrivateVaults, Density, Settings, SettingsTab, State, display_path, on_key, poll,
+    resolve_kit, view,
+};
+use rune::{Color, ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+use serde_json::Value;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -102,6 +107,49 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     frames(rt, 4);
+}
+
+fn open_settings_screen(rt: &mut Runtime<State>) {
+    if rt.state.compact() {
+        click(rt, "phone-settings");
+        frames(rt, 8);
+    } else {
+        open_settings(rt);
+    }
+    assert!(rt.state.settings_open, "Settings is open");
+    assert!(rt.find("settings-panel").is_some());
+}
+
+fn element<'a>(elements: &'a [ElementInfo], key: &str) -> &'a ElementInfo {
+    elements
+        .iter()
+        .find(|element| !element.exiting && element.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing element {key}"))
+}
+
+fn a11y_find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    if value["key"] == key {
+        return Some(value);
+    }
+    value["children"]
+        .as_array()?
+        .iter()
+        .find_map(|child| a11y_find(child, key))
+}
+
+fn a11y_selected(value: &Value) -> bool {
+    value["states"].as_array().is_some_and(|states| {
+        states
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|state| state == "selected")
+    })
+}
+
+fn drawn_text(rt: &Runtime<State>, wanted: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .any(|element| !element.exiting && element.text.as_deref() == Some(wanted))
 }
 
 /// Every tab's body key, in tab-bar order.
@@ -271,6 +319,10 @@ impl Drop for PhoneFixture {
 }
 
 fn phone_fixture(tag: &str) -> PhoneFixture {
+    phone_fixture_at(tag, (1180.0, 780.0))
+}
+
+fn phone_fixture_at(tag: &str, size: (f32, f32)) -> PhoneFixture {
     let base = unique_dir(&format!("phone-{tag}"));
     let files = base.join("files");
     let default = files.join("Muninn");
@@ -295,10 +347,11 @@ fn phone_fixture(tag: &str) -> PhoneFixture {
     state.install_app_private_vaults(AppPrivateVaults::new(default.clone(), parent));
     // The host prunes on boot; do the same so the list reflects a real launch.
     assert!(state.prune_recent_vaults(), "the stale recents are removed");
-    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 2.0));
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
+    frames(&mut rt, 4);
     PhoneFixture {
         rt,
         base,
@@ -340,7 +393,7 @@ fn phone_vaults_tab_lists_switches_and_creates_app_private_vaults() {
             .into_iter()
             .filter_map(|element| element.text)
             .collect();
-    for name in ["Default vault", "Ideas", "Work", "Open"] {
+    for name in ["Default vault", "Ideas", "Work", "Current"] {
         assert!(
             texts.iter().any(|drawn| drawn == name),
             "{name} is drawn: {texts:?}"
@@ -352,7 +405,7 @@ fn phone_vaults_tab_lists_switches_and_creates_app_private_vaults() {
     );
     assert!(
         f.rt.find("settings-app-vault-0-current").is_some(),
-        "the default is marked as open"
+        "the default is marked as current"
     );
 
     // Ideas sorts before Work: row 1 and row 2.
@@ -441,6 +494,174 @@ fn phone_vaults_tab_lists_switches_and_creates_app_private_vaults() {
     );
 }
 
+/// #484: at 320 and 360 pt the app-private list marks the current vault with
+/// a selected fill, a strong edge, a check marker and an accessibility
+/// selection, while every row keeps its 48 pt touch target and safe inset.
+#[test]
+fn phone_app_private_current_row_is_touch_sized_selected_and_marked() {
+    for size in [(320.0, 700.0), (360.0, 780.0)] {
+        let mut f = phone_fixture_at("app-current", size);
+        let safe = [12.0, 8.0, 16.0, 4.0];
+        f.rt.set_safe_area(safe);
+        f.rt.set_keyboard_inset(0.0);
+        frames(&mut f.rt, 6);
+        open_settings_screen(&mut f.rt);
+        assert!(f.rt.state.compact(), "{size:?} is a phone width");
+        let kit = resolve_kit(&f.rt.state, true);
+        let elements = f.rt.elements();
+        let row = element(&elements, "settings-app-vault-0");
+        assert_eq!(row.role, "option");
+        assert_eq!(row.label.as_deref(), Some("Default vault"));
+        assert!(row.item_selected, "the current row is selected at {size:?}");
+        assert!(
+            row.rect[3] >= 47.5,
+            "current row lost its 48 pt target at {size:?}: {:?}",
+            row.rect
+        );
+        assert_eq!(row.fill, kit.c.layer_03);
+        assert_eq!(row.border_color, Some(kit.c.border_strong));
+        assert!(
+            row.rect[0] >= safe[3] - 0.5 && row.rect[0] + row.rect[2] <= size.0 - safe[1] + 0.5,
+            "current row leaves the safe area at {size:?}: {:?}",
+            row.rect
+        );
+        let other = element(&elements, "settings-app-vault-1");
+        assert_eq!(other.role, "option");
+        assert!(!other.item_selected, "an inactive row is not selected");
+        assert_eq!(other.fill, Color::TRANSPARENT);
+        assert_eq!(other.border_color, None);
+        assert!(other.rect[3] >= 47.5);
+        let marker = element(&elements, "settings-app-vault-0-current");
+        assert!(!marker.focusable, "the current marker is non-interactive");
+        assert_ne!(marker.role, "button");
+        assert!(
+            f.rt.find("settings-app-vault-1-current").is_none(),
+            "only the current row carries the marker"
+        );
+        assert!(drawn_text(&f.rt, "Current"));
+        let tree = f.rt.accessibility_json();
+        let current_node =
+            a11y_find(&tree, "settings-app-vault-0").expect("current row in the a11y tree");
+        assert!(a11y_selected(current_node), "{current_node}");
+        let other_node =
+            a11y_find(&tree, "settings-app-vault-1").expect("other row in the a11y tree");
+        assert!(!a11y_selected(other_node), "{other_node}");
+
+        for density in Density::ALL {
+            f.rt.update(|s, _| s.set_density(density));
+            frames(&mut f.rt, 12);
+            let elements = f.rt.elements();
+            let row = element(&elements, "settings-app-vault-0");
+            assert!(
+                row.rect[3] >= 47.5,
+                "current row lost its target under {density:?} at {size:?}: {:?}",
+                row.rect
+            );
+            assert!(row.item_selected);
+            assert_eq!(row.fill, kit.c.layer_03);
+            assert!(
+                row.rect[0] >= safe[3] - 0.5 && row.rect[0] + row.rect[2] <= size.0 - safe[1] + 0.5,
+                "current row left the safe area under {density:?} at {size:?}: {:?}",
+                row.rect
+            );
+            assert!(
+                elements.iter().any(|element| {
+                    !element.exiting
+                        && element.key.as_deref() == Some("settings-app-vault-0-current")
+                }),
+                "the marker left the current row under {density:?}"
+            );
+        }
+    }
+}
+
+/// #484: the desktop Recent vaults list marks the current folder the same way,
+/// as a 30 pt option on desktop and a 48 pt touch row on a narrow window.
+#[test]
+fn recent_vaults_mark_and_select_the_current_folder() {
+    let current = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
+    let other = TempVault::new(&[("Beta.md", "# Beta\n")]);
+    for (size, expected_height) in [
+        ((1180.0, 780.0), 30.0),
+        ((360.0, 780.0), 48.0),
+        ((320.0, 700.0), 48.0),
+    ] {
+        let config = unique_dir("recent-current-config");
+        let state_home = unique_dir("recent-current-state");
+        let settings = Settings {
+            last_vault: Some(current.path().to_path_buf()),
+            recent_vaults: vec![other.path().to_path_buf(), current.path().to_path_buf()],
+            ..Settings::default()
+        };
+        let state =
+            State::with_settings(current.path().to_path_buf(), state_home, config, settings);
+        let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        frames(&mut rt, 4);
+        open_settings_screen(&mut rt);
+        let kit = resolve_kit(&rt.state, true);
+        let expected_label = display_path(current.path());
+        let elements = rt.elements();
+        // State::with_settings records the open vault first in the MRU list.
+        let row = element(&elements, "settings-recent-0");
+        assert_eq!(row.role, "option");
+        assert_eq!(row.label.as_deref(), Some(expected_label.as_str()));
+        assert!(row.item_selected, "the current recent entry is selected");
+        assert!(
+            (row.rect[3] - expected_height).abs() <= 0.5,
+            "current recent row height at {size:?}: {:?}",
+            row.rect
+        );
+        assert_eq!(row.fill, kit.c.layer_03);
+        assert_eq!(row.border_color, Some(kit.c.border_strong));
+        let other_row = element(&elements, "settings-recent-1");
+        assert_eq!(other_row.role, "option");
+        assert!(!other_row.item_selected);
+        assert_eq!(other_row.fill, Color::TRANSPARENT);
+        assert_eq!(other_row.border_color, None);
+        assert!(
+            (other_row.rect[3] - expected_height).abs() <= 0.5,
+            "inactive recent row height at {size:?}: {:?}",
+            other_row.rect
+        );
+        let marker = element(&elements, "settings-recent-0-current");
+        assert!(!marker.focusable, "the current marker is non-interactive");
+        assert_ne!(marker.role, "button");
+        assert!(rt.find("settings-recent-1-current").is_none());
+        assert!(drawn_text(&rt, "Current"));
+        let tree = rt.accessibility_json();
+        let current_node =
+            a11y_find(&tree, "settings-recent-0").expect("current recent row in a11y tree");
+        assert!(a11y_selected(current_node), "{current_node}");
+        let other_node =
+            a11y_find(&tree, "settings-recent-1").expect("other recent row in a11y tree");
+        assert!(!a11y_selected(other_node), "{other_node}");
+    }
+}
+
+/// #484: the current vault marker keeps its translated word in every shipped
+/// language, including the five catalogs this build ships.
+#[test]
+fn current_vault_marker_copy_is_localised() {
+    use muninn_i18n::{Key as TextKey, t_in};
+    for (lang, expected) in [
+        (Lang::EnUs, "Current"),
+        (Lang::Es, "Actual"),
+        (Lang::Fr, "Actuel"),
+        (Lang::De, "Aktuell"),
+        (Lang::PtBr, "Atual"),
+    ] {
+        assert_eq!(
+            t_in(lang, TextKey::SettingsVaultsPrivateCurrent),
+            expected,
+            "{} current-vault marker",
+            lang.tag()
+        );
+    }
+}
+
 // ---- #471: Android folder vaults in Settings › Vaults ----------------------
 
 fn saf_grant(uri: &str) -> u32 {
@@ -456,10 +677,12 @@ fn saf_pick() -> Result<(), String> {
 }
 
 fn saf_open(
-    _uri: &str,
+    uri: &str,
     _persist: bool,
 ) -> Result<Arc<dyn muninn_core::VaultStore>, muninn_ui::SafOpenError> {
-    Err(muninn_ui::SafOpenError::Grant)
+    let store = muninn_core::MemoryStore::new(saf_root_of(uri));
+    store.put_file("Note.md", b"# Note\n");
+    Ok(Arc::new(store))
 }
 
 fn saf_release(_uri: &str) -> bool {
@@ -476,6 +699,96 @@ fn saf_invalidate(_root: &std::path::Path) -> bool {
 
 fn saf_view(_root: &std::path::Path, _path: &std::path::Path) -> bool {
     true
+}
+
+fn saf_current_runtime(size: (f32, f32)) -> Runtime<State> {
+    let live_uri = "content://com.android.externalstorage.documents/tree/primary%3AMuninn";
+    let base = unique_dir("saf-current");
+    let default = base.join("files/Muninn");
+    let parent = base.join("files/vaults");
+    for dir in [&default, &parent] {
+        fs::create_dir_all(dir).expect("vault folder");
+        fs::write(dir.join("Note.md"), "# Note\n").expect("note");
+    }
+    let config = base.join("config");
+    fs::create_dir_all(config.join("muninn")).expect("config root");
+    let state_home = base.join("state");
+    fs::create_dir_all(&state_home).expect("state root");
+    let settings = Settings {
+        last_vault: Some(default.clone()),
+        saf_vaults: vec![muninn_ui::SafVault {
+            uri: live_uri.to_owned(),
+            label: "Muninn folder".to_owned(),
+            provider: "com.android.externalstorage.documents".to_owned(),
+            grant: muninn_ui::SAF_GRANT_READ | muninn_ui::SAF_GRANT_WRITE,
+            last_opened: Some(2),
+        }],
+        ..Settings::default()
+    };
+    let mut state = State::with_settings(default.clone(), state_home, config, settings);
+    state.install_app_private_vaults(AppPrivateVaults::new(default, parent));
+    state.install_saf_vault_surface();
+    assert!(
+        state.open_saf_vault(live_uri),
+        "the live folder vault opens"
+    );
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    frames(&mut rt, 4);
+    rt.set_safe_area([12.0, 8.0, 16.0, 4.0]);
+    rt.set_keyboard_inset(0.0);
+    frames(&mut rt, 6);
+    open_settings_screen(&mut rt);
+    rt
+}
+
+fn assert_saf_current_row(rt: &mut Runtime<State>, size: (f32, f32), kit: &rune_kit::Kit) {
+    let safe = [12.0, 8.0, 16.0, 4.0];
+    let elements = rt.elements();
+    let row = element(&elements, "settings-saf-vault-0");
+    assert_eq!(row.role, "listitem");
+    assert_eq!(row.label.as_deref(), Some("Muninn folder"));
+    assert!(row.item_selected, "the current folder vault is selected");
+    assert!(
+        row.rect[3] >= 47.5,
+        "current folder row target: {:?}",
+        row.rect
+    );
+    assert_eq!(row.fill, kit.c.layer_03);
+    assert_eq!(row.border_color, Some(kit.c.border_strong));
+    assert!(row.rect[0] >= safe[3] - 0.5 && row.rect[0] + row.rect[2] <= size.0 - safe[1] + 0.5);
+    let marker = element(&elements, "settings-saf-vault-0-current");
+    assert!(!marker.focusable && marker.role != "button");
+    assert!(drawn_text(rt, "Current"));
+    let label = element(&elements, "settings-saf-vault-0-label");
+    assert!(label.truncate, "the folder label truncates");
+    assert!(label.rect[0] + label.rect[2] <= row.rect[0] + row.rect[2] + 0.5);
+    let remove = element(&elements, "settings-saf-vault-0-remove");
+    assert!(remove.rect[3] >= 47.5, "Remove target: {:?}", remove.rect);
+    assert_eq!(remove.border_color, Some(kit.c.border_muted));
+    assert!(rt.find("settings-saf-vault-0-open").is_none());
+    let tree = rt.accessibility_json();
+    let current_node = a11y_find(&tree, "settings-saf-vault-0").expect("current folder row");
+    assert!(a11y_selected(current_node), "{current_node}");
+    for density in Density::ALL {
+        rt.update(|s, _| s.set_density(density));
+        frames(rt, 12);
+        let elements = rt.elements();
+        let row = element(&elements, "settings-saf-vault-0");
+        assert!(row.rect[3] >= 47.5 && row.item_selected);
+        assert_eq!(row.fill, kit.c.layer_03);
+        assert_eq!(row.border_color, Some(kit.c.border_strong));
+        assert!(
+            row.rect[0] >= safe[3] - 0.5 && row.rect[0] + row.rect[2] <= size.0 - safe[1] + 0.5
+        );
+        assert!(
+            elements.iter().any(|e| {
+                !e.exiting && e.key.as_deref() == Some("settings-saf-vault-0-current")
+            })
+        );
+    }
 }
 
 /// The folder section lists both kinds of phone vault, says which grant is
@@ -587,5 +900,13 @@ fn phone_vaults_tab_lists_folder_vaults_with_grant_state_and_actions() {
         rt.find("settings-saf-picking").is_some(),
         "the row says the system picker is open"
     );
+
+    // #484: open a live folder vault and check the current row at both phone
+    // widths: selected item, 48 pt target, shared marker and bordered Remove.
+    for size in [(320.0, 700.0), (360.0, 780.0)] {
+        let mut rt = saf_current_runtime(size);
+        let kit = resolve_kit(&rt.state, true);
+        assert_saf_current_row(&mut rt, size, &kit);
+    }
     muninn_ui::saf_vaults::uninstall_for_tests();
 }

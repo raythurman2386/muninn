@@ -248,7 +248,7 @@ pub(crate) fn prompt(s: &State, k: &Kit) -> Option<El> {
         .child(
             row()
                 .h(18.0)
-                .gap(6.0)
+                .gap(s.spaced(6.0))
                 .center_y()
                 .child(
                     text(t(TextKey::BoardLinkTitle))
@@ -268,7 +268,7 @@ pub(crate) fn prompt(s: &State, k: &Kit) -> Option<El> {
                 .key("board-note-link-error")
                 .font(crate::view::caption(k))
                 .color(k.c.danger.fg)
-                .padding(2.0),
+                .padding(s.spaced(2.0)),
         );
     }
     Some(card)

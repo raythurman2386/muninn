@@ -35,6 +35,7 @@ use muninn_core::VaultStore;
 use muninn_i18n::{Key as TextKey, could_not_be_read, t};
 
 use crate::State;
+use crate::view::spaced_frame;
 use crate::watch::FileState;
 
 /// The shortest rest before autosave writes (a board file can be
@@ -336,7 +337,7 @@ pub(crate) fn conflict_bar(
     };
     row()
         .key(format!("{page}-conflict"))
-        .gap(6.0)
+        .gap(spaced_frame(6.0))
         .center_y()
         // Slice 16: a conflict is an alert dialog (its choices are the way
         // out), its sentence an alert, and each choice a real button.
@@ -380,8 +381,8 @@ fn choice(k: &Kit, label: &str, key: String, action: fn(&mut State) -> bool) -> 
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
-        .px(8.0)
-        .py(4.0)
+        .px(spaced_frame(8.0))
+        .py(spaced_frame(4.0))
         .min_h(24.0)
         .center_y()
         .role("button")

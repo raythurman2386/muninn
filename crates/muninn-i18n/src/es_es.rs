@@ -163,7 +163,7 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Bóvedas guardadas dentro de Muninn. Toca una para cambiar; la abierta está marcada. La bóveda predeterminada siempre está aquí como camino de vuelta."
         }
         Key::SettingsVaultsPrivateDefault => "Bóveda predeterminada",
-        Key::SettingsVaultsPrivateCurrent => "Abierta",
+        Key::SettingsVaultsPrivateCurrent => "Actual",
         Key::SettingsVaultsPrivateNewLabel => "Nombre de la nueva bóveda",
         Key::SettingsVaultsPrivateNewHint => {
             "La carpeta permanece dentro de Muninn. Letras, números, espacios y guiones son válidos."

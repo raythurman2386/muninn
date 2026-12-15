@@ -163,7 +163,7 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Cofres guardados dentro do Muninn. Toque em um para trocar; o aberto fica marcado. O cofre padrão fica sempre aqui como caminho de volta."
         }
         Key::SettingsVaultsPrivateDefault => "Cofre padrão",
-        Key::SettingsVaultsPrivateCurrent => "Aberto",
+        Key::SettingsVaultsPrivateCurrent => "Atual",
         Key::SettingsVaultsPrivateNewLabel => "Nome do novo cofre",
         Key::SettingsVaultsPrivateNewHint => {
             "A pasta fica dentro do Muninn. Letras, números, espaços e hífens são aceitos."

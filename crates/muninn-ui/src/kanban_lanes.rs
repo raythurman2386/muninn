@@ -496,10 +496,10 @@ pub(crate) fn delete_lane_confirm(s: &State, k: &Kit, lane: usize) -> El {
     col()
         .key("context-menu")
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .gap(2.0)
-        .py(4.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(2.0))
+        .py(s.spaced(4.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -521,15 +521,15 @@ pub(crate) fn delete_lane_confirm(s: &State, k: &Kit, lane: usize) -> El {
                 .color(k.c.text_base)
                 .wrap_anywhere()
                 .w_full()
-                .px(10.0)
-                .py(6.0),
+                .px(s.spaced(10.0))
+                .py(s.spaced(6.0)),
         )
         .child(
             row()
                 .key("menu-delete")
                 .w_full()
                 .h(30.0)
-                .px(10.0)
+                .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
                 .cursor(rune::Cursor::Pointer)
@@ -544,8 +544,13 @@ pub(crate) fn delete_lane_confirm(s: &State, k: &Kit, lane: usize) -> El {
                 .on_press(|s: &mut State| s.pick_menu("delete")),
         )
         .child(
-            menu_row(k, "menu-cancel".to_owned(), t(TextKey::Cancel).to_owned())
-                .on_press(|s: &mut State| s.close_menu()),
+            menu_row(
+                s,
+                k,
+                "menu-cancel".to_owned(),
+                t(TextKey::Cancel).to_owned(),
+            )
+            .on_press(|s: &mut State| s.close_menu()),
         )
 }
 
@@ -570,10 +575,10 @@ pub(crate) fn lane_picker(s: &State, k: &Kit, lane: usize, index: usize) -> El {
     let mut list = col()
         .key("context-menu")
         .w_full()
-        .px(10.0)
-        .pl(20.0)
-        .gap(2.0)
-        .py(4.0)
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        .gap(s.spaced(2.0))
+        .py(s.spaced(4.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -590,22 +595,27 @@ pub(crate) fn lane_picker(s: &State, k: &Kit, lane: usize, index: usize) -> El {
     let lanes = s.kanban_board().map(|b| b.lanes()).unwrap_or_default();
     for (to, other) in lanes.iter().enumerate().filter(|(to, _)| *to != lane) {
         list = list.child(
-            menu_row(k, format!("move-to-lane-{to}"), other.title().to_owned())
+            menu_row(s, k, format!("move-to-lane-{to}"), other.title().to_owned())
                 .on_press(move |s: &mut State| s.move_card_to_lane(lane, index, to)),
         );
     }
     list.child(
-        menu_row(k, "menu-cancel".to_owned(), t(TextKey::Cancel).to_owned())
-            .on_press(|s: &mut State| s.close_menu()),
+        menu_row(
+            s,
+            k,
+            "menu-cancel".to_owned(),
+            t(TextKey::Cancel).to_owned(),
+        )
+        .on_press(|s: &mut State| s.close_menu()),
     )
 }
 
-fn menu_row(k: &Kit, key: String, label: String) -> El {
+fn menu_row(s: &State, k: &Kit, key: String, label: String) -> El {
     row()
         .key(key)
         .w_full()
         .h(30.0)
-        .px(10.0)
+        .px(s.spaced(10.0))
         .radius(6.0)
         .center_y()
         .cursor(rune::Cursor::Pointer)
@@ -640,8 +650,8 @@ pub(crate) fn lane_field(s: &State, k: &Kit) -> El {
         .focus_return(return_to)
         .single_line()
         .w_full()
-        .px(8.0)
-        .py(6.0)
+        .px(s.spaced(8.0))
+        .py(s.spaced(6.0))
         .radius(7.0)
         .border(1.0, k.c.border_base)
         .color(k.c.text_base)

@@ -1077,12 +1077,7 @@ struct PhoneChip<'a> {
 
 /// A 48pt phone action. Icon-only in the top row; labelled and sharing the
 /// row width in the sheet, so the two sheet buttons cannot clip or collide.
-fn phone_chip(
-    _s: &State,
-    k: &Kit,
-    spec: PhoneChip<'_>,
-    press: impl Fn(&mut State) + 'static,
-) -> El {
+fn phone_chip(s: &State, k: &Kit, spec: PhoneChip<'_>, press: impl Fn(&mut State) + 'static) -> El {
     // A sheet button sits on the sheet's own layer-02 fill, so it needs the
     // lighter layer-03 to stay visible; top-row chips use the normal tint.
     let (fill, edge) = if spec.wide {
@@ -1095,8 +1090,8 @@ fn phone_chip(
         .label(spec.label)
         .role("button")
         .h(PHONE_TOUCH)
-        .px(if spec.wide { 10.0 } else { 0.0 })
-        .gap(if spec.wide { 6.0 } else { 0.0 })
+        .px(s.spaced(if spec.wide { 10.0 } else { 0.0 }))
+        .gap(s.spaced(if spec.wide { 6.0 } else { 0.0 }))
         .center_y()
         .radius(10.0)
         .fill(fill)
@@ -1286,7 +1281,7 @@ fn info_compact(s: &State, k: &Kit) -> El {
     info_card(s, true, k)
         .child(
             row()
-                .gap(6.0)
+                .gap(s.spaced(6.0))
                 .center_y()
                 .child(
                     text(t(TextKey::GraphPageSelected))

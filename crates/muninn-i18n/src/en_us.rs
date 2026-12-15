@@ -137,7 +137,7 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Vaults kept inside Muninn. Tap one to switch; the open one is marked. The default vault is always here as a way back."
         }
         Key::SettingsVaultsPrivateDefault => "Default vault",
-        Key::SettingsVaultsPrivateCurrent => "Open",
+        Key::SettingsVaultsPrivateCurrent => "Current",
         Key::SettingsVaultsPrivateNewLabel => "New vault name",
         Key::SettingsVaultsPrivateNewHint => {
             "The folder stays inside Muninn. Letters, numbers, spaces and dashes are fine."
