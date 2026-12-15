@@ -171,6 +171,7 @@ keys! {
     SettingsVaultsAndroidBody => "settings.vaults.android.body",
     SettingsVaultsWebTitle => "settings.vaults.web.title",
     SettingsVaultsWebBody => "settings.vaults.web.body",
+    SettingsVaultsWebName => "settings.vaults.web.name",
     SettingsVaultsPrivateTitle => "settings.vaults.private.title",
     SettingsVaultsPrivateCaption => "settings.vaults.private.caption",
     SettingsVaultsPrivateDefault => "settings.vaults.private.default",

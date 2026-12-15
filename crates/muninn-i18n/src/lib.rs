@@ -644,6 +644,21 @@ pub fn restore_to(lane: &str) -> String {
     phrase_current(MsgKey::RestoreTo, &[lane])
 }
 
+/// `"Vault: <name>"`: the persistent active-vault label in the window chrome.
+///
+/// The vault name is either file data or a catalogued label (the app-private
+/// default, a SAF folder, or the browser vault); `strip_pseudo` keeps the
+/// pseudo marker around the whole sentence instead of nesting one pair.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(muninn_i18n::active_vault_label("Muninn"), "Vault: Muninn");
+/// ```
+pub fn active_vault_label(name: &str) -> String {
+    phrase_current(MsgKey::ActiveVaultLabel, &[strip_pseudo(name)])
+}
+
 /// `"Filter by #<tag>"`.
 ///
 /// A card's tag chip is a button that filters the board by that tag. The tag

@@ -158,6 +158,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsWebBody => {
             "Seu cofre fica no armazenamento privado deste navegador para este site. Ele não é uma pasta do seu sistema operacional. Exportar nas Configurações cria uma cópia durável."
         }
+        Key::SettingsVaultsWebName => "Cofre do navegador",
         Key::SettingsVaultsPrivateTitle => "Cofres neste telefone",
         Key::SettingsVaultsPrivateCaption => {
             "Cofres guardados dentro do Muninn. Toque em um para trocar; o aberto fica marcado. O cofre padrão fica sempre aqui como caminho de volta."

@@ -473,6 +473,16 @@ impl State {
         self.set_text_focus(false, false);
     }
 
+    /// Open Settings on the Vaults tab. Unlike [`Self::open_settings`], an
+    /// already-open Settings page on another tab switches to Vaults, so the
+    /// chrome's active-vault control always lands on the vault chooser.
+    pub fn open_settings_vaults(&mut self) {
+        self.open_settings();
+        if self.settings_tab != SettingsTab::Vaults {
+            self.set_settings_tab(SettingsTab::Vaults);
+        }
+    }
+
     /// Close the Settings page and return typing to the field that opened it.
     /// The vault-path field never keeps focus while hidden.
     pub fn close_settings(&mut self) {

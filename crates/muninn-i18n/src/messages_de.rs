@@ -158,6 +158,7 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         MsgKey::BoardCanvasSelected => "Zeichenfläche, {0}, Werkzeug {1}, {2} ausgewählt",
         MsgKey::CardLabelEmpty => "{0}, leere Karte",
         MsgKey::CardLabel => "{0}: {1}",
+        MsgKey::ActiveVaultLabel => "Tresor: {0}",
         MsgKey::ThemeLabel => "Design: {0} — klicken zum Wechseln (System, Dunkel, Hell)",
         MsgKey::AutosaveHelp => "Automatisches Speichern schreibt {0} s nach dem Ende der Eingabe.",
         MsgKey::Version => "Version {0}.",

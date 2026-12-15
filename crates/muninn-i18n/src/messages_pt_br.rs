@@ -168,6 +168,7 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         MsgKey::CardLabelEmpty => "{0}, cartão vazio",
         MsgKey::CardLabel => "{0}: {1}",
 
+        MsgKey::ActiveVaultLabel => "Cofre: {0}",
         MsgKey::ThemeLabel => "Tema: {0} — clique para alternar (Sistema, Escuro, Claro)",
         MsgKey::AutosaveHelp => {
             "O salvamento automático grava {0} s depois que você para de digitar."

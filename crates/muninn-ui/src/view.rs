@@ -15,8 +15,8 @@ use rune_theme_opencode::icons as ic;
 
 use muninn_core::{KanbanView, Vault, block_anchors, headings};
 use muninn_i18n::{
-    Key as TextKey, Lang, autosave_help, broken_links, deleted, files_skipped, focus_exit_help,
-    focus_help, link_impact, more_edits, new_folder_in, new_note_in, note_links,
+    Key as TextKey, Lang, active_vault_label, autosave_help, broken_links, deleted, files_skipped,
+    focus_exit_help, focus_help, link_impact, more_edits, new_folder_in, new_note_in, note_links,
     note_links_in_folder, note_tag_filter_summary, palette_kanban_folder, recovered_copies,
     recovered_for, referrers, results, scan_ms, scan_progress, shortcut_failed, shortcut_on,
     show_with_chord, sidebar_summary, status_counts, t, targets, theme_label, trash_empty,
@@ -1592,7 +1592,7 @@ fn vault_storage_section(s: &State, k: &Kit) -> El {
 /// so the compile-time mode still decides their card. Keeping the override on
 /// the state, rather than only on the build features, lets a headless test
 /// render the phone tab on any host.
-fn vault_storage_mode(s: &State) -> VaultStorage {
+pub(crate) fn vault_storage_mode(s: &State) -> VaultStorage {
     if s.app_private_vaults().is_some() {
         VaultStorage::AndroidPrivate
     } else {
@@ -4062,6 +4062,9 @@ fn main(s: &State, k: &Kit) -> El {
     // switcher and the history buttons) so the note is the page.
     if !focus {
         page = page.child(topbar(s, k)).child(divider_h(k));
+        if s.compact() {
+            page = page.child(active_vault_strip(s, k));
+        }
     }
     if s.find.is_some() && s.mode != Mode::Kanban {
         page = page.child(find_bar(s, k));
@@ -6236,6 +6239,42 @@ fn update_hint(method: crate::InstallMethod) -> TextKey {
     }
 }
 
+/// The persistent active-vault control: `"Vault: <name>"`, a named button
+/// that opens Settings › Vaults. Desktop places it in the topbar subtitle line
+/// and the phone gives it its own full-width strip below the topbar.
+fn active_vault(s: &State, k: &Kit) -> El {
+    let name = s.active_vault_name();
+    let label = active_vault_label(&name);
+    pressable(k, "active-vault".to_owned())
+        .w_full()
+        .min_w(0.0)
+        .role("button")
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .label(label.clone())
+        .help(label.clone())
+        .on_press(|s: &mut State| s.open_settings_vaults())
+        .child(
+            text(label)
+                .key("active-vault-name")
+                .font(caption(k))
+                .color(k.c.text_muted)
+                .min_w(0.0)
+                .grow(1.0)
+                .truncate(),
+        )
+}
+
+/// Phone-only strip directly under the topbar: a full-width, touch-sized
+/// entry to Settings › Vaults that grows with the OS text scale.
+fn active_vault_strip(s: &State, k: &Kit) -> El {
+    active_vault(s, k)
+        .min_h(48.0)
+        .px(s.spaced(12.0))
+        .py(s.spaced(12.0))
+        .center_y()
+}
+
 fn topbar(s: &State, k: &Kit) -> El {
     // Kanban slice 3 (s2 review N4): on the Kanban page the title is the
     // kanban shown, which may not be the selected note.
@@ -6253,6 +6292,7 @@ fn topbar(s: &State, k: &Kit) -> El {
             .and_then(|id| s.vault.notes.get(id))
             .is_some_and(|note| note.is_kanban() && !note.is_locked());
     let dirty = s.dirty();
+    let compact = s.compact();
     let title_col = col()
         .grow(1.0)
         .min_w(0.0)
@@ -6274,8 +6314,11 @@ fn topbar(s: &State, k: &Kit) -> El {
                     el()
                 }),
         )
-        .child(text(path).font(caption(k)).color(k.c.text_faint).truncate());
-    let compact = s.compact();
+        .child(if compact {
+            text(path).font(caption(k)).color(k.c.text_faint).truncate()
+        } else {
+            active_vault(s, k)
+        });
     let mut bar = row()
         .key("topbar")
         // 58 pt at 100%; the column grows instead of clipping the title and
@@ -6543,7 +6586,10 @@ fn mode_switch(s: &State, k: &Kit) -> El {
     // Between the phone breakpoint and ~900 pt the sidebar still leaves too
     // little title-bar width for five labelled mode buttons (clipped at 600
     // and in French at 840). Keep the accessible names and drop the words.
-    let icon_only = s.window_width.get() < 900.0;
+    // At 200% OS text the labelled buttons double in width and squeeze the
+    // topbar title column to almost nothing; keep the accessible words but
+    // show only the icons, as the narrow layout already does.
+    let icon_only = s.window_width.get() < 900.0 || k.ty.ui.size / 13.0 > 1.5;
     row()
         .key("mode-switch")
         .h(32.0)
@@ -8364,5 +8410,25 @@ mod vault_storage_tests {
                 "the browser build explains the site-private vault"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod active_vault_name_tests {
+    use super::VaultStorage;
+    use muninn_i18n::{Key as TextKey, t};
+
+    #[test]
+    fn the_web_private_vault_is_named_browser_vault() {
+        let (state, root) = crate::test_support::temp_state("active-vault-web");
+        assert_eq!(
+            state.active_vault_name_for_storage(VaultStorage::WebPrivate),
+            t(TextKey::SettingsVaultsWebName)
+        );
+        assert_eq!(
+            state.active_vault_name_for_storage(VaultStorage::WebPrivate),
+            "Browser vault"
+        );
+        crate::test_support::remove_temp(&root);
     }
 }

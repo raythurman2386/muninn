@@ -7,7 +7,8 @@
 use std::collections::BTreeSet;
 
 use muninn_i18n::{
-    DateNames, EN_US, Key, Lang, files, files_skipped, notes, relative_day, t, t_in,
+    DateNames, EN_US, Key, Lang, active_vault_label, files, files_skipped, notes, relative_day, t,
+    t_in,
 };
 
 #[test]
@@ -101,6 +102,66 @@ fn vault_current_marker_is_translated_in_every_language() {
             lang.tag()
         );
     }
+}
+
+/// #480: the persistent active-vault control names the open vault in every
+/// shipped language, and the browser's single vault has its own catalogued
+/// name instead of a hardcoded English literal.
+#[test]
+fn active_vault_copy_is_present_in_every_language() {
+    let before = Lang::current();
+    for &lang in Lang::SHIPPED {
+        let name = t_in(lang, Key::SettingsVaultsWebName);
+        assert!(
+            !name.trim().is_empty(),
+            "{} has no browser vault name",
+            lang.tag()
+        );
+        assert!(
+            !name.contains('\u{2014}'),
+            "{} browser vault name uses an em dash: {name:?}",
+            lang.tag()
+        );
+        muninn_i18n::set_lang(lang);
+        let label = active_vault_label("Plan");
+        assert!(
+            label.contains("Plan"),
+            "{} active-vault label dropped its name: {label:?}",
+            lang.tag()
+        );
+        assert!(
+            !label.contains('\u{2014}'),
+            "{} active-vault label uses an em dash: {label:?}",
+            lang.tag()
+        );
+        assert!(
+            !label.trim().is_empty(),
+            "{} active-vault label is empty",
+            lang.tag()
+        );
+    }
+    muninn_i18n::set_lang(before);
+    for (lang, expected) in [
+        (Lang::EnUs, "Browser vault"),
+        (Lang::Es, "Bóveda del navegador"),
+        (Lang::Fr, "Coffre du navigateur"),
+        (Lang::De, "Browser-Tresor"),
+        (Lang::PtBr, "Cofre do navegador"),
+    ] {
+        assert_eq!(t_in(lang, Key::SettingsVaultsWebName), expected);
+    }
+    let before = Lang::current();
+    for (lang, expected) in [
+        (Lang::EnUs, "Vault: Plan"),
+        (Lang::Es, "Bóveda: Plan"),
+        (Lang::Fr, "Coffre\u{a0}: Plan"),
+        (Lang::De, "Tresor: Plan"),
+        (Lang::PtBr, "Cofre: Plan"),
+    ] {
+        muninn_i18n::set_lang(lang);
+        assert_eq!(active_vault_label("Plan"), expected, "{}", lang.tag());
+    }
+    muninn_i18n::set_lang(before);
 }
 
 #[test]
