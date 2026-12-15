@@ -132,6 +132,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsWebBody => {
             "Your vault lives in this browser's private storage for this site. It is not a folder in your operating system. Export in Settings makes a durable copy."
         }
+        Key::SettingsVaultsWebName => "Browser vault",
         Key::SettingsVaultsPrivateTitle => "Vaults on this phone",
         Key::SettingsVaultsPrivateCaption => {
             "Vaults kept inside Muninn. Tap one to switch; the open one is marked. The default vault is always here as a way back."

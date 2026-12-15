@@ -158,6 +158,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsWebBody => {
             "Tu bóveda vive en el almacenamiento privado de este navegador para este sitio. No es una carpeta de tu sistema operativo. Exportar en Ajustes crea una copia duradera."
         }
+        Key::SettingsVaultsWebName => "Bóveda del navegador",
         Key::SettingsVaultsPrivateTitle => "Bóvedas en este teléfono",
         Key::SettingsVaultsPrivateCaption => {
             "Bóvedas guardadas dentro de Muninn. Toca una para cambiar; la abierta está marcada. La bóveda predeterminada siempre está aquí como camino de vuelta."

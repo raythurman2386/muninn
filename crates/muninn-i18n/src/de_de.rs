@@ -157,6 +157,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsWebBody => {
             "Ihr Tresor liegt im privaten Speicher dieses Browsers für diese Website. Er ist kein Ordner in Ihrem Betriebssystem. Exportieren in den Einstellungen erstellt eine dauerhafte Kopie."
         }
+        Key::SettingsVaultsWebName => "Browser-Tresor",
         Key::SettingsVaultsPrivateTitle => "Tresore auf diesem Telefon",
         Key::SettingsVaultsPrivateCaption => {
             "Tresore, die in Muninn liegen. Tippen Sie einen an, um zu wechseln; der geöffnete ist markiert. Der Standardtresor bleibt immer als Rückweg."

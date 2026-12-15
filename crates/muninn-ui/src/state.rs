@@ -2354,6 +2354,50 @@ impl State {
         self.app_private_vaults.as_ref()
     }
 
+    /// The open vault's display name for the persistent chrome indicator.
+    ///
+    /// Derived per frame from the state, never cached: a SAF descriptor can
+    /// change, an app-private vault's human name is its folder under the
+    /// layout (not a directory walk), and the browser has one site-private
+    /// vault.
+    #[must_use]
+    pub fn active_vault_name(&self) -> String {
+        self.active_vault_name_for_storage(crate::view::vault_storage_mode(self))
+    }
+
+    /// Resolver behind [`Self::active_vault_name`], with an explicit storage
+    /// mode so the browser branch stays testable in a native build.
+    pub(crate) fn active_vault_name_for_storage(
+        &self,
+        storage: crate::view::VaultStorage,
+    ) -> String {
+        if let Some(uri) = self.saf_open.as_deref() {
+            if let Some(vault) = self
+                .settings
+                .saf_vaults
+                .iter()
+                .find(|vault| vault.uri == uri)
+            {
+                let label = vault.label.trim();
+                if !label.is_empty() {
+                    return label.to_owned();
+                }
+            }
+            return t(TextKey::SettingsVaultsSafUntitled).to_owned();
+        }
+        if let Some(layout) = self.app_private_vaults.as_ref() {
+            let root = &self.vault.root;
+            if root.as_path() == layout.default_root() || same_path(root, layout.default_root()) {
+                return t(TextKey::SettingsVaultsPrivateDefault).to_owned();
+            }
+            return basename_or_path(root);
+        }
+        if storage == crate::view::VaultStorage::WebPrivate {
+            return t(TextKey::SettingsVaultsWebName).to_owned();
+        }
+        basename_or_path(&self.vault.root)
+    }
+
     /// The default vault followed by every named vault folder, sorted by name.
     ///
     /// The filesystem is the source of truth: a folder exists here because the
@@ -8163,6 +8207,18 @@ impl State {
 fn same_path(a: &Path, b: &Path) -> bool {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canonical(a) == canonical(b)
+}
+
+/// A vault folder's basename, falling back to the lossy full path when the
+/// root has no UTF-8 file name (for example `/` or a non-UTF-8 folder).
+fn basename_or_path(root: &Path) -> String {
+    if let Some(std::path::Component::Normal(name)) = root.components().next_back()
+        && let Some(name) = name.to_str()
+        && !name.is_empty()
+    {
+        return name.to_owned();
+    }
+    root.to_string_lossy().into_owned()
 }
 
 /// Expand a user-typed vault path: `~` and `~/…` use `$HOME` (or

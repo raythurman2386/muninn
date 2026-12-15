@@ -152,6 +152,7 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         MsgKey::CardLabelEmpty => "{0}, empty card",
         MsgKey::CardLabel => "{0}: {1}",
 
+        MsgKey::ActiveVaultLabel => "Vault: {0}",
         MsgKey::ThemeLabel => "Theme: {0} — click to cycle (System, Dark, Light)",
         MsgKey::AutosaveHelp => "Autosave writes {0} s after you stop typing.",
         MsgKey::Version => "Version {0}.",

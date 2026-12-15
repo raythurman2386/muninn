@@ -218,6 +218,7 @@ messages! {
     CardLabel => "msg.card_label.text", 2;
 
     // ---- Settings ----------------------------------------------------------
+    ActiveVaultLabel => "msg.active_vault.label", 1;
     ThemeLabel => "msg.settings.theme_label", 1;
     AutosaveHelp => "msg.settings.autosave_help", 1;
     Version => "msg.settings.version", 1;

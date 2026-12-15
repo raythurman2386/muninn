@@ -165,6 +165,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsWebBody => {
             "Votre coffre réside dans le stockage privé de ce navigateur pour ce site. Ce n’est pas un dossier de votre système d’exploitation. Exporter dans Réglages crée une copie durable."
         }
+        Key::SettingsVaultsWebName => "Coffre du navigateur",
         Key::SettingsVaultsPrivateTitle => "Coffres sur ce téléphone",
         Key::SettingsVaultsPrivateCaption => {
             "Coffres conservés dans Muninn. Touchez-en un pour changer ; celui qui est ouvert est marqué. Le coffre par défaut reste toujours là comme chemin de retour."
