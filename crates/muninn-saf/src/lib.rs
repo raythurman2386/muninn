@@ -491,6 +491,32 @@ impl SafStore {
 
     /// Register one entry a create returned. `false` means the row aliased an
     /// id this store already knows under another path and was not followed.
+    /// Keep a just-created document only when the provider stored the exact
+    /// requested name and its id does not collide with a cached path.
+    fn accept_created(&self, parent_rel: &str, name: &str, entry: &SafEntry) -> io::Result<()> {
+        if entry.name != name {
+            let _ = self.backend.delete(&entry.id);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Android created '{name}' as '{}'; the vault needs exact file names",
+                    entry.name
+                ),
+            ));
+        }
+        if !self.cache_entry(parent_rel, entry) {
+            let _ = self.backend.delete(&entry.id);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Android returned a created document whose id already names another path: {}",
+                    entry.id
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn cache_entry(&self, parent_rel: &str, entry: &SafEntry) -> bool {
         let root_id = self.backend.root_id().to_owned();
         let mut cache = self.cache_write();
@@ -846,15 +872,7 @@ impl VaultStore for SafStore {
                 let parent_id = self.resolve(parent)?;
                 self.require_flag(&parent_id, FLAG_DIR_SUPPORTS_CREATE, "create")?;
                 let entry = self.backend.create(&parent_id, name, false)?;
-                if !self.cache_entry(parent, &entry) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "Android returned a created document whose id already names another path: {}",
-                            entry.id
-                        ),
-                    ));
-                }
+                self.accept_created(parent, name, &entry)?;
                 if let Err(error) = self.backend.write(&entry.id, bytes) {
                     // A created document the write could not fill is a
                     // zero-byte file the user did not ask for; remove it.
@@ -1253,6 +1271,8 @@ mod tests {
         lists: AtomicUsize,
         stats: AtomicUsize,
         stamp: AtomicU64,
+        /// Suffix a provider appends when creating a new document (test-only).
+        create_suffix: Mutex<String>,
     }
 
     struct FakeInner {
@@ -1419,11 +1439,19 @@ mod tests {
                     format!("{name} already exists"),
                 ));
             }
+            let suffix = self.create_suffix.lock().unwrap().clone();
+            let stored = format!("{name}{suffix}");
+            if Self::lookup(&inner, parent_id, &stored).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{stored} already exists"),
+                ));
+            }
             let id = format!("doc-{}", inner.next);
             inner.next += 1;
             let doc = FakeDoc {
                 parent: Some(parent_id.to_owned()),
-                name: name.to_owned(),
+                name: stored,
                 is_dir,
                 bytes: Vec::new(),
                 flags: if is_dir {
@@ -1503,6 +1531,27 @@ mod tests {
             "content://com.android.externalstorage.documents/tree/primary%3AMuninn",
         ));
         (store, tree)
+    }
+
+    #[test]
+    fn a_provider_appended_extension_is_rejected_and_cleaned_up() {
+        let (store, tree) = fake_store();
+        tree.create_suffix.lock().unwrap().push_str(".json");
+        let board = store.root().join("Untitled board.excalidraw");
+        let error = store
+            .write_atomic(&board, b"{\"type\":\"excalidraw\"}")
+            .expect_err("a renamed created document must not be accepted silently");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing after cleanup")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.is_empty(),
+            "the orphaned document was removed: {names:?}"
+        );
     }
 
     #[test]

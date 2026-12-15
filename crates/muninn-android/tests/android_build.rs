@@ -267,6 +267,26 @@ fn saf_bridge_wire_rows_match_the_rust_reader() {
         assert!(saf.contains(kotlin), "SafVault.kt lost {kotlin}");
     }
 
+    // #488: Android providers append an extension for a known MIME type
+    // (an .excalidraw board created as application/json becomes .json), so
+    // create must verify the provider's actual display name, rename to the
+    // requested name and fail cleanly rather than returning a ghost row.
+    for needle in [
+        "if (stat.name != name)",
+        "DocumentsContract.renameDocument(",
+        "the folder provider named $name as",
+        "DocumentsContract.deleteDocument(resolver, documentUri(id))",
+    ] {
+        assert!(
+            saf.contains(needle),
+            "SafVault.create lost the created-name check: {needle}"
+        );
+    }
+    assert!(
+        rust.contains("Android created '{name}' as '{}'"),
+        "SafStore.write_atomic must reject a provider-renamed document"
+    );
+
     // #471: the picker answer crosses back through one JNI entry point, and the
     // activity routes `ACTION_OPEN_DOCUMENT_TREE` results to it.
     assert!(
