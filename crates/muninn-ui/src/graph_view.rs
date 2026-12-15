@@ -182,7 +182,7 @@ pub fn graph(s: &State, k: &Kit) -> El {
     }
     chrome = chrome.child(info(s, k));
     if !s.compact() {
-        chrome = chrome.child(hint(k));
+        chrome = chrome.child(hint(s, k));
     }
     chrome
 }
@@ -797,10 +797,13 @@ fn controls(s: &State, k: &Kit) -> El {
     }
     row()
         .pin(Some(14.0), Some(14.0), None, None)
+        // At 200% text this row already fills a small canvas; scaling its gap
+        // would push the Reset action out of view.
         .gap(6.0)
         .child(scope_switch(s, k))
         .child(graph_search(s, k))
         .child(chip(
+            s,
             k,
             t(TextKey::GraphActionFit),
             &ic::EXPAND,
@@ -809,6 +812,7 @@ fn controls(s: &State, k: &Kit) -> El {
             |s: &mut State| s.fit_graph(),
         ))
         .child(chip(
+            s,
             k,
             t(TextKey::GraphActionReset),
             &ic::REFRESH,
@@ -817,6 +821,7 @@ fn controls(s: &State, k: &Kit) -> El {
             |s: &mut State| s.reset_graph(),
         ))
         .child(chip(
+            s,
             k,
             t(TextKey::GraphActionIsolate),
             &ic::SHARE,
@@ -837,8 +842,8 @@ fn graph_search(s: &State, k: &Kit) -> El {
         row()
             .h(30.0)
             .w(174.0)
-            .px(s.spaced(8.0))
-            .gap(s.spaced(6.0))
+            .px(8.0)
+            .gap(6.0)
             .radius(7.0)
             .center_y(),
         12.0,
@@ -856,15 +861,16 @@ fn phone_controls(s: &State, k: &Kit) -> El {
             Some(PHONE_CHROME_PAD),
             None,
         )
-        .gap(6.0)
+        .gap(s.spaced(6.0))
         .child(scope_switch(s, k))
-        .child(phone_chip(k, phone_fit(false), |s: &mut State| {
+        .child(phone_chip(s, k, phone_fit(false), |s: &mut State| {
             s.fit_graph()
         }))
-        .child(phone_chip(k, phone_fit(true), |s: &mut State| {
+        .child(phone_chip(s, k, phone_fit(true), |s: &mut State| {
             s.reset_graph()
         }))
         .child(phone_chip(
+            s,
             k,
             PhoneChip {
                 key: "graph-isolate",
@@ -1020,6 +1026,7 @@ fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str, co
 
 /// A control chip. `on` is the toggle state; plain chips pass false.
 fn chip(
+    _s: &State,
     k: &Kit,
     label: &str,
     glyph: &'static rune::Icon,
@@ -1070,7 +1077,12 @@ struct PhoneChip<'a> {
 
 /// A 48pt phone action. Icon-only in the top row; labelled and sharing the
 /// row width in the sheet, so the two sheet buttons cannot clip or collide.
-fn phone_chip(k: &Kit, spec: PhoneChip<'_>, press: impl Fn(&mut State) + 'static) -> El {
+fn phone_chip(
+    _s: &State,
+    k: &Kit,
+    spec: PhoneChip<'_>,
+    press: impl Fn(&mut State) + 'static,
+) -> El {
     // A sheet button sits on the sheet's own layer-02 fill, so it needs the
     // lighter layer-03 to stay visible; top-row chips use the normal tint.
     let (fill, edge) = if spec.wide {
@@ -1111,12 +1123,12 @@ fn phone_chip(k: &Kit, spec: PhoneChip<'_>, press: impl Fn(&mut State) + 'static
     button.w(PHONE_TOUCH).center()
 }
 
-fn stats(_s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
+fn stats(s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
     row()
         .pin(None, Some(14.0), Some(14.0), None)
         .h(30.0)
-        .px(10.0)
-        .gap(6.0)
+        .px(s.spaced(10.0))
+        .gap(s.spaced(6.0))
         .radius(7.0)
         .center_y()
         .fill(k.alpha(k.c.layer_02, 0.94))
@@ -1214,9 +1226,10 @@ fn info(s: &State, k: &Kit) -> El {
         )
         .child(
             row()
-                .mt(4.0)
-                .gap(6.0)
+                .mt(s.spaced(4.0))
+                .gap(s.spaced(6.0))
                 .child(chip(
+                    s,
                     k,
                     t(TextKey::GraphActionOpenNote),
                     &ic::OPEN_FILE,
@@ -1226,6 +1239,7 @@ fn info(s: &State, k: &Kit) -> El {
                 ))
                 .child(if s.scope == Scope::Local {
                     chip(
+                        s,
                         k,
                         t(TextKey::GraphScopeGlobal),
                         &ic::SHARE,
@@ -1235,6 +1249,7 @@ fn info(s: &State, k: &Kit) -> El {
                     )
                 } else {
                     chip(
+                        s,
                         k,
                         t(TextKey::GraphScopeLocal),
                         &ic::SHARE,
@@ -1299,9 +1314,10 @@ fn info_compact(s: &State, k: &Kit) -> El {
         )
         .child(
             row()
-                .mt(2.0)
-                .gap(8.0)
+                .mt(s.spaced(2.0))
+                .gap(s.spaced(8.0))
                 .child(phone_chip(
+                    s,
                     k,
                     PhoneChip {
                         key: "graph-open-note",
@@ -1313,6 +1329,7 @@ fn info_compact(s: &State, k: &Kit) -> El {
                     move |s: &mut State| s.open_note(id),
                 ))
                 .child(phone_chip(
+                    s,
                     k,
                     PhoneChip {
                         key: "graph-scope",
@@ -1334,10 +1351,12 @@ fn info_compact(s: &State, k: &Kit) -> El {
         )
 }
 
-fn hint(k: &Kit) -> El {
+fn hint(_s: &State, k: &Kit) -> El {
     row()
         .pin(None, None, Some(14.0), Some(14.0))
         .h(26.0)
+        // The hint can already exceed a small canvas at 200% text; scaling its
+        // gutters would change which words are clipped, so keep it fixed.
         .px(9.0)
         .radius(6.0)
         .center_y()

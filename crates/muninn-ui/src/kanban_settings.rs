@@ -509,12 +509,16 @@ pub(crate) fn app_tab(s: &State, k: &Kit) -> El {
         effective: &effective,
         sources: &sources,
     };
-    let mut body = col().key("settings-tab-kanban").w_full().gap(14.0).child(
-        text(t(Key::KanbanUiDefaultsNote))
-            .font(crate::view::caption(k))
-            .color(k.c.text_muted)
-            .wrap(),
-    );
+    let mut body = col()
+        .key("settings-tab-kanban")
+        .w_full()
+        .gap(s.spaced(14.0))
+        .child(
+            text(t(Key::KanbanUiDefaultsNote))
+                .font(crate::view::caption(k))
+                .color(k.c.text_muted)
+                .wrap(),
+        );
     for section in KanbanSection::ALL {
         body = body.child(section_block(s, k, Context::App, section, &view));
     }
@@ -529,7 +533,10 @@ pub(crate) fn board_panel(s: &State, k: &Kit) -> El {
         effective: &effective,
         sources: &sources,
     };
-    let mut sections = col().key("kanban-settings-sections").w_full().gap(16.0);
+    let mut sections = col()
+        .key("kanban-settings-sections")
+        .w_full()
+        .gap(s.spaced(16.0));
     for section in KanbanSection::ALL {
         if section == KanbanSection::App {
             continue;
@@ -541,12 +548,12 @@ pub(crate) fn board_panel(s: &State, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(12.0)
+        .gap(s.spaced(12.0))
         .child(
             row()
                 .w_full()
                 .center_y()
-                .gap(10.0)
+                .gap(s.spaced(10.0))
                 .child(
                     text(t(Key::KanbanUiBoardSettings))
                         .font(k.ty.ui_medium)
@@ -585,7 +592,7 @@ fn section_block(
     section: KanbanSection,
     view: &View<'_>,
 ) -> El {
-    let mut rows = col().w_full().gap(12.0);
+    let mut rows = col().w_full().gap(s.spaced(12.0));
     for entry in kanban_keys_in(section) {
         if context == Context::Board && entry.scope == KanbanScope::AppOnly {
             continue;
@@ -619,12 +626,12 @@ fn setting_row(
     let mut row = col()
         .key(format!("kanban-setting-{}", entry.key))
         .w_full()
-        .gap(4.0)
+        .gap(s.spaced(4.0))
         .child(
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .child(
                     text(t(entry.label))
                         .key(format!("kanban-setting-{}-label", entry.key))
@@ -648,7 +655,7 @@ fn setting_row(
         )
         .child(control(s, k, context, entry, view));
     if has_reset(context, entry, view.sources) {
-        row = row.child(reset_buttons(k, context, entry, view.sources));
+        row = row.child(reset_buttons(s, k, context, entry, view.sources));
     }
     row
 }
@@ -660,8 +667,14 @@ fn has_reset(context: Context, entry: &KanbanKey, sources: &Sources) -> bool {
     }
 }
 
-fn reset_buttons(k: &Kit, context: Context, entry: &'static KanbanKey, sources: &Sources) -> El {
-    let mut buttons = row().w_full().gap(6.0);
+fn reset_buttons(
+    s: &State,
+    k: &Kit,
+    context: Context,
+    entry: &'static KanbanKey,
+    sources: &Sources,
+) -> El {
+    let mut buttons = row().w_full().gap(s.spaced(6.0));
     match context {
         Context::App => {
             if sources.app_has(entry.key) {
@@ -779,9 +792,9 @@ fn control(s: &State, k: &Kit, context: Context, entry: &'static KanbanKey, view
                 .build(k)
                 .key(format!("kanban-setting-{}-choice", entry.key))
         }
-        KanbanSettingKind::Number(number) => number_control(k, context, entry, value, number),
+        KanbanSettingKind::Number(number) => number_control(s, k, context, entry, value, number),
         KanbanSettingKind::MetadataList => metadata_control(s, k, context, entry, view),
-        KanbanSettingKind::TagColorList => tag_color_control(k, entry, value),
+        KanbanSettingKind::TagColorList => tag_color_control(s, k, entry, value),
     }
 }
 
@@ -826,6 +839,7 @@ fn text_control(s: &State, k: &Kit, context: Context, entry: &'static KanbanKey)
 }
 
 fn number_control(
+    s: &State,
     k: &Kit,
     context: Context,
     entry: &'static KanbanKey,
@@ -841,7 +855,7 @@ fn number_control(
     let key = entry.key;
     row()
         .key(format!("kanban-setting-{key}-number"))
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .center_y()
         .child(
             small_button(k, format!("kanban-setting-{key}-minus"), "−").on_press(
@@ -898,7 +912,7 @@ fn metadata_control(
     let mut rows = col()
         .key(format!("kanban-setting-{key}-list"))
         .w_full()
-        .gap(4.0);
+        .gap(s.spaced(4.0));
     if fields.is_empty() {
         rows = rows.child(
             text(t(Key::KanbanUiNoMetadataKeys))
@@ -913,7 +927,7 @@ fn metadata_control(
             row()
                 .key(format!("kanban-setting-{key}-row-{index}"))
                 .w_full()
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .center_y()
                 .child(
                     text(current.key.clone())
@@ -953,7 +967,7 @@ fn metadata_control(
         row()
             .key(format!("kanban-setting-{key}-add-row"))
             .w_full()
-            .gap(8.0)
+            .gap(s.spaced(8.0))
             .center_y()
             .child(
                 TextInput::new(new_field)
@@ -986,7 +1000,12 @@ fn metadata_control(
     )
 }
 
-fn tag_color_control(k: &Kit, entry: &'static KanbanKey, value: &KanbanSettingValue) -> El {
+fn tag_color_control(
+    s: &State,
+    k: &Kit,
+    entry: &'static KanbanKey,
+    value: &KanbanSettingValue,
+) -> El {
     let colors = match value {
         KanbanSettingValue::TagColors(colors) => colors.clone(),
         _ => Vec::new(),
@@ -994,7 +1013,7 @@ fn tag_color_control(k: &Kit, entry: &'static KanbanKey, value: &KanbanSettingVa
     let mut rows = col()
         .key(format!("kanban-setting-{}-list", entry.key))
         .w_full()
-        .gap(4.0);
+        .gap(s.spaced(4.0));
     if colors.is_empty() {
         rows = rows.child(
             text(t(Key::KanbanUiNoTagColours))
@@ -1007,7 +1026,7 @@ fn tag_color_control(k: &Kit, entry: &'static KanbanKey, value: &KanbanSettingVa
             row()
                 .key(format!("kanban-setting-{}-row-{index}", entry.key))
                 .w_full()
-                .gap(8.0)
+                .gap(s.spaced(8.0))
                 .child(
                     text(color.tag_key.clone())
                         .font(k.ty.ui_compact)

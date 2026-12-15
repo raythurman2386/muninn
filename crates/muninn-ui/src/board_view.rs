@@ -954,8 +954,8 @@ pub fn board(s: &State, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(28.0)
-                .pb(24.0)
+                .px(s.spaced(28.0))
+                .pb(s.spaced(24.0))
                 .child(surface(s, k)),
         );
     // #188: the board list floats under its header button; the surface takes
@@ -969,8 +969,8 @@ pub fn board(s: &State, k: &Kit) -> El {
 fn header(s: &State, k: &Kit) -> El {
     row()
         .h(58.0)
-        .px(28.0)
-        .gap(10.0)
+        .px(s.spaced(28.0))
+        .gap(s.spaced(10.0))
         .center_y()
         .child(board_picker_button(s, k))
         .child(spacer())
@@ -1346,32 +1346,35 @@ fn surface(s: &State, k: &Kit) -> El {
     let body = match s.board_open.as_ref() {
         Some(open) => match &open.scene {
             Ok(scene) => board_canvas(s, k, open, scene),
-            Err(e) => placeholder(
+            Err(e) => placeholder_with_gap(
                 k,
                 "board-placeholder",
                 &ic::DOT_GRID,
                 t(TextKey::BoardPageUnreadableTitle),
                 e,
                 s.compact(),
+                s.spaced(8.0),
             ),
         },
         // Slice 8: an empty Board shows the no-board placeholder once; the
         // header's New board is the one way in (#188 drops the copy inside).
-        None if s.boards.is_empty() => placeholder(
+        None if s.boards.is_empty() => placeholder_with_gap(
             k,
             "board-placeholder",
             &ic::DOT_GRID,
             t(TextKey::NoBoards),
             t(TextKey::BoardPageEmptyHint),
             s.compact(),
+            s.spaced(8.0),
         ),
-        None => placeholder(
+        None => placeholder_with_gap(
             k,
             "board-placeholder",
             &ic::DOT_GRID,
             t(TextKey::BoardPageNoOpenTitle),
             t(TextKey::BoardPageNoOpenDetail),
             s.compact(),
+            s.spaced(8.0),
         )
         .child(new_board_button(k, "board-new-empty")),
     };
@@ -1380,7 +1383,7 @@ fn surface(s: &State, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .gap(6.0);
+        .gap(s.spaced(6.0));
     // #188: with no boards at all, the placeholder is the whole story; the
     // heading would say "No boards yet" a second time.
     if !(s.board_open.is_none() && s.boards.is_empty()) {
@@ -1399,6 +1402,18 @@ pub(crate) fn placeholder(
     detail: &str,
     compact: bool,
 ) -> El {
+    placeholder_with_gap(k, key, glyph, title, detail, compact, 8.0)
+}
+
+fn placeholder_with_gap(
+    k: &Kit,
+    key: &str,
+    glyph: &'static rune::Icon,
+    title: &str,
+    detail: &str,
+    compact: bool,
+    gap: f32,
+) -> El {
     let mut card = col()
         .key(key)
         .w_full()
@@ -1409,7 +1424,7 @@ pub(crate) fn placeholder(
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
         .center()
-        .gap(8.0)
+        .gap(gap)
         .child(icon(glyph, 22.0).color(k.c.icon_muted));
     let title = text(title.to_owned())
         .key(format!("{key}-title"))
@@ -1778,8 +1793,8 @@ fn board_link_status(s: &State, k: &Kit) -> Option<El> {
             col()
                 .pin(Some(12.0), None, Some(12.0), Some(44.0))
                 .min_w(0.0)
-                .px(9.0)
-                .py(4.0)
+                .px(s.spaced(9.0))
+                .py(s.spaced(4.0))
                 .radius(6.0)
                 .fill(k.alpha(k.c.bg_deep, 0.78))
                 .child(status.wrap_anywhere().w_full().min_w(0.0)),
@@ -1789,7 +1804,7 @@ fn board_link_status(s: &State, k: &Kit) -> Option<El> {
         row()
             .pin(Some(12.0), None, None, Some(44.0))
             .h(26.0)
-            .px(9.0)
+            .px(s.spaced(9.0))
             .radius(6.0)
             .center_y()
             .fill(k.alpha(k.c.bg_deep, 0.78))
@@ -1816,8 +1831,8 @@ fn board_hint(s: &State, k: &Kit) -> El {
             .key("board-hint")
             .pin(Some(12.0), None, Some(12.0), Some(72.0))
             .min_w(0.0)
-            .px(9.0)
-            .py(4.0)
+            .px(s.spaced(9.0))
+            .py(s.spaced(4.0))
             .radius(6.0)
             .fill(k.alpha(k.c.bg_deep, 0.78))
             .child(compact_hint.wrap_anywhere().w_full().min_w(0.0));
@@ -1826,7 +1841,7 @@ fn board_hint(s: &State, k: &Kit) -> El {
         .key("board-hint")
         .pin(Some(12.0), None, None, Some(12.0))
         .h(26.0)
-        .px(9.0)
+        .px(s.spaced(9.0))
         .radius(6.0)
         .center_y()
         .fill(k.alpha(k.c.bg_deep, 0.78))

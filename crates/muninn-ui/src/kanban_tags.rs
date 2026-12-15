@@ -55,6 +55,7 @@ pub(crate) fn unique_tags(found: &CardText) -> Vec<&str> {
 /// The card's tag chips, when `show-tags-at-bottom` asks for them. A tag
 /// repeated in one card is shown once, with the first spelling.
 pub(crate) fn card_tags(
+    s: &State,
     k: &Kit,
     settings: &TagSettings,
     found: &CardText,
@@ -64,7 +65,7 @@ pub(crate) fn card_tags(
     if !settings.show_tags_at_bottom || found.tags.is_empty() {
         return rune::el();
     }
-    tag_chips(k, found, i, j, "kanban-card", None)
+    tag_chips(s, k, found, i, j, "kanban-card", None)
 }
 
 /// A card's tag chips as a row. The list and the table reuse it: the table
@@ -72,6 +73,7 @@ pub(crate) fn card_tags(
 /// `show-tags-at-bottom` says, because tags have a column of their own there
 /// (spec section 5, **Views**).
 pub(crate) fn tag_chips(
+    s: &State,
     k: &Kit,
     found: &CardText,
     i: usize,
@@ -82,7 +84,7 @@ pub(crate) fn tag_chips(
     let mut line = row()
         .key(format!("{prefix}-{i}-{j}-tags"))
         .w_full()
-        .gap(4.0)
+        .gap(s.spaced(4.0))
         .center_y()
         // Issue #66: a full row of chips, or one long #tag, must not blow the
         // card's width. Chips move onto the next line; a single chip is
@@ -100,7 +102,7 @@ pub(crate) fn tag_chips(
                 .min_h(18.0)
                 .min_w(0.0)
                 .shrink()
-                .px(6.0)
+                .px(s.spaced(6.0))
                 .radius(4.0)
                 .center_y()
                 .fill(k.alpha(k.c.text_accent, 0.10))

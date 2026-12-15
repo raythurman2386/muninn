@@ -205,7 +205,7 @@ pub(crate) fn prompt(s: &State, k: &Kit) -> Option<El> {
         .key("board-note-link-row")
         .w_full()
         .h(32.0)
-        .gap(6.0)
+        .gap(s.spaced(6.0))
         .center_y()
         .child(
             text_input(&s.board_note_link_field, k.ty.ui_compact)
@@ -237,8 +237,8 @@ pub(crate) fn prompt(s: &State, k: &Kit) -> Option<El> {
         .label(t(TextKey::BoardLinkTitle))
         .pin(Some(12.0), Some(56.0), None, None)
         .w(320.0)
-        .padding(8.0)
-        .gap(4.0)
+        .padding(s.spaced(8.0))
+        .gap(s.spaced(4.0))
         .radius(7.0)
         // Opaque, like the Board palette panel (#72 contrast): a translucent
         // layer takes its colour from arbitrary board paper, and `text_faint`

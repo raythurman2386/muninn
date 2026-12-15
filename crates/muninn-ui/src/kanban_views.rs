@@ -223,6 +223,7 @@ pub(crate) fn list(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
     }
     let content = if sections.is_empty() {
         empty_state(
+            s,
             k,
             "kanban-list-empty",
             t(TextKey::KanbanViewNoLanes),
@@ -232,7 +233,7 @@ pub(crate) fn list(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
         col()
             .key("kanban-list")
             .w_full()
-            .gap(14.0)
+            .gap(s.spaced(14.0))
             .children(sections)
     };
     col()
@@ -264,8 +265,8 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
     let section = col()
         .key(format!("kanban-list-lane-{i}"))
         .w_full()
-        .gap(6.0)
-        .padding(12.0)
+        .gap(s.spaced(6.0))
+        .padding(s.spaced(12.0))
         .radius(10.0)
         .fill(k.c.layer_01)
         .border(
@@ -284,7 +285,7 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
             over,
             lane.done_word().is_some(),
         ))
-        .child(list_head(k, i, lane, &count, over, s.compact()));
+        .child(list_head(s, k, i, lane, &count, over, s.compact()));
     if lane.collapsed() {
         return section.child(
             text(collapsed_cards(lane.cards().len()))
@@ -301,7 +302,7 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
     let mut list = col()
         .key(format!("kanban-list-lane-{i}-cards"))
         .w_full()
-        .gap(6.0)
+        .gap(s.spaced(6.0))
         .role("list")
         .label(lane_cards(lane.title()))
         .focus_group()
@@ -314,11 +315,19 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
 }
 
 /// One lane's header in the list: title, count, over-limit, Complete, menu.
-fn list_head(k: &Kit, i: usize, lane: &Lane, count: &str, over: bool, compact: bool) -> El {
+fn list_head(
+    s: &State,
+    k: &Kit,
+    i: usize,
+    lane: &Lane,
+    count: &str,
+    over: bool,
+    compact: bool,
+) -> El {
     let mut head = row()
         .key(format!("kanban-list-lane-{i}-head"))
         .w_full()
-        .gap(8.0)
+        .gap(s.spaced(8.0))
         .center_y()
         .child(
             text(lane.title().to_owned())
@@ -404,8 +413,8 @@ fn list_card(
     row()
         .key(key)
         .w_full()
-        .padding(10.0)
-        .gap(8.0)
+        .padding(s.spaced(10.0))
+        .gap(s.spaced(8.0))
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(width, border)
@@ -460,13 +469,13 @@ fn list_card(
                         .build(k),
                 )
                 .child(crate::kanban_dates::card_when(
-                    k, &ctx.dates, &found, ctx.today, i, j,
+                    s, k, &ctx.dates, &found, ctx.today, i, j,
                 ))
-                .child(crate::kanban_tags::card_tags(k, &ctx.tags, &found, i, j))
+                .child(crate::kanban_tags::card_tags(s, k, &ctx.tags, &found, i, j))
                 .child(crate::kanban_metadata::card_metadata_rows(
                     s, k, rows, value_note, i, j,
                 ))
-                .child(checklist_section(k, i, j, &checklist)),
+                .child(checklist_section(s, k, i, j, &checklist)),
         )
         .child(menu_button(
             k,
@@ -487,7 +496,7 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
     let find_hash = s.kanban_find_hash();
     let kit = crate::omarchy::kit_id(s, k.dark);
     let layout = ctx.table;
-    let mut rows = vec![table_head(k, layout)];
+    let mut rows = vec![table_head(s, k, layout)];
     for (i, lane) in board.lanes().iter().enumerate() {
         // A lane with its card menu open is built every frame, as on the board.
         if s.menu.as_ref().and_then(|menu| menu.target.lane()) == Some(i) {
@@ -515,6 +524,7 @@ pub(crate) fn table(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
     }
     let content = if board.lanes().is_empty() {
         empty_state(
+            s,
             k,
             "kanban-table-empty-board",
             t(TextKey::KanbanViewNoLanes),
@@ -566,6 +576,7 @@ fn table_lane_rows(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane, row
         .collect();
     if lane.collapsed() {
         rows.push(table_lane_note(
+            s,
             k,
             i,
             lane,
@@ -578,6 +589,7 @@ fn table_lane_rows(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane, row
     if cards.is_empty() {
         let no_match = filtering && !lane.cards().is_empty();
         rows.push(table_lane_note(
+            s,
             k,
             i,
             lane,
@@ -597,13 +609,13 @@ fn table_lane_rows(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane, row
 }
 
 /// The table's header: one label per column.
-fn table_head(k: &Kit, layout: TableLayout) -> El {
+fn table_head(s: &State, k: &Kit, layout: TableLayout) -> El {
     let mut head = row()
         .key("kanban-table-head")
         .w(layout.width)
         .h(32.0)
-        .px(10.0)
-        .gap(8.0)
+        .px(s.spaced(10.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(k.c.layer_01)
         .role("row")
@@ -696,7 +708,7 @@ fn table_row(
     let focused_key = format!("kanban-table-{i}-{j}");
     let mut card_cell = row()
         .key(format!("kanban-table-{i}-{j}-card"))
-        .gap(6.0)
+        .gap(s.spaced(6.0))
         .center_y()
         .grow(1.0)
         .min_w(0.0)
@@ -747,8 +759,8 @@ fn table_row(
         .key(format!("kanban-table-{i}-{j}"))
         .w(layout.width)
         .min_h(38.0)
-        .px(10.0)
-        .gap(8.0)
+        .px(s.spaced(10.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(if j.is_multiple_of(2) {
             k.c.layer_01
@@ -821,6 +833,7 @@ fn table_row(
     }
     if let Some(width) = layout.tags {
         el = el.child(crate::kanban_tags::tag_chips(
+            s,
             k,
             &found,
             i,
@@ -845,6 +858,7 @@ fn table_row(
 
 /// A lane with no rows: its name and a reason, in the table's columns.
 fn table_lane_note(
+    s: &State,
     k: &Kit,
     i: usize,
     lane: &Lane,
@@ -856,8 +870,8 @@ fn table_lane_note(
         .key(format!("kanban-table-lane-{i}"))
         .w(layout.width)
         .min_h(32.0)
-        .px(10.0)
-        .gap(8.0)
+        .px(s.spaced(10.0))
+        .gap(s.spaced(8.0))
         .center_y()
         .fill(k.c.layer_01);
     if let Some(width) = layout.lane {
@@ -913,7 +927,7 @@ fn empty_lane(k: &Kit, i: usize, filtered: bool) -> El {
 }
 
 /// An empty board's one line.
-fn empty_state(k: &Kit, key: &'static str, words: &'static str, compact: bool) -> El {
+fn empty_state(s: &State, k: &Kit, key: &'static str, words: &'static str, compact: bool) -> El {
     let text_key = if key == "kanban-list-empty" {
         "kanban-list-empty-text"
     } else {
@@ -933,7 +947,7 @@ fn empty_state(k: &Kit, key: &'static str, words: &'static str, compact: bool) -
         .key(key)
         .w_full()
         .min_w(0.0)
-        .padding(24.0)
+        .padding(s.spaced(24.0))
         .items_center()
         .child(words)
 }

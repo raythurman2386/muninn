@@ -110,6 +110,7 @@ impl State {
 
 /// A button in the archive page: `Restore`, `Restore to…`, `Delete`, `Close`.
 fn archive_button(
+    s: &State,
     k: &Kit,
     key: String,
     label: &'static str,
@@ -119,8 +120,8 @@ fn archive_button(
     row()
         .key(key)
         .h(26.0)
-        .px(9.0)
-        .gap(5.0)
+        .px(s.spaced(9.0))
+        .gap(s.spaced(5.0))
         .radius(6.0)
         .center_y()
         .border(1.0, k.c.border_muted)
@@ -140,30 +141,34 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
     let count = archived_cards(cards.len());
     let dates = s.kanban_date_settings();
     let tags = s.kanban_tag_settings();
-    let mut panel = col().key("kanban-archive-panel").w_full().gap(8.0).child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .child(
-                text(t(TextKey::Archive))
-                    .key("kanban-archive-title")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(
-                text(count)
-                    .key("kanban-archive-count")
-                    .font(crate::view::caption(k))
-                    .color(k.c.text_faint)
-                    .grow(1.0),
-            )
-            .child(crate::view::close_button(
-                k,
-                "kanban-archive-close",
-                State::close_kanban_archive,
-            )),
-    );
+    let mut panel = col()
+        .key("kanban-archive-panel")
+        .w_full()
+        .gap(s.spaced(8.0))
+        .child(
+            row()
+                .w_full()
+                .gap(s.spaced(10.0))
+                .center_y()
+                .child(
+                    text(t(TextKey::Archive))
+                        .key("kanban-archive-title")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(count)
+                        .key("kanban-archive-count")
+                        .font(crate::view::caption(k))
+                        .color(k.c.text_faint)
+                        .grow(1.0),
+                )
+                .child(crate::view::close_button(
+                    k,
+                    "kanban-archive-close",
+                    State::close_kanban_archive,
+                )),
+        );
     if cards.is_empty() {
         return scroll_page(
             panel.child(
@@ -186,8 +191,8 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
         let entry = row()
             .key(format!("kanban-archive-card-{index}"))
             .w_full()
-            .padding(10.0)
-            .gap(8.0)
+            .padding(s.spaced(10.0))
+            .gap(s.spaced(8.0))
             .radius(8.0)
             .items_start()
             .fill(k.c.layer_02)
@@ -209,6 +214,7 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
                 ),
             )
             .child(archive_button(
+                s,
                 k,
                 format!("kanban-archive-restore-{index}"),
                 t(TextKey::KanbanArchiveRestore),
@@ -216,6 +222,7 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
                 move |s: &mut State| s.restore_archived_card(index),
             ))
             .child(archive_button(
+                s,
                 k,
                 format!("kanban-archive-lanes-{index}"),
                 t(TextKey::KanbanArchiveRestoreTo),
@@ -223,6 +230,7 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
                 move |s: &mut State| s.open_archive_restore(index),
             ))
             .child(archive_button(
+                s,
                 k,
                 format!("kanban-archive-delete-{index}"),
                 t(TextKey::KanbanArchiveDelete),
@@ -232,7 +240,7 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
         let mut item = col()
             .key(format!("kanban-archive-item-{index}"))
             .w_full()
-            .gap(4.0)
+            .gap(s.spaced(4.0))
             .child(entry);
         if s.menu
             .as_ref()
@@ -264,8 +272,8 @@ fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
     let mut list = col()
         .key(format!("kanban-archive-lanes-{index}-menu"))
         .w_full()
-        .gap(2.0)
-        .py(4.0)
+        .gap(s.spaced(2.0))
+        .py(s.spaced(4.0))
         .radius(8.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base);
@@ -276,7 +284,7 @@ fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
                 .key(format!("kanban-archive-lane-{index}-{lane}"))
                 .w_full()
                 .h(28.0)
-                .px(10.0)
+                .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
                 .cursor(rune::Cursor::Pointer)
@@ -293,7 +301,7 @@ fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
             .key(format!("kanban-archive-lanes-{index}-cancel"))
             .w_full()
             .h(28.0)
-            .px(10.0)
+            .px(s.spaced(10.0))
             .radius(6.0)
             .center_y()
             .cursor(rune::Cursor::Pointer)

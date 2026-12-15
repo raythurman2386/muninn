@@ -13,8 +13,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
 use muninn_i18n::{Key, graph_stats_with_tags, t};
-use muninn_ui::{Mode, Scope, Settings, State, on_key, poll, view};
+use muninn_ui::{Density, Mode, Scope, Settings, State, on_key, poll, view};
 use rune::{Env, MagnifyEvent, Runtime};
+
+type GraphGeometry = ([f32; 4], Vec<(String, [f32; 4])>);
 
 /// The issue is device-confirmed at 360dp; 390dp is the other common width.
 /// No assertion tolerates a rect wider than 390pt.
@@ -60,16 +62,24 @@ fn unique_dir(tag: &str) -> PathBuf {
 }
 
 fn runtime(size: (f32, f32)) -> (TempVault, Runtime<State>) {
+    runtime_with_density(size, Density::Comfortable)
+}
+
+fn runtime_with_density(size: (f32, f32), density: Density) -> (TempVault, Runtime<State>) {
     let vault = TempVault::new(&[
         ("Alpha.md", "# Alpha\n\nSee [[Beta]] and [[Gamma]].\n"),
         ("Beta.md", "# Beta\n\nBack to [[Alpha]].\n"),
         ("Gamma.md", "# Gamma\n\nA quiet note.\n"),
     ]);
+    let settings = Settings {
+        density,
+        ..Settings::default()
+    };
     let state = State::with_settings(
         vault.path().to_path_buf(),
         unique_dir("state"),
         unique_dir("config"),
-        Settings::default(),
+        settings,
     );
     let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.poll = Some(poll);
@@ -403,4 +413,60 @@ fn desktop_graph_chrome_is_unchanged() {
         drawn.contains(&readout.as_str()),
         "the desktop stats chip is still drawn"
     );
+}
+
+#[test]
+fn density_changes_graph_chrome_spacing_not_world_or_node_rects() {
+    for size in [(840.0, 640.0), (360.0, 780.0)] {
+        let mut chrome: Vec<((f32, f32), f32)> = Vec::new();
+        let mut geometry: Option<GraphGeometry> = None;
+        for density in Density::ALL {
+            let (_vault, mut rt) = runtime_with_density(size, density);
+            show_sheet(&mut rt);
+            let chip = rect(&rt, "graph-fit");
+            let sheet = rect(&rt, "graph-info");
+            if size.0 < 600.0 {
+                chrome.push(((chip[0], chip[1]), sheet[3]));
+            } else {
+                // Desktop chips intentionally stay fixed at 200% text so they
+                // cannot push Reset out of the canvas. The info card is the
+                // density-aware surface on desktop.
+                chrome.push(((sheet[3], sheet[3]), sheet[3]));
+            }
+
+            let world = rect(&rt, "graph-world");
+            let mut nodes: Vec<(String, [f32; 4])> = rt
+                .elements()
+                .into_iter()
+                .filter_map(|e| {
+                    let key = e.key?;
+                    key.starts_with("graph-node-").then_some((key, e.rect))
+                })
+                .collect();
+            nodes.sort_by(|a, b| a.0.cmp(&b.0));
+            assert!(!nodes.is_empty(), "graph nodes drawn at {size:?}");
+            match &geometry {
+                None => geometry = Some((world, nodes)),
+                Some((base_world, base_nodes)) => {
+                    assert_eq!(
+                        (&world, &nodes),
+                        (base_world, base_nodes),
+                        "graph world or nodes moved under {density:?} at {size:?}"
+                    );
+                }
+            }
+        }
+        assert_ne!(
+            chrome[0].0, chrome[1].0,
+            "compact and comfortable chips must differ at {size:?}"
+        );
+        assert_ne!(
+            chrome[1].0, chrome[2].0,
+            "comfortable and spacious chips must differ at {size:?}"
+        );
+        assert_ne!(
+            chrome[1].1, chrome[2].1,
+            "comfortable and spacious info cards must differ at {size:?}"
+        );
+    }
 }

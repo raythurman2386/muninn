@@ -52,7 +52,7 @@ pub(crate) fn card_metadata_rows(
     let mut column = col()
         .key(format!("kanban-card-{i}-{j}-metadata"))
         .w_full()
-        .gap(2.0);
+        .gap(s.spaced(2.0));
     for (index, metadata) in rows.iter().enumerate() {
         let key = metadata.key.clone();
         let label = text(format!("{key}:"))
@@ -88,7 +88,7 @@ pub(crate) fn card_metadata_rows(
             row()
                 .key(format!("kanban-card-{i}-{j}-metadata-row-{index}"))
                 .w_full()
-                .gap(4.0)
+                .gap(s.spaced(4.0))
                 .items_start()
                 .child(label)
                 .child(value),

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{Mode, PaletteAction, PaletteItem, Settings, State, on_key, poll, view};
+use muninn_ui::{Density, Mode, PaletteAction, PaletteItem, Settings, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 const SPRINT: &str = include_str!("../../muninn-core/tests/fixtures/kanban/lanes-and-limits.md");
@@ -74,6 +74,26 @@ fn phone(tmp: &TempVault, width: f32) -> Runtime<State> {
     rt.on_key = Some(on_key);
     rt.frame(0.0);
     rt
+}
+
+fn density_rt(tmp: &TempVault, width: f32, density: Density) -> Runtime<State> {
+    let config = unique_dir("config");
+    let state_home = unique_dir("state");
+    let mut settings = Settings::load_from(&config);
+    settings.density = density;
+    let state = State::with_settings(tmp.path().to_path_buf(), state_home, config, settings);
+    let mut rt = Runtime::new(state, view, (width, 780.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt
+}
+
+fn assert_close(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() <= 0.75,
+        "{what}: got {actual}, want {expected}"
+    );
 }
 
 fn frame(rt: &mut Runtime<State>) {
@@ -585,6 +605,115 @@ fn the_desktop_header_keeps_its_actions_on_one_row_at_840() {
         match top {
             None => top = Some(rect[1]),
             Some(first) => assert_eq!(rect[1], first, "{key} wrapped to a second row"),
+        }
+    }
+}
+
+#[test]
+fn density_scales_board_lane_card_and_strip_spacing_but_keeps_targets() {
+    let tmp = TempVault::new(&[
+        ("Agenda.md", "# Agenda\n\nA plain note.\n"),
+        ("Board.md", DRAG),
+    ]);
+    for width in [1180.0, 390.0] {
+        let phone = width < 500.0;
+        let mut fixed = Vec::new();
+        for density in [Density::Compact, Density::Comfortable, Density::Spacious] {
+            let mut rt = density_rt(&tmp, width, density);
+            show(&mut rt, "Board");
+            settle(&mut rt);
+
+            let lane = rect_of(&rt, "kanban-lane-0");
+            let card0 = rect_of(&rt, "kanban-card-0-0");
+            let card1 = rect_of(&rt, "kanban-card-0-1");
+            let mark = rect_of(&rt, "kanban-card-0-0-mark");
+
+            assert_close(
+                card0[0] - lane[0],
+                density.spacing(10.0),
+                &format!("{density:?} lane padding at {width}"),
+            );
+            assert_close(
+                mark[0] - card0[0],
+                density.spacing(10.0),
+                &format!("{density:?} card padding at {width}"),
+            );
+            assert_close(
+                card1[1] - (card0[1] + card0[3]),
+                density.spacing(8.0),
+                &format!("{density:?} lane card gap at {width}"),
+            );
+
+            let strip = rect_of(&rt, "kanban-lane-2");
+            let strip_title = rect_of(&rt, "kanban-lane-2-title");
+            assert_close(
+                strip[2],
+                52.0,
+                &format!("{density:?} collapsed strip width at {width}"),
+            );
+            assert_close(
+                strip_title[0] - strip[0],
+                density.spacing(8.0),
+                &format!("{density:?} collapsed strip padding at {width}"),
+            );
+
+            let target = if phone { 48.0 } else { 14.0 };
+            assert_close(
+                mark[2],
+                target,
+                &format!("{density:?} card checkbox width at {width}"),
+            );
+            assert_close(
+                mark[3],
+                target,
+                &format!("{density:?} card checkbox height at {width}"),
+            );
+            let switch = rect_of(&rt, "kanban-view-switch");
+            assert_close(
+                switch[3],
+                if phone { 48.0 } else { 28.0 },
+                &format!("{density:?} view switch height at {width}"),
+            );
+            let add = rect_of(&rt, "kanban-lane-0-add");
+            assert_close(
+                add[3],
+                30.0,
+                &format!("{density:?} add card height at {width}"),
+            );
+            if phone {
+                let header = rect_of(&rt, "kanban-header");
+                let title = rect_of(&rt, "kanban-title");
+                assert_close(
+                    title[0] - header[0],
+                    density.spacing(12.0),
+                    &format!("{density:?} compact header padding at {width}"),
+                );
+                let action = rect_of(&rt, "kanban-open-markdown");
+                assert_close(
+                    action[3],
+                    48.0,
+                    &format!("{density:?} phone action target at {width}"),
+                );
+            }
+            fixed.push((mark[2], mark[3], switch[3], add[3]));
+        }
+        for pair in fixed.windows(2) {
+            assert_close(
+                pair[1].0,
+                pair[0].0,
+                &format!("card checkbox width at {width}"),
+            );
+            assert_close(
+                pair[1].1,
+                pair[0].1,
+                &format!("card checkbox height at {width}"),
+            );
+            assert_close(
+                pair[1].2,
+                pair[0].2,
+                &format!("view switch height at {width}"),
+            );
+            assert_close(pair[1].3, pair[0].3, &format!("add card height at {width}"));
         }
     }
 }
