@@ -544,9 +544,37 @@ object SafVault {
                 mime,
                 name,
             ) ?: throw IOException("the folder provider refused to create $name")
-            val id = DocumentsContract.getDocumentId(created)
-            val stat = statFields(id)
-            return encode(id, name, mime, stat.flags, stat.size, stat.modified)
+            var id = DocumentsContract.getDocumentId(created)
+            try {
+                var stat = statFields(id)
+                // Providers append an extension for a known MIME type (an
+                // .excalidraw board created as application/json becomes
+                // Untitled board.excalidraw.json). The vault addresses files
+                // by exact name, so insist on the requested name and verify
+                // what the provider actually stored.
+                if (stat.name != name) {
+                    val renamed = DocumentsContract.renameDocument(
+                        resolver,
+                        documentUri(id),
+                        name,
+                    ) ?: throw IOException("the folder provider refused to name $name")
+                    id = DocumentsContract.getDocumentId(renamed)
+                    stat = statFields(id)
+                    if (stat.name != name) {
+                        throw IOException(
+                            "the folder provider named $name as ${stat.name}",
+                        )
+                    }
+                }
+                return encode(id, stat.name, stat.mime, stat.flags, stat.size, stat.modified)
+            } catch (e: Exception) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, documentUri(id))
+                } catch (_: Exception) {
+                    // Best effort: the original failure is what the caller must see.
+                }
+                throw e
+            }
         }
 
         /** Rename in place and return the (possibly new) document id. */
@@ -567,6 +595,8 @@ object SafVault {
         }
 
         private class StatFields(
+            val name: String,
+            val mime: String,
             val isDir: Boolean,
             val flags: Long,
             val size: Long,
@@ -579,6 +609,9 @@ object SafVault {
                 if (!cursor.moveToFirst()) {
                     throw FileNotFoundException("document $docId is gone")
                 }
+                val nameIndex =
+                    cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val name = optionalString(cursor, nameIndex, "")
                 val mimeIndex =
                     cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val mime = optionalString(cursor, mimeIndex, "")
@@ -588,6 +621,8 @@ object SafVault {
                 val modified =
                     optionalLong(cursor, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 return StatFields(
+                    name,
+                    mime,
                     mime == DocumentsContract.Document.MIME_TYPE_DIR,
                     flags,
                     size,
