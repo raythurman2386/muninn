@@ -966,12 +966,20 @@ pub fn board(s: &State, k: &Kit) -> El {
     page
 }
 
+/// Room a pinned Board overlay has inside the canvas: the main column after
+/// the permanent sidebar, body gutters and the 12 pt inset on both sides.
+pub(crate) fn canvas_chrome_width(s: &State) -> f32 {
+    (crate::view::main_width(s) - s.spaced(28.0) * 2.0 - 24.0).max(120.0)
+}
+
 fn header(s: &State, k: &Kit) -> El {
     row()
-        .h(58.0)
+        .min_h(58.0)
+        .min_w(0.0)
         .px(s.spaced(28.0))
         .gap(s.spaced(10.0))
         .center_y()
+        .flex_wrap()
         .child(board_picker_button(s, k))
         .child(spacer())
         .child(new_board_button(s, k, "board-new"))
@@ -981,9 +989,10 @@ fn header(s: &State, k: &Kit) -> El {
 /// opens the list of boards.
 fn board_picker_button(s: &State, k: &Kit) -> El {
     let open = s.board_picker.is_some();
+    let touch = s.touch_chrome();
     row()
         .key("board-picker")
-        .h(30.0)
+        .h(if touch { 48.0 } else { 30.0 })
         .px(s.spaced(8.0))
         .gap(s.spaced(7.0))
         .radius(7.0)
@@ -1002,6 +1011,7 @@ fn board_picker_button(s: &State, k: &Kit) -> El {
         .expanded(open)
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .on_press(|s: &mut State| s.toggle_board_picker())
         .child(
             text(t(TextKey::BoardPageTitle))
@@ -1049,6 +1059,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
                 .padding(s.spaced(8.0)),
         );
     }
+    let touch = s.touch_chrome();
     for (i, b) in s.boards.iter().enumerate() {
         let on = s.board_selected.as_ref() == Some(&b.file.path);
         let detail = b.detail();
@@ -1058,6 +1069,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
                 .key(format!("board-row-{i}"))
                 .w_full()
                 .min_w(0.0)
+                .min_h(if touch { 48.0 } else { 0.0 })
                 .px(s.spaced(10.0))
                 .py(s.spaced(7.0))
                 .gap(s.spaced(2.0))
@@ -1111,7 +1123,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
         row()
             .key("board-picker-new")
             .w_full()
-            .h(30.0)
+            .h(if touch { 48.0 } else { 30.0 })
             .px(s.spaced(10.0))
             .gap(s.spaced(6.0))
             .radius(6.0)
@@ -1144,9 +1156,10 @@ fn board_picker(s: &State, k: &Kit) -> El {
 
 /// Slice 8: New board (an empty `Untitled board.excalidraw`, opened).
 fn new_board_button(s: &State, k: &Kit, key: &str) -> El {
+    let touch = s.touch_chrome();
     row()
         .key(key.to_owned())
-        .h(28.0)
+        .h(if touch { 48.0 } else { 28.0 })
         .px(s.spaced(10.0))
         .gap(s.spaced(6.0))
         .radius(7.0)
@@ -1157,6 +1170,10 @@ fn new_board_button(s: &State, k: &Kit, key: &str) -> El {
         .cursor(Cursor::Pointer)
         .role("button")
         .label(t(TextKey::BoardPageNew))
+        .help(t(TextKey::BoardPageNew))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .on_press(|s: &mut State| s.new_board())
         .child(icon(&ic::PLUS, 12.0).color(k.c.text_accent))
         .child(
@@ -1242,8 +1259,13 @@ fn board_heading(
             .as_ref()
             .is_some_and(|open| s.renaming_board_at(&open.path, crate::BoardPlace::Header));
     let title = if renaming {
+        let width = if s.touch_chrome() {
+            320.0_f32.min((crate::view::main_width(s) - s.spaced(28.0) * 2.0).max(180.0))
+        } else {
+            320.0
+        };
         col()
-            .w(320.0)
+            .w(width)
             .child(crate::board_rename::rename_field(s, k))
     } else {
         let title = text(title)
@@ -1274,7 +1296,7 @@ fn board_heading(
     let mut heading = if phone {
         col().w_full().min_w(0.0).gap(s.spaced(2.0))
     } else {
-        row().h(36.0).gap(s.spaced(10.0)).center_y()
+        row().min_h(36.0).gap(s.spaced(10.0)).center_y()
     }
     .child(title)
     .child(detail);
@@ -1689,14 +1711,32 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
     {
         canvas_el = canvas_el.child(prompt);
     }
+    let canvas_el = if s.touch_chrome() && !s.compact() {
+        // A tablet wraps the touch-sized toolbar and palette as one column,
+        // so a wrapped toolbar pushes the palette down instead of under it.
+        let mut chrome = col()
+            .key("board-chrome")
+            .pin(Some(12.0), Some(12.0), None, None)
+            .min_w(0.0)
+            .max_w(canvas_chrome_width(s))
+            .items_start()
+            .gap(6.0)
+            .child(board_tools::toolbar(s, k));
+        if s.board_palette {
+            chrome = chrome.child(crate::board_palette::panel(s, k));
+        }
+        canvas_el.child(chrome)
+    } else {
+        canvas_el
+            .child(board_tools::toolbar(s, k))
+            // #69: the palette opens under the toolbar's colour button.
+            .child(if s.compact() {
+                el()
+            } else {
+                crate::board_palette::panel(s, k)
+            })
+    };
     canvas_el
-        .child(board_tools::toolbar(s, k))
-        // #69: the palette opens under the toolbar's colour button.
-        .child(if s.compact() {
-            el()
-        } else {
-            crate::board_palette::panel(s, k)
-        })
         .child(board_controls(s, k))
         .child(board_hint(s, k))
 }
@@ -1744,7 +1784,7 @@ fn board_controls(s: &State, k: &Kit) -> El {
                 .key("board-zoom")
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
-                .w(46.0),
+                .w(46.0 * (k.ty.ui.size / 13.0).max(1.0)),
         );
     }
     bar = bar.child(control(
@@ -1791,6 +1831,9 @@ fn control(
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .on_press(press)
         .child(icon(glyph, if target >= 44.0 { 18.0 } else { 12.0 }).color(k.c.icon_muted))
 }
@@ -1818,7 +1861,12 @@ fn board_link_status(s: &State, k: &Kit) -> Option<El> {
     }
     Some(
         row()
-            .pin(Some(12.0), None, None, Some(44.0))
+            .pin(
+                Some(12.0),
+                None,
+                None,
+                Some(if s.touch_chrome() { 106.0 } else { 44.0 }),
+            )
             .h(26.0)
             .px(s.spaced(9.0))
             .radius(6.0)
@@ -1852,6 +1900,20 @@ fn board_hint(s: &State, k: &Kit) -> El {
             .radius(6.0)
             .fill(k.alpha(k.c.bg_deep, 0.78))
             .child(compact_hint.wrap_anywhere().w_full().min_w(0.0));
+    }
+    if s.touch_chrome() {
+        // A touch tablet keeps the full shortcut sentence but wraps it above
+        // the 56 pt zoom bar instead of clipping past the canvas edge.
+        return col()
+            .key("board-hint")
+            .pin(Some(12.0), None, None, Some(76.0))
+            .max_w(canvas_chrome_width(s))
+            .min_w(0.0)
+            .px(s.spaced(9.0))
+            .py(s.spaced(4.0))
+            .radius(6.0)
+            .fill(k.alpha(k.c.bg_deep, 0.78))
+            .child(hint.wrap().w_full().min_w(0.0));
     }
     row()
         .key("board-hint")

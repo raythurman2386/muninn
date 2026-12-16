@@ -495,6 +495,25 @@ pub(crate) fn draft_shape(draft: &Draft, view: BoardView, ink: Ink<'_>, paper: C
     paint_item(item, paper, |p| view.screen(p), view.zoom)
 }
 
+/// How tall the top-left toolbar is this frame: one fixed 36 pt row on
+/// desktop, the compact shelf on a phone, and wrapped 48 pt rows on a touch
+/// tablet. Other pinned canvas chrome uses it to sit below the toolbar.
+pub(crate) fn toolbar_height(s: &State) -> f32 {
+    if s.compact() {
+        return 56.0;
+    }
+    if !s.touch_chrome() {
+        return 36.0;
+    }
+    let gap = s.spaced(1.0);
+    let pad = s.spaced(2.0);
+    let width = crate::board_view::canvas_chrome_width(s).min(542.0);
+    let inner = (width - 2.0 * pad).max(1.0);
+    let per_row = (((inner + gap) / (48.0 + gap)).floor() as usize).max(1);
+    let rows = 11usize.div_ceil(per_row);
+    rows as f32 * 48.0 + rows.saturating_sub(1) as f32 * gap + 2.0 * pad
+}
+
 /// The toolbar pinned in the canvas's top-left corner.
 pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
     // Phone Board is view-only. A short shelf of large pan/fit controls
@@ -529,6 +548,10 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
                     .press(k.c.pressed)
                     .role("button")
                     .label(t(TextKey::GraphActionFit))
+                    .help(t(TextKey::GraphActionFit))
+                    .focusable(true)
+                    .focus_ring(2.0, 1.0, k.c.text_accent)
+                    .press_on_return()
                     .on_press_tx(|s: &mut State, tx: &mut Tx| {
                         s.fit_board();
                         tx.blur();
@@ -541,6 +564,7 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
             );
     }
     let touch = s.touch_chrome();
+    let overlay = touch && !s.compact();
     let target = if touch { 48.0 } else { 30.0 };
     let mut bar = row()
         .key("board-toolbar")
@@ -548,14 +572,21 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
         // before reading its buttons.
         .role("toolbar")
         .label(t(TextKey::BoardToolToolbar))
-        .pin(Some(12.0), Some(12.0), None, None)
-        .h(if touch { 52.0 } else { 36.0 })
+        .min_h(if touch { 52.0 } else { 36.0 })
         .padding(s.spaced(if touch { 2.0 } else { 3.0 }))
         .gap(s.spaced(if touch { 1.0 } else { 2.0 }))
         .radius(8.0)
         .center_y()
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base);
+    if overlay {
+        // Tablets wrap the eleven 48 pt tools onto rows instead of painting
+        // past a narrow main column; the overlay column positions the pill.
+        let width = crate::board_view::canvas_chrome_width(s).min(542.0);
+        bar = bar.w(width).max_w(width).flex_wrap();
+    } else {
+        bar = bar.pin(Some(12.0), Some(12.0), None, None);
+    }
     bar = bar.child(
         tool_button(k, s.board_hand, &HAND, "hand", None, target).on_press_tx(
             |s: &mut State, tx: &mut Tx| {

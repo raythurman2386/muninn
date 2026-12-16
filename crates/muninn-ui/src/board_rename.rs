@@ -308,34 +308,37 @@ fn capitalise(s: &str) -> String {
 /// The inline name field (and, after a refused Enter, the reason).
 pub(crate) fn rename_field(s: &State, k: &Kit) -> El {
     let error = s.board_rename.as_ref().and_then(|r| r.error.clone());
+    let touch = s.touch_chrome();
+    let mut input = text_input(&s.board_rename_field, k.ty.ui_compact)
+        .key("board-rename-name")
+        .label(t(TextKey::BoardRenameName))
+        .single_line()
+        .grow(1.0)
+        .color(k.c.text_base)
+        .caret(k.c.text_accent, k.selection())
+        .on_edit(|s: &mut State| &mut s.board_rename_field)
+        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if e.key == Key::Escape {
+                s.cancel_rename_board();
+                tx.blur();
+                return true;
+            }
+            crate::shortcut(s, e, tx)
+        })
+        .on_submit(|s: &mut State, _| s.submit_rename_board());
+    if touch {
+        input = input.h(48.0).align_y(rune::Align::Center);
+    }
     let field = row()
         .key("board-rename-prompt")
         .w_full()
-        .h(32.0)
+        .h(if touch { 48.0 } else { 32.0 })
         .px(s.spaced(8.0))
         .gap(s.spaced(6.0))
         .radius(7.0)
         .center_y()
         .fill(k.alpha(k.c.text_accent, 0.10))
-        .child(
-            text_input(&s.board_rename_field, k.ty.ui_compact)
-                .key("board-rename-name")
-                .label(t(TextKey::BoardRenameName))
-                .single_line()
-                .grow(1.0)
-                .color(k.c.text_base)
-                .caret(k.c.text_accent, k.selection())
-                .on_edit(|s: &mut State| &mut s.board_rename_field)
-                .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-                    if e.key == Key::Escape {
-                        s.cancel_rename_board();
-                        tx.blur();
-                        return true;
-                    }
-                    crate::shortcut(s, e, tx)
-                })
-                .on_submit(|s: &mut State, _| s.submit_rename_board()),
-        )
+        .child(input)
         .child(
             text(".excalidraw")
                 .font(crate::view::caption(k))

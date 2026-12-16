@@ -47,6 +47,65 @@ pub(crate) fn spaced_frame(base: f32) -> f32 {
     FRAME_DENSITY.with(|density| density.get().spacing(base))
 }
 
+/// Width of the main column after the root's safe-area padding and the
+/// permanent sidebar (when shown). Pinned page chrome uses this to wrap
+/// instead of painting past the viewport.
+pub(crate) fn main_width(s: &State) -> f32 {
+    let safe = s.safe_area.get();
+    let inner = (s.window_width.get() - safe[1] - safe[3]).max(0.0);
+    if s.sidebar_visible() && !s.compact() {
+        let sidebar = if s.window_width.get() < 900.0 {
+            SIDEBAR - 30.0
+        } else {
+            SIDEBAR
+        };
+        (inner - sidebar - 1.0).max(0.0)
+    } else {
+        inner
+    }
+}
+
+/// The kit for touch chrome: control boxes keep a 48 pt floor while the
+/// desktop and phone shells otherwise keep their own metrics. Desktop
+/// non-touch layouts get the kit unchanged.
+pub(crate) fn touch_kit(s: &State, k: &Kit) -> Kit {
+    if !s.touch_chrome() {
+        return k.clone();
+    }
+    let mut kit = k.clone();
+    let buttons = k
+        .metrics
+        .button
+        .unwrap_or_else(|| rune_kit::ButtonMetrics::kit(k));
+    let tall = |m: rune_kit::ButtonMetrics| rune_kit::ButtonMetrics { height: 48.0, ..m };
+    kit.metrics.button = Some(rune_kit::BySize {
+        mini: tall(buttons.mini),
+        small: tall(buttons.small),
+        regular: tall(buttons.regular),
+        large: tall(buttons.large),
+        extra_large: tall(buttons.extra_large),
+    });
+    let segmented = k
+        .metrics
+        .segmented
+        .unwrap_or_else(|| rune_kit::SegmentedMetrics::kit(k));
+    kit.metrics.segmented = Some(rune_kit::SegmentedMetrics {
+        height: 48.0,
+        padding_x: segmented.padding_x.max(16.0),
+        ..segmented
+    });
+    let field = k
+        .metrics
+        .field
+        .unwrap_or_else(|| rune_kit::FieldMetrics::kit(k));
+    kit.metrics.field = Some(rune_kit::FieldMetrics {
+        height: 48.0,
+        large_height: field.large_height.max(48.0),
+        ..field
+    });
+    kit
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     FRAME_DENSITY.with(|density| density.set(s.density()));
     // One resolved reduced-motion value (`State::reduced_motion`) drives
@@ -64,11 +123,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // breakpoint and width-gated rails must be right on the first frame.
     s.window_width.set(window_width);
     s.window_height.set(window_height);
-    s.set_insets(
-        cx.safe_area(),
-        cx.keyboard_inset(),
-        cx.hover_none() || cx.touch_controls(),
-    );
+    // Touch chrome follows Rune's coarse touch posture only; a device with
+    // no hover (a TV remote, a stylus or a keyboard-driven box) is not touch.
+    s.set_insets(cx.safe_area(), cx.keyboard_inset(), cx.touch_controls());
     cx.reduced_motion(s.reduced_motion());
     let mut k = crate::omarchy::resolve_kit(s, cx.system_dark());
     if text_scale > 1.001 {
@@ -351,7 +408,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         );
     }
 
-    let tablet_touch = s.touch.get() && !s.compact();
+    let tablet_touch = touch && !c;
     let brand = if tablet_touch {
         let mut actions = row()
             .w_full()
@@ -653,6 +710,7 @@ fn broken_chip(s: &State, k: &Kit) -> El {
 fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool) -> El {
     // #293: this header is a drop target for a note drag while it is drawn.
     s.mark_folder_header(folder);
+    let touch = s.touch_chrome();
     let drop_target = s.sidebar_drop_target(folder);
     let slug = folder_slug(folder);
     let name = if folder.is_empty() {
@@ -667,7 +725,7 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
     row()
         .key(format!("folder-header-{slug}"))
         .w_full()
-        .h(if s.compact() { 48.0 } else { 30.0 })
+        .h(if touch { 48.0 } else { 30.0 })
         .px(s.spaced(6.0))
         .gap(s.spaced(6.0))
         .radius(6.0)
@@ -702,9 +760,9 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
                 .font(caption(k))
                 .color(k.c.text_faint),
         )
-        .child(folder_new_button(k, &slug, folder, s.compact()))
-        .child(folder_new_folder_button(k, &slug, folder, s.compact()))
-        .child(if s.compact() {
+        .child(folder_new_button(k, &slug, folder, touch))
+        .child(folder_new_folder_button(k, &slug, folder, touch))
+        .child(if touch {
             sidebar_overflow_button(
                 k,
                 format!("folder-menu-{slug}"),
@@ -718,7 +776,7 @@ fn folder_header(s: &State, k: &Kit, folder: &str, count: usize, collapsed: bool
         .drawn_rect_into(&s.folder_header_rect(folder))
 }
 
-fn folder_new_button(k: &Kit, slug: &str, folder: &str, compact: bool) -> El {
+fn folder_new_button(k: &Kit, slug: &str, folder: &str, touch: bool) -> El {
     let target = folder.to_owned();
     let place = if folder.is_empty() {
         t(TextKey::SidebarTheVaultRoot).to_owned()
@@ -727,8 +785,8 @@ fn folder_new_button(k: &Kit, slug: &str, folder: &str, compact: bool) -> El {
     };
     pressable(k, format!("folder-new-{slug}"))
         .size(
-            if compact { 48.0 } else { 22.0 },
-            if compact { 48.0 } else { 22.0 },
+            if touch { 48.0 } else { 22.0 },
+            if touch { 48.0 } else { 22.0 },
         )
         .center()
         .child(icon(&ic::PLUS, 12.0).color(k.c.text_accent))
@@ -737,7 +795,7 @@ fn folder_new_button(k: &Kit, slug: &str, folder: &str, compact: bool) -> El {
         .on_press(move |s: &mut State| s.new_note_in(&target))
 }
 
-fn folder_new_folder_button(k: &Kit, slug: &str, folder: &str, compact: bool) -> El {
+fn folder_new_folder_button(k: &Kit, slug: &str, folder: &str, touch: bool) -> El {
     let target = folder.to_owned();
     let place = if folder.is_empty() {
         t(TextKey::SidebarTheVaultRoot).to_owned()
@@ -746,8 +804,8 @@ fn folder_new_folder_button(k: &Kit, slug: &str, folder: &str, compact: bool) ->
     };
     pressable(k, format!("folder-create-{slug}"))
         .size(
-            if compact { 48.0 } else { 22.0 },
-            if compact { 48.0 } else { 22.0 },
+            if touch { 48.0 } else { 22.0 },
+            if touch { 48.0 } else { 22.0 },
         )
         .center()
         .child(icon(&ic::FOLDER_ADD_LEFT, 12.0).color(k.c.icon_muted))
@@ -826,6 +884,7 @@ fn folder_slug(folder: &str) -> String {
 
 fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     let note = &s.vault.notes[id];
+    let touch = s.touch_chrome();
     let on = s.selected == Some(id);
     // NAV-01: the keyboard search highlight uses the same accent fill as the
     // open note, so Up/Down reads as a selection moving through the list.
@@ -919,7 +978,7 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
         } else {
             el()
         })
-        .child(if s.compact() {
+        .child(if touch {
             sidebar_overflow_button(
                 k,
                 format!("note-menu-{id}"),
@@ -1505,11 +1564,11 @@ fn settings_lane<T: SettingsChoice>(
         .key(lane.key)
         .w_full()
         .min_w(0.0)
-        .padding(3.0)
+        .padding(s.spaced(3.0))
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
-        .gap(if s.compact() { 8.0 } else { 2.0 })
+        .gap(s.spaced(if s.compact() { 8.0 } else { 2.0 }))
         .flex_wrap()
         .role("radiogroup")
         .focus_group()
@@ -1520,7 +1579,7 @@ fn settings_lane<T: SettingsChoice>(
         bar = bar.child(
             pressable(k, format!("{}{index}", lane.segment))
                 .h(if touch { 48.0 } else { 30.0 })
-                .px(if touch { 12.0 } else { 14.0 })
+                .px(s.spaced(if touch { 12.0 } else { 14.0 }))
                 .center_y()
                 .radius(k.radius.md)
                 .fill(if selected {
@@ -1697,7 +1756,7 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     let mut tab = col()
         .key("settings-tab-vaults")
         .w_full()
-        .gap(14.0)
+        .gap(s.spaced(14.0))
         .child(vault_storage_section(s, k));
     match vault_storage_mode(s) {
         VaultStorage::Folder => tab = tab.child(recent_vaults_section(s, k)),
@@ -1760,7 +1819,10 @@ fn vault_option_row(
         .role("option")
         .label(label.to_owned())
         .position_in_set(index + 1, total)
+        .focusable(true)
         .focus_selected(current)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .press_on_return()
         .fill(if current {
             k.c.layer_03
         } else {
@@ -1778,7 +1840,12 @@ fn vault_option_row(
 
 /// Desktop: the most recent folders, with the plain path the person chose.
 fn recent_vaults_section(s: &State, k: &Kit) -> El {
-    let mut recents = col().key("settings-recents").w_full().gap(s.spaced(2.0));
+    let mut recents = col()
+        .key("settings-recents")
+        .w_full()
+        .gap(s.spaced(2.0))
+        .role("listbox")
+        .label(t(TextKey::SettingsVaultsRecentTitle));
     if s.recent_vaults().is_empty() {
         recents = recents.child(
             text(t(TextKey::SettingsVaultsRecentEmpty))
@@ -1792,6 +1859,7 @@ fn recent_vaults_section(s: &State, k: &Kit) -> El {
         for (index, path) in s.recent_vaults().iter().enumerate() {
             let current = s.is_current_vault(path);
             let label = display_path(path);
+            let label = label.trim().to_owned();
             let mut row = vault_option_row(
                 k,
                 format!("settings-recent-{index}"),
@@ -1830,14 +1898,25 @@ fn recent_vaults_section(s: &State, k: &Kit) -> El {
 /// here. The current vault is filled, ringed and carries the Current marker
 /// instead of a path suffix.
 fn app_private_vaults_section(s: &State, k: &Kit) -> El {
-    let mut list = col().key("settings-app-vaults").w_full().gap(2.0);
+    let mut list = col()
+        .key("settings-app-vaults")
+        .w_full()
+        .gap(s.spaced(2.0))
+        .role("listbox")
+        .label(t(TextKey::SettingsVaultsPrivateTitle));
     let vaults = s.app_private_vault_list();
     let total = vaults.len();
     for (index, vault) in vaults.iter().enumerate() {
         let label = if vault.is_default() {
             t(TextKey::SettingsVaultsPrivateDefault).to_owned()
         } else {
-            vault.name.clone().unwrap_or_default()
+            vault
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_default()
+                .to_owned()
         };
         let current = s.is_current_vault(&vault.path);
         let path = vault.path.clone();
@@ -1878,29 +1957,32 @@ fn app_private_vaults_section(s: &State, k: &Kit) -> El {
 /// host's parent, and the hint says so. Validation errors appear in the same
 /// place the desktop path card reports its own.
 fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
+    let touch = s.touch_chrome();
+    let mut name_input = text_input(&s.vault_field, k.ty.ui_compact)
+        .key("app-vault-name")
+        .label(t(TextKey::SettingsVaultsPrivateNewLabel))
+        .single_line()
+        .w_full()
+        .color(k.c.text_base)
+        .caret(k.c.text_accent, k.selection())
+        .on_edit(|s: &mut State| &mut s.vault_field)
+        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if e.key == Key::Escape {
+                s.close_settings();
+                tx.blur();
+                return true;
+            }
+            crate::shortcut(s, e, tx)
+        })
+        .on_submit(|s: &mut State, _| s.submit_new_vault());
+    if touch {
+        name_input = name_input.h(48.0).align_y(Align::Center);
+    }
     let mut panel = col()
         .key("settings-app-vault-new")
         .w_full()
-        .gap(6.0)
-        .child(
-            text_input(&s.vault_field, k.ty.ui_compact)
-                .key("app-vault-name")
-                .label(t(TextKey::SettingsVaultsPrivateNewLabel))
-                .single_line()
-                .w_full()
-                .color(k.c.text_base)
-                .caret(k.c.text_accent, k.selection())
-                .on_edit(|s: &mut State| &mut s.vault_field)
-                .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-                    if e.key == Key::Escape {
-                        s.close_settings();
-                        tx.blur();
-                        return true;
-                    }
-                    crate::shortcut(s, e, tx)
-                })
-                .on_submit(|s: &mut State, _| s.submit_new_vault()),
-        )
+        .gap(s.spaced(6.0))
+        .child(name_input)
         .child(
             text(t(TextKey::SettingsVaultsPrivateNewHint))
                 .key("app-vault-name-hint")
@@ -1921,9 +2003,9 @@ fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
     }
     panel = panel.child(
         pressable(k, "app-vault-create".to_owned())
-            .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
-            .px(8.0)
-            .py(3.0)
+            .min_h(if touch { 48.0 } else { 0.0 })
+            .px(s.spaced(8.0))
+            .py(s.spaced(3.0))
             .fill(k.c.layer_03)
             .child(
                 text(t(TextKey::SettingsVaultsPrivateNewAction))
@@ -2070,10 +2152,11 @@ fn saf_row_action(s: &State, k: &Kit, index: usize, state: SafVaultState, uri: &
 fn saf_vault_row(s: &State, k: &Kit, index: usize, vault: &SafVault) -> El {
     let state = s.saf_vault_state(vault);
     let current = s.is_current_saf_vault(&vault.uri);
-    let label = if vault.label.trim().is_empty() {
+    let trimmed = vault.label.trim();
+    let label = if trimmed.is_empty() {
         t(TextKey::SettingsVaultsSafUntitled).to_owned()
     } else {
-        vault.label.clone()
+        trimmed.to_owned()
     };
     let provider = saf_provider_label(&vault.provider);
     let mut row = row()
@@ -2583,7 +2666,10 @@ fn settings_density_section(s: &State, k: &Kit) -> El {
 fn settings_density_picker(s: &State, k: &Kit) -> El {
     let compact = s.compact();
     let touch = s.touch_chrome();
-    let mut picker = if compact {
+    // Stacked rows fit every translation at phone width, at 200% text, and
+    // on a narrow touch tablet; the wide default keeps one equal row.
+    let stacked = compact || text_scale(k) > 1.5 || main_width(s) < 500.0;
+    let mut picker = if stacked {
         col().key("settings-density").w_full().min_w(0.0).gap(8.0)
     } else {
         row()
@@ -2612,7 +2698,7 @@ fn settings_density_picker(s: &State, k: &Kit) -> El {
             .label(density.label())
             .position_in_set(index + 1, Density::ALL.len())
             .on_press(move |s: &mut State| s.set_density(density));
-        option = if compact {
+        option = if stacked {
             option
                 .w_full()
                 .h(48.0)
@@ -2633,7 +2719,7 @@ fn settings_density_picker(s: &State, k: &Kit) -> El {
                     Color::TRANSPARENT
                 })
         };
-        option = if compact {
+        option = if stacked {
             option.border(
                 1.0,
                 if selected {
@@ -2664,12 +2750,12 @@ fn settings_density_picker(s: &State, k: &Kit) -> El {
             })
             .min_w(0.0);
         let mut body = option;
-        if compact {
+        if stacked {
             body = body.child(label.grow(1.0));
         } else {
             body = body.child(label);
         }
-        if compact {
+        if stacked {
             body = body.child(
                 icon(k.glyph.check_small, 16.0)
                     .key(format!("settings-density/check{index}"))
@@ -2865,6 +2951,8 @@ fn settings_caption(k: &Kit, key: &'static str, line: &str) -> El {
 /// the layout, camera and transitions obey. Effects read it too: a preset never
 /// animates when motion is reduced.
 fn settings_graph_tab(s: &State, k: &Kit) -> El {
+    let kit = touch_kit(s, k);
+    let k = &kit;
     let labels: Vec<&str> = ReduceMotion::ALL.iter().map(|m| m.label()).collect();
     let picker = SegmentedControl::new(&labels, Some(s.reduce_motion().index()))
         .label(t(TextKey::SettingsGraphReduceMotionTitle))
@@ -2947,6 +3035,8 @@ fn settings_graph_tab(s: &State, k: &Kit) -> El {
 /// Sync tab: the vault's sync provider, its fields, the status line, and
 /// Connect / Sync now / Cancel / Disconnect ([`sync_section`]).
 fn settings_sync_tab(s: &State, k: &Kit) -> El {
+    let kit = touch_kit(s, k);
+    let k = &kit;
     // native: sync transports, credentials and the Tailnet host.
     #[cfg(feature = "native")]
     {
@@ -3213,6 +3303,30 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
 }
 
 fn vault_prompt_row(s: &State, k: &Kit) -> El {
+    let touch = s.touch_chrome();
+    let mut path_input = text_input(&s.vault_field, k.ty.ui_compact)
+        .key("vault-path")
+        .label(t(TextKey::SettingsVaultsPathLabel))
+        .single_line()
+        .w_full()
+        .color(k.c.text_base)
+        .caret(k.c.text_accent, k.selection())
+        .placeholder("~/notes", k.c.text_faint)
+        .on_edit(|s: &mut State| &mut s.vault_field)
+        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if e.key == Key::Escape {
+                // Esc closes the Settings page even while the field
+                // owns typing.
+                s.close_settings();
+                tx.blur();
+                return true;
+            }
+            crate::shortcut(s, e, tx)
+        })
+        .on_submit(|s: &mut State, _| s.submit_vault_path());
+    if touch {
+        path_input = path_input.h(48.0).align_y(Align::Center);
+    }
     col()
         .key("vault-prompt")
         .w_full()
@@ -3224,28 +3338,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
         // rather than a second card.
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
-        .child(
-            text_input(&s.vault_field, k.ty.ui_compact)
-                .key("vault-path")
-                .label(t(TextKey::SettingsVaultsPathLabel))
-                .single_line()
-                .w_full()
-                .color(k.c.text_base)
-                .caret(k.c.text_accent, k.selection())
-                .placeholder("~/notes", k.c.text_faint)
-                .on_edit(|s: &mut State| &mut s.vault_field)
-                .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-                    if e.key == Key::Escape {
-                        // Esc closes the Settings page even while the field
-                        // owns typing.
-                        s.close_settings();
-                        tx.blur();
-                        return true;
-                    }
-                    crate::shortcut(s, e, tx)
-                })
-                .on_submit(|s: &mut State, _| s.submit_vault_path()),
-        )
+        .child(path_input)
         .child(
             text(t(TextKey::SettingsVaultsPathHint))
                 .key("vault-hint")
@@ -3274,6 +3367,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                 .child(
                     pressable(k, "vault-open".to_owned())
                         .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
+                        .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .px(8.0)
                         .py(3.0)
                         .fill(k.c.layer_03)
@@ -3287,6 +3381,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                 .child(
                     pressable(k, "vault-create".to_owned())
                         .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
+                        .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .px(8.0)
                         .py(3.0)
                         .child(
@@ -3299,6 +3394,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                 .child(
                     pressable(k, "vault-cancel".to_owned())
                         .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
+                        .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .px(8.0)
                         .py(3.0)
                         .child(
@@ -3515,6 +3611,10 @@ fn sidebar_overflow_button(
         .radius(8.0)
         .role("button")
         .label(label)
+        .help(label)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
@@ -3667,12 +3767,13 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
     if let Some(trigger) = menu_return(s, &menu.target) {
         col_menu = col_menu.focus_return(trigger);
     }
+    let menu_h = if s.touch_chrome() { 48.0 } else { 30.0 };
     for (label, action) in items {
         col_menu = col_menu.child(
             row()
                 .key(format!("menu-{action}"))
                 .w_full()
-                .h(30.0)
+                .h(menu_h)
                 .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
@@ -3707,7 +3808,7 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
         row()
             .key("menu-cancel")
             .w_full()
-            .h(30.0)
+            .h(menu_h)
             .px(s.spaced(10.0))
             .radius(6.0)
             .center_y()
@@ -3763,10 +3864,22 @@ pub(crate) fn kanban_menu_layer(s: &State, k: &Kit) -> El {
     let (left, top) = rect.map_or((28.0, 72.0), |r| (r[0], r[1] + 52.0));
     let width = 260.0;
     // A menu taller than the window's remaining height starts higher, so its
-    // last row stays reachable.
+    // last row stays reachable. Touch rows are 48 pt, so a touch menu also
+    // caps its height and scrolls when the window is shorter than its rows.
     let x = left.min(s.window_width.get() - width - 8.0).max(8.0);
-    let y = top.min((s.window_height.get() - 360.0).max(8.0));
-    context_menu(s, k).absolute(x, y).w(width).min_w(0.0)
+    let y = if s.touch_chrome() {
+        top.min((s.window_height.get() - 480.0).max(8.0))
+    } else {
+        top.min((s.window_height.get() - 360.0).max(8.0))
+    };
+    let mut menu_el = context_menu(s, k).absolute(x, y).w(width).min_w(0.0);
+    if s.touch_chrome() {
+        let max_h = (s.window_height.get() - y - 8.0).max(120.0);
+        menu_el = menu_el.max_h(max_h).scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    }
+    menu_el
 }
 
 /// The control a menu gives the keyboard back to when it closes, for the
@@ -3818,7 +3931,7 @@ fn move_picker(s: &State, k: &Kit, id: usize) -> El {
             row()
                 .key(format!("move-to-{}", folder_slug(&folder)))
                 .w_full()
-                .h(30.0)
+                .h(if s.touch_chrome() { 48.0 } else { 30.0 })
                 .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
@@ -4210,6 +4323,7 @@ fn compact_icon_button(
         .radius(8.0)
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
         .on_press(action)
@@ -4789,11 +4903,11 @@ fn lock_prompt_layer(s: &State, k: &Kit) -> El {
         return el();
     };
     let lock = prompt.kind == LockPromptKind::Lock;
-    let compact = s.compact();
-    // A compact card's fields and buttons are thumb-sized (#phone touch
-    // targets); the desktop card keeps its 30 pt boxes and 28 pt buttons.
-    let field_h = if compact { 48.0 } else { 30.0 };
-    let action_h = if compact { 48.0 } else { 28.0 };
+    let touch = s.touch_chrome();
+    // Touch layouts' fields and buttons are thumb-sized; the desktop
+    // non-touch card keeps its 30 pt boxes and 28 pt buttons.
+    let field_h = if touch { 48.0 } else { 30.0 };
+    let action_h = if touch { 48.0 } else { 28.0 };
     let title = if lock {
         t(TextKey::LockNoteTitle)
     } else {
@@ -5300,7 +5414,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(help_header(s, k, s.compact()))
+        .child(help_header(s, k))
         .child(divider_h(k))
         .child(
             col()
@@ -5329,7 +5443,7 @@ fn help_panel(s: &State, k: &Kit) -> El {
         )
 }
 
-fn help_header(s: &State, k: &Kit, _compact: bool) -> El {
+fn help_header(s: &State, k: &Kit) -> El {
     let close = if s.touch_chrome() {
         close_button_compact(k, "help-close", |s: &mut State| s.close_help())
     } else {
@@ -5593,16 +5707,23 @@ fn diagnostics_parts(text: &str) -> (Vec<String>, Vec<String>) {
 fn help_link(s: &State, k: &Kit, key: &str, label: &str, copies: bool) -> El {
     let key_owned = key.to_owned();
     let label_owned = label.to_owned();
+    let touch = s.touch_chrome();
     let mut button = pressable(k, key_owned)
-        .px(s.spaced(10.0))
-        .py(s.spaced(5.0))
+        .min_h(if touch { 48.0 } else { 0.0 })
+        .px(s.spaced(if touch { 12.0 } else { 10.0 }))
+        .py(s.spaced(if touch { 8.0 } else { 5.0 }))
         .border(1.0, k.c.border_base)
+        .role("button")
+        .label(label_owned.clone())
+        .help(label_owned.clone())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .child(
             text(label_owned.clone())
                 .font(k.ty.ui_compact)
                 .color(k.c.text_accent),
-        )
-        .label(label_owned);
+        );
     if copies {
         button = button.on_press_tx(|s: &mut State, tx: &mut Tx| {
             tx.copy(s.diagnostics());
@@ -5644,9 +5765,17 @@ fn help_trash(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     pressable(k, "help-empty-trash".to_owned())
+                        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
+                        .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .px(s.spaced(10.0))
                         .py(s.spaced(5.0))
                         .border(1.0, k.c.border_base)
+                        .role("button")
+                        .label(t(TextKey::TrashEmptyAction))
+                        .help(t(TextKey::TrashEmptyAction))
+                        .focusable(true)
+                        .focus_ring(2.0, 1.0, k.c.text_accent)
+                        .press_on_return()
                         .child(
                             text(t(TextKey::TrashEmptyAction))
                                 .font(k.ty.ui_compact)
@@ -5656,7 +5785,6 @@ fn help_trash(s: &State, k: &Kit) -> El {
                                     k.c.text_accent
                                 }),
                         )
-                        .label(t(TextKey::TrashEmptyAction))
                         .on_press(|s: &mut State| {
                             s.empty_trash();
                         }),
@@ -6308,6 +6436,7 @@ fn active_vault(s: &State, k: &Kit) -> El {
         .role("button")
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .label(label.clone())
         .help(label.clone())
         .on_press(|s: &mut State| s.open_settings_vaults())
@@ -6320,7 +6449,7 @@ fn active_vault(s: &State, k: &Kit) -> El {
                 .grow(1.0)
                 .truncate(),
         );
-    if s.touch.get() && !s.compact() {
+    if s.touch_chrome() && !s.compact() {
         button = button.min_h(48.0).center_y();
     }
     button
@@ -6687,11 +6816,22 @@ fn history_button(
     action: fn(&mut State) -> bool,
     touch: bool,
 ) -> El {
+    let label = match key {
+        "history-back" => t(TextKey::HelpNavBackInNoteHistory),
+        "history-forward" => t(TextKey::HelpNavForwardInNoteHistory),
+        _ => "",
+    };
     let target = if touch { 48.0 } else { 26.0 };
     let mut button = pressable(k, key.to_owned())
         .size(target, target)
         .center()
         .border(1.0, k.c.border_muted)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .aria_disabled(!enabled)
         .child(
             text(glyph)
                 .font(TextStyle::new(15.0, 600.0))
@@ -6702,7 +6842,7 @@ fn history_button(
                 }),
         );
     if enabled {
-        button = button.on_press(move |s: &mut State| {
+        button = button.press_on_return().on_press(move |s: &mut State| {
             let _ = action(s);
         });
     }
@@ -7071,7 +7211,7 @@ pub(crate) fn complete_list(
             row()
                 .key(row_key)
                 .w_full()
-                .h(spaced_frame(28.0))
+                .h(28.0)
                 .px(spaced_frame(8.0))
                 .radius(5.0)
                 .center_y()

@@ -8214,11 +8214,11 @@ fn same_path(a: &Path, b: &Path) -> bool {
 fn basename_or_path(root: &Path) -> String {
     if let Some(std::path::Component::Normal(name)) = root.components().next_back()
         && let Some(name) = name.to_str()
-        && !name.is_empty()
+        && !name.trim().is_empty()
     {
-        return name.to_owned();
+        return name.trim().to_owned();
     }
-    root.to_string_lossy().into_owned()
+    root.to_string_lossy().trim().to_owned()
 }
 
 /// Expand a user-typed vault path: `~` and `~/…` use `$HOME` (or
