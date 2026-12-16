@@ -19,10 +19,10 @@
 # network access: crates.io, the pinned Rune revision on GitHub, and the
 # wasm-bindgen CLI from crates.io.
 
-# rust:1.99.1-slim-bookworm, pinned by index digest (multi-arch).
+# rust:1.99.1-slim-bookworm from the public ECR Docker Official Images mirror, pinned by index digest (multi-arch).
 # Keep the tag in step with rust-toolchain.toml (channel 1.99.1); the wasm
 # target and the matching wasm-bindgen CLI are installed at build time.
-FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
+FROM public.ecr.aws/docker/library/rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
 
 ENV CARGO_TERM_COLOR=never \
     CARGO_NET_RETRY=5 \
@@ -99,9 +99,9 @@ RUN bash scripts/web-build.sh muninn-web --out /out \
  && gzip -9 -k /out/app_bg.wasm /out/app.js /out/worker/sync_worker_bg.wasm /out/worker/sync_worker.js \
  && python3 web/nginx/csp-hash.py --html /out/index.html --out /src/security-headers.conf
 
-# nginx:1.30-alpine, pinned by index digest (multi-arch). Same digest as
+# nginx:1.30-alpine from the public ECR Docker Official Images mirror, pinned by index digest (multi-arch). Same digest as
 # Dockerfile.marketing so the repo runs one nginx build; bump both together.
-FROM nginx:1.30-alpine@sha256:901e593c95dc85f5a729f5765516321366ef4ac401821431d408897e95287d0a
+FROM public.ecr.aws/docker/library/nginx:1.30-alpine@sha256:901e593c95dc85f5a729f5765516321366ef4ac401821431d408897e95287d0a
 
 COPY web/nginx/default.conf /etc/nginx/conf.d/default.conf
 # Generated in stage 1 from the built page: do not copy a committed snippet.

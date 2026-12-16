@@ -20,6 +20,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 - **Android SAF folder-vault board naming:** `.excalidraw` creation requests `application/octet-stream` so providers keep the exact name, with exact-name verification and rename fallback plus safe cleanup that never deletes existing or root documents. Folder creation validates exact names and falls back to the requested MIME when the provider omits it. Opening a folder best-effort recovers legacy `.excalidraw.json` boards when the target is absent, never overwrites, and leaves the file untouched when rename is unsupported or fails (#488, #489).
 - **Touch and keyboard review fixes:** Graph search-box spacing, Settings lane/vault spacing and trimmed active-vault labels stay consistent across densities; completion-list row height stays fixed; memoized Kanban controls rebuild on touch/pointer changes; `hover_none` is no longer treated as touch; keyboard focus and Enter activation work for the active-vault control, vault picker rows, Back/Forward and Board/Kanban controls. Docs and tests cover 600 dp, 200 percent text, all five locales and insets (#482, #485, #486, #491).
+- **CI base images:** Docker builds now pull the pinned Node, Rust and nginx official images from AWS ECR Public's Docker Official Images mirror, so anonymous Docker Hub throttling no longer blocks the site and web smoke checks. The image digests are unchanged.
 
 ## [0.18.0] - 2026-12-14
 
