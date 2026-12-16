@@ -4,6 +4,23 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Active vault indicator and control:** the open vault is clearly marked in the app-private list, Android SAF folder list and desktop/web recent-vault lists. A persistent active-vault control in the desktop topbar and phone strip opens Settings › Vaults; its label and copy are translated in all five locales (#480, #484, #486, #487).
+- **Android touch-tablet chrome:** touch tablets 600 dp and wider and at least 480 dp tall keep the desktop shell and gain a visible 48 dp command-palette entry, 48 dp palette rows reaching Insert date and time and Vault index, and touch-sized topbar, mode switch, Board, Graph, Kanban, vault index and Settings controls. Short touch windows below 480 dp tall still use the compact phone shell (#482, #491).
+
+### Changed
+
+- **Density spacing across pages:** Compact, Comfortable and Spacious now scale content spacing on every page (#485, #486), including Settings, Vaults, Graph, Board, Kanban, the command palette and menus, while target heights stay fixed.
+- **CI persistent Android upload-key signing:** the `Android AAB` job reads `MUNINN_UPLOAD_KEYSTORE_BASE64`, `MUNINN_UPLOAD_KEYSTORE_PASS` and optional `MUNINN_UPLOAD_KEYSTORE_ALIAS` only on trusted pushes to `main`; pull request and `merge_group` runs never receive those secrets and always build the ephemeral internal-only artifact. Persistent signing requires strict base64 decoding, a `PrivateKeyEntry` with the documented SHA-1 fingerprint, and complete secret configuration; partial or alias-only configuration fails. Temporary key paths are scoped to the build step and cleaned up, signing notices include commit, ref and a non-tag build marker, and every ephemeral run generates a new random key (#466, #490).
+
+### Fixed
+
+- **Android SAF folder-vault board naming:** `.excalidraw` creation requests `application/octet-stream` so providers keep the exact name, with exact-name verification and rename fallback plus safe cleanup that never deletes existing or root documents. Folder creation validates exact names and falls back to the requested MIME when the provider omits it. Opening a folder best-effort recovers legacy `.excalidraw.json` boards when the target is absent, never overwrites, and leaves the file untouched when rename is unsupported or fails (#488, #489).
+- **Touch and keyboard review fixes:** Graph search-box spacing, Settings lane/vault spacing and trimmed active-vault labels stay consistent across densities; completion-list row height stays fixed; memoized Kanban controls rebuild on touch/pointer changes; `hover_none` is no longer treated as touch; keyboard focus and Enter activation work for the active-vault control, vault picker rows, Back/Forward and Board/Kanban controls. Docs and tests cover 600 dp, 200 percent text, all five locales and insets (#482, #485, #486, #491).
+
 ## [0.18.0] - 2026-12-14
 
 ### Added
@@ -93,7 +110,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 - **Release and CI gates** — tags now require a preflight that matches the workspace version, binary version and a green CI run; Android AAB, web bundle/image and site checks are built in CI, third-party actions are pinned, and the full local check matches CI. External admin steps are documented in `docs/release-admin.md`.
 - **Rune provenance** — vendored Rune patches have per-file SHA-256 records and a `--check` script.
-- **Android App Bundle support**: not new in this stack, but the local release path now uses a persistent upload key. CI builds with the same persistent key only when the upload-key repository secrets are configured; otherwise the CI artifact is ephemeral and marked internal/app-sharing only, not Play-ready.
+- **Android App Bundle support** — not new in this stack, but the release path is now covered by CI and a persistent upload key.
 
 ### Changed
 
