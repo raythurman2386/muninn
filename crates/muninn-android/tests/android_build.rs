@@ -977,9 +977,33 @@ fn android_docs_describe_play_aab_distribution() {
     }
 }
 
-/// CI must use the persistent upload key when its repository secrets exist,
-/// and otherwise label the throwaway-key artifact as internal-only rather than
-/// Play-ready. The docs must name the same secrets and signing modes.
+/// Extract one step block from ci.yml (from its `- name:` line to the next
+/// step or job) so assertions can bind properties to the right step.
+fn ci_step<'a>(workflow: &'a str, name: &str) -> &'a str {
+    let marker = format!("- name: {name}");
+    let start = workflow
+        .find(&marker)
+        .unwrap_or_else(|| panic!("ci.yml is missing step {name}"));
+    let rest = &workflow[start..];
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if offset > 0
+            && (line.starts_with("      - ")
+                || (line.starts_with("  ")
+                    && !line.starts_with("    ")
+                    && line.trim_end().ends_with(':')))
+        {
+            return &rest[..offset];
+        }
+        offset += line.len();
+    }
+    rest
+}
+
+/// CI may use the persistent upload key only on trusted pushes to main with
+/// complete, verified secrets; PR and merge-group runs must never read those
+/// secrets and must always produce the labelled internal-only ephemeral
+/// artifact. The docs must name the same secrets and signing modes.
 #[test]
 fn ci_android_signing_documents_persistent_and_ephemeral_modes() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -989,31 +1013,219 @@ fn ci_android_signing_documents_persistent_and_ephemeral_modes() {
     let admin_docs =
         std::fs::read_to_string(root.join("docs/release-admin.md")).expect("docs/release-admin.md");
 
-    for needle in [
+    let persistent = ci_step(
+        &workflow,
+        "Prepare persistent upload keystore (trusted main push only)",
+    );
+    let ephemeral = ci_step(&workflow, "Prepare ephemeral upload keystore");
+    let build = ci_step(&workflow, "Build signed AAB");
+    let label = ci_step(&workflow, "Label AAB artifact");
+    let upload = ci_step(&workflow, "Upload AAB artifact");
+    let cleanup = ci_step(&workflow, "Clean up temporary signing material");
+
+    // Persistent secrets are exposed only to the trusted push-to-main step.
+    let trusted_gate = "if: github.event_name == 'push' && github.ref == 'refs/heads/main'";
+    assert!(
+        persistent.contains(trusted_gate),
+        "persistent signing must be gated to push on refs/heads/main"
+    );
+    assert!(
+        workflow.contains("  pull_request:\n") && workflow.contains("  merge_group:\n"),
+        "the workflow must still run for pull_request and merge_group"
+    );
+    for line in workflow.lines() {
+        if let Some(condition) = line.trim_start().strip_prefix("if:") {
+            assert!(
+                !condition.contains("secrets."),
+                "GitHub Actions cannot use secrets in an if expression: {line}"
+            );
+        }
+    }
+    for secret in [
         "secrets.MUNINN_UPLOAD_KEYSTORE_BASE64",
         "secrets.MUNINN_UPLOAD_KEYSTORE_PASS",
         "secrets.MUNINN_UPLOAD_KEYSTORE_ALIAS",
-        "base64 -d",
-        "chmod 600",
+    ] {
+        assert!(
+            persistent.contains(secret),
+            "persistent step must reference {secret}"
+        );
+        let occurrences = workflow.matches(secret).count();
+        assert_eq!(
+            occurrences, 1,
+            "{secret} must be referenced only by the trusted persistent step, found {occurrences}"
+        );
+        assert!(
+            !ephemeral.contains(secret),
+            "the ephemeral step must never read {secret}"
+        );
+        assert!(
+            !build.contains(secret),
+            "Build signed AAB must never reference {secret}"
+        );
+    }
+    assert!(
+        !ephemeral.contains("${{ secrets."),
+        "the ephemeral path must run without any repository secrets"
+    );
+    assert!(
+        ephemeral.contains("if: steps.persistent.outputs.signing_mode != 'persistent'"),
+        "ephemeral prep must run whenever persistent signing was not selected (including skipped persistent step)"
+    );
+
+    // Persistent validation: strict portable decoding, no secret echo, alias
+    // and certificate checks, and no GITHUB_ENV export of signing material.
+    for needle in [
+        "base64.b64decode",
+        "validate=True",
+        "is not valid base64",
+        "LC_ALL=C keytool -list -v",
+        "Entry type:",
+        r#""$entry_type" != "PrivateKeyEntry""#,
+        "E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF",
+        "expected_sha1",
+        "Both MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS repository secrets are required for persistent CI signing.",
+        "MUNINN_UPLOAD_KEYSTORE_ALIAS is set without MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS",
+        "keystore_path=$keystore",
+        "pass_file_path=$pass_file",
+        "keystore_alias=$alias",
+        "signing_mode=persistent",
+        "artifact_name=muninn-android-aab",
+        "signing_mode=ephemeral",
+    ] {
+        assert!(
+            persistent.contains(needle),
+            "persistent step is missing the hardening for {needle}"
+        );
+    }
+    assert!(
+        !workflow.contains("base64 -d"),
+        "decode must not depend on the GNU-only base64 -d flag"
+    );
+    assert!(
+        !persistent.contains("echo \"$UPLOAD_KEYSTORE_BASE64\"")
+            && !persistent.contains("echo \"$UPLOAD_KEYSTORE_PASS\""),
+        "the persistent prep step must never echo the base64 keystore or password"
+    );
+    for step in [persistent, ephemeral] {
+        assert!(
+            !step.contains("$GITHUB_ENV"),
+            "signing prep must pass paths via outputs, not GITHUB_ENV"
+        );
+        assert!(
+            !step.contains("GITHUB_STEP_SUMMARY"),
+            "step summary metadata belongs to the Label AAB artifact step"
+        );
+    }
+    for stale in [
+        "steps.signing.outputs",
         "MUNINN_UPLOAD_KEYSTORE=$keystore",
         "MUNINN_UPLOAD_PASS_FILE=$pass_file",
         "MUNINN_UPLOAD_ALIAS=$alias",
-        "muninn-android-aab-internal-only",
-        "SIGNING-NOTICE.txt",
-        "Play internal app sharing",
     ] {
         assert!(
-            workflow.contains(needle),
-            "ci.yml is missing the Android upload-key wiring for {needle}"
+            !workflow.contains(stale),
+            "ci.yml still exports stale signing wiring {stale}"
         );
     }
+
+    for needle in [
+        "keytool -genkeypair",
+        "keystore_path=$keystore",
+        "pass_file_path=$pass_file",
+        "keystore_alias=$alias",
+        "signing_mode=ephemeral",
+        "artifact_name=muninn-android-aab-internal-only",
+    ] {
+        assert!(
+            ephemeral.contains(needle),
+            "ephemeral step is missing the throwaway key wiring for {needle}"
+        );
+    }
+
+    // Only Build signed AAB receives the signing paths in its environment.
+    for needle in [
+        "MUNINN_UPLOAD_KEYSTORE: ${{ steps.persistent.outputs.keystore_path || steps.ephemeral.outputs.keystore_path }}",
+        "MUNINN_UPLOAD_PASS_FILE: ${{ steps.persistent.outputs.pass_file_path || steps.ephemeral.outputs.pass_file_path }}",
+        "MUNINN_UPLOAD_ALIAS: ${{ steps.persistent.outputs.keystore_alias || steps.ephemeral.outputs.keystore_alias }}",
+        "bash scripts/android-build.sh --release --bundle",
+    ] {
+        assert!(
+            build.contains(needle),
+            "Build signed AAB is missing wiring for {needle}"
+        );
+    }
+    for step in [label, upload, cleanup] {
+        for env_key in [
+            "MUNINN_UPLOAD_KEYSTORE:",
+            "MUNINN_UPLOAD_PASS_FILE:",
+            "MUNINN_UPLOAD_ALIAS:",
+        ] {
+            assert!(
+                !step.contains(env_key),
+                "signing paths must be scoped to Build signed AAB, not leaked to {env_key}"
+            );
+        }
+    }
+
+    // Notice and step summary carry commit/ref and distinguish the non-tag
+    // main persistent build from both tagged releases and ephemeral bundles.
+    for needle in [
+        "SIGNING-NOTICE.txt",
+        "commit=\"$GITHUB_SHA\"",
+        "ref=\"$GITHUB_REF\"",
+        "Commit: $commit",
+        "Ref: $ref",
+        "non-tag main build (not a tagged release)",
+        "non-tag CI build (not a tagged release)",
+        "Signing: persistent upload key from repository secrets.",
+        "Signing: ephemeral throwaway upload key generated in this CI run.",
+        "INTERNAL / APP-SHARING ONLY",
+        "Play internal app sharing",
+        ">> \"$GITHUB_STEP_SUMMARY\"",
+        "SIGNING_MODE: ${{ steps.persistent.outputs.signing_mode || steps.ephemeral.outputs.signing_mode }}",
+    ] {
+        assert!(
+            label.contains(needle),
+            "Label AAB artifact is missing the metadata wiring for {needle}"
+        );
+    }
+    assert!(
+        upload.contains(
+            "name: ${{ steps.persistent.outputs.artifact_name || steps.ephemeral.outputs.artifact_name }}"
+        ),
+        "upload artifact name must come from the selected signing mode outputs"
+    );
+    assert!(
+        upload.contains("target/android/muninn-android/*.aab")
+            && upload.contains("target/android/muninn-android/SIGNING-NOTICE.txt")
+            && upload.contains("if-no-files-found: error"),
+        "the AAB and signing notice must still be uploaded"
+    );
+
+    assert!(
+        cleanup.contains("if: always()"),
+        "temporary signing cleanup must run even when earlier steps fail"
+    );
+    assert!(
+        cleanup.contains(
+            "rm -f \"$RUNNER_TEMP/muninn-upload.keystore\" \"$RUNNER_TEMP/muninn-upload.pass\""
+        ),
+        "cleanup must remove the temporary keystore and password files"
+    );
+    assert!(
+        !cleanup.contains("${{ secrets."),
+        "cleanup must not reference repository secrets"
+    );
+
     assert!(
         !workflow.contains("Build signed Play AAB"),
         "an ephemeral CI build must not be named as a Play AAB"
     );
     assert!(
-        !workflow.contains("if: ${{ secrets."),
-        "GitHub Actions cannot test secrets directly in an if expression"
+        workflow.contains("muninn-android-aab-internal-only")
+            && workflow.contains("SIGNING-NOTICE.txt"),
+        "ephemeral artifact naming and notice must stay wired"
     );
 
     for docs in [&android_docs, &admin_docs] {
