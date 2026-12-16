@@ -93,7 +93,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 - **Release and CI gates** — tags now require a preflight that matches the workspace version, binary version and a green CI run; Android AAB, web bundle/image and site checks are built in CI, third-party actions are pinned, and the full local check matches CI. External admin steps are documented in `docs/release-admin.md`.
 - **Rune provenance** — vendored Rune patches have per-file SHA-256 records and a `--check` script.
-- **Android App Bundle support** — not new in this stack, but the release path is now covered by CI and a persistent upload key.
+- **Android App Bundle support**: not new in this stack, but the local release path now uses a persistent upload key. CI builds with the same persistent key only when the upload-key repository secrets are configured; otherwise the CI artifact is ephemeral and marked internal/app-sharing only, not Play-ready.
 
 ### Changed
 
