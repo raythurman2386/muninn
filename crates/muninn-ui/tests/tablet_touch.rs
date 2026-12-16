@@ -1169,7 +1169,14 @@ fn active_vault_label_is_trimmed_in_chrome_and_settings_row() {
     let base = unique_dir("trim-consistency");
     let default = base.join("files/Muninn");
     let parent = base.join("files/vaults");
-    let padded = parent.join("  Ideas  ");
+    // Windows strips trailing spaces from directory names, so keep the padded
+    // leading space there and use both sides on Unix to cover trim().
+    let folder = if cfg!(windows) {
+        "  Ideas"
+    } else {
+        "  Ideas  "
+    };
+    let padded = parent.join(folder);
     for dir in [&default, &parent, &padded] {
         fs::create_dir_all(dir).expect("vault folder");
     }
