@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
+use muninn_i18n::{Key as TextKey, t};
 use muninn_ui::{
-    Density, Mode, Settings, State, TEXT, ThemeMode, meets, on_key, poll, resolve_kit, view,
+    Density, Mode, Settings, SettingsTab, State, TEXT, ThemeMode, meets, on_key, poll, resolve_kit,
+    view,
 };
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TouchPhase};
 
@@ -504,6 +506,59 @@ fn settings_has_touch_sized_controls_on_a_phone() {
     for e in rt.elements() {
         if e.key.as_deref().is_some_and(|k| k.starts_with("settings-")) {
             assert!(e.rect[0] + e.rect[2] <= 391.0, "{:?} overflows", e.key);
+        }
+    }
+}
+
+#[test]
+fn settings_editor_insert_help_wraps_on_a_phone() {
+    let help = [
+        (TextKey::SettingsEditorInsertDateFormatHelp, false),
+        (TextKey::SettingsEditorInsertTimeFormatHelp, false),
+        (TextKey::SettingsEditorWeekdayNamesHelp, true),
+        (TextKey::SettingsEditorMonthNamesHelp, true),
+    ];
+    for (size, text_scale) in [
+        ((320.0, 700.0), 1.0),
+        ((360.0, 780.0), 1.0),
+        ((390.0, 780.0), 1.0),
+        ((360.0, 780.0), 2.0),
+    ] {
+        let (_vault, mut rt) = runtime(size);
+        rt.set_system_text_scale(text_scale);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "phone-settings");
+        click(&mut rt, "settings-tabs/segment1");
+        assert_eq!(rt.state.settings_tab, SettingsTab::Editor);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        for (key, must_wrap) in help {
+            let copy = t(key);
+            let element = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(copy))
+                .unwrap_or_else(|| panic!("missing {copy:?} at {size:?} {text_scale}x"));
+            let [x, _, width, height] = element.rect;
+            assert!(
+                x >= -1.0 && x + width <= size.0 + 1.0,
+                "{copy:?} overflows the phone at {size:?} {text_scale}x: {:?}",
+                element.rect
+            );
+            let line = element
+                .text_style
+                .as_ref()
+                .map_or(16.0, |style| style.line_height);
+            if must_wrap {
+                assert!(
+                    height > line * 1.5,
+                    "{copy:?} did not wrap at {size:?} {text_scale}x: {:?}",
+                    element.rect
+                );
+            }
         }
     }
 }
