@@ -2208,6 +2208,7 @@ fn card_editor(s: &State, k: &Kit) -> El {
             })
             .collect();
         editor = editor.child(crate::view::complete_list(
+            s,
             k,
             "link-complete",
             rows,
@@ -2231,6 +2232,7 @@ fn card_editor(s: &State, k: &Kit) -> El {
             })
             .collect();
         editor = editor.child(crate::view::complete_list(
+            s,
             k,
             "tag-complete",
             rows,

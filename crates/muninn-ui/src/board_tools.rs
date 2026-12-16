@@ -503,7 +503,10 @@ pub(crate) fn toolbar_height(s: &State) -> f32 {
         return 56.0;
     }
     if !s.touch_chrome() {
-        return 36.0;
+        // The desktop toolbar keeps its 36 pt floor, but its 3 pt inner
+        // padding follows density, so Spacious is 38 pt overall. Pinned
+        // chrome must use the same height the toolbar actually paints.
+        return 36.0_f32.max(30.0 + 2.0 * s.spaced(3.0));
     }
     let gap = s.spaced(1.0);
     let pad = s.spaced(2.0);

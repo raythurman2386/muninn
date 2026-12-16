@@ -232,8 +232,8 @@ fn density_choices_stack_whole_on_every_phone_and_language() {
                         );
                         let gap = option.rect[1] - (above[1] + above[3]);
                         assert!(
-                            (gap - 8.0).abs() <= 0.5,
-                            "{choice:?} does not keep the 8 pt row gap at {size:?} {lang:?}: {gap}"
+                            (gap - density.spacing(8.0)).abs() <= 0.5,
+                            "{choice:?} does not keep the density-scaled row gap at {size:?} {lang:?} {density:?}: {gap}"
                         );
                     }
                     let label = option

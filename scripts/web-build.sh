@@ -148,15 +148,16 @@ $marker
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="description" content="Muninn in the browser: the shared desktop UI over an OPFS-backed vault.">
-<meta name="theme-color" content="#0b0c0e">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161616">
 <meta name="apple-mobile-web-app-title" content="Muninn">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png">
 <link rel="icon" href="./icons/icon-192.png">
 <title>Muninn</title>
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none}#status{font:16px/1.5 system-ui;padding:24px;max-width:42rem}#status small{display:block;margin-top:12px;opacity:.7}</style>
-<div id="status">Loading the browser vault…<small>Edits are saved in this browser (OPFS); a second tab opens read-only. Browsers may evict site data when storage is low — export a copy from Settings for long-term safekeeping.</small></div>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background:#161616;color:#f5f5f5}@media(prefers-color-scheme:light){html,body{background:#fff;color:#161616}}#status{font:16px/1.5 Geist,ui-sans-serif,system-ui,sans-serif;padding:24px;max-width:42rem}#status small{display:block;margin-top:12px;opacity:.7}</style>
+<div id="status">Loading the browser vault…<small>Edits are saved in this browser (OPFS); a second tab opens read-only. Browsers may evict site data when storage is low. Export a copy from Settings for long-term safekeeping.</small></div>
 $reload
 <script>
 // A boot failure must replace the loading line, not leave it up forever. The

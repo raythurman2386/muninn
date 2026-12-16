@@ -462,15 +462,14 @@ impl Density {
         }
     }
 
-    /// `base` rounded to this density. Comfortable returns `base` unchanged,
-    /// so call sites that adopt it keep their old numbers exactly.
+    /// `base` scaled to this density. Comfortable returns `base` unchanged,
+    /// so call sites that adopt it keep their old numbers exactly. The result
+    /// stays fractional: rounding used to make every 1 pt and 2 pt gap
+    /// identical across all three choices, so small content rhythm never
+    /// changed on most pages.
     #[must_use]
     pub fn spacing(self, base: f32) -> f32 {
-        if self == Density::Comfortable {
-            base
-        } else {
-            (base * self.scale()).round()
-        }
+        base * self.scale()
     }
 }
 

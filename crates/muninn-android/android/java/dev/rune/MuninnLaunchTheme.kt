@@ -30,7 +30,8 @@ object MuninnLaunchTheme {
     fun surfaceColor(context: Context): Int =
         if (isDark(context)) DARK_SURFACE else LIGHT_SURFACE
 
-    private fun isDark(context: Context): Boolean {
+    /** The effective app darkness: a saved choice wins, Omarchy/System follow the device. */
+    fun isDark(context: Context): Boolean {
         val settings = File(context.filesDir, "muninn-config/muninn/settings.json")
         val theme = try {
             JSONObject(settings.readText()).optString("theme", "omarchy")
