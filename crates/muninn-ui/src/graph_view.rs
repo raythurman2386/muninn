@@ -844,7 +844,7 @@ fn graph_search(s: &State, k: &Kit) -> El {
         return phone_graph_search(s, k);
     }
     let touch = s.touch_chrome();
-    let width = (crate::view::main_width(s) - 44.0).max(120.0).min(174.0);
+    let width = (crate::view::main_width(s) - 44.0).clamp(120.0, 174.0);
     search_shell(
         s,
         k,

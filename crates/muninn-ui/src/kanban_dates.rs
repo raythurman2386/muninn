@@ -649,7 +649,7 @@ fn time_picker_width(s: &State) -> f32 {
     if !s.touch_chrome() {
         return 210.0;
     }
-    (s.window_width.get() - 8.0).max(200.0).min(300.0)
+    (s.window_width.get() - 8.0).clamp(200.0, 300.0)
 }
 
 fn time_picker_height(s: &State, k: &Kit) -> f32 {
