@@ -2358,7 +2358,7 @@ fn insert_dates_section(s: &State, k: &Kit) -> El {
         })
         .build(k)
         .key("settings-insert-month-names");
-    let help = |key: TextKey| text(t(key)).font(caption(k)).color(k.c.text_faint).w_full();
+    let help = |key: TextKey| text(t(key)).font(caption(k)).color(k.c.text_faint).wrap();
     col()
         .key("settings-insert-dates")
         .w_full()
