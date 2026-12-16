@@ -9,7 +9,10 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
 ## What is in this slice
 
 - The shared UI at a 360 dp floor: compact navigation, view-only Board, and
-  Rune's safe-area/keyboard insets. No desktop tray, autostart, self-update or
+  Rune's safe-area/keyboard insets. Touch tablets (600 dp and wider) keep the
+  desktop sidebar and topbar, but take 48 dp touch chrome, a visible
+  command-palette entry in the topbar, and touch-sized topbar, Board, Graph,
+  Kanban and Settings controls. No desktop tray, autostart, self-update or
   global shortcut is linked. The desktop's native file-dialog feature stays
   off; the phone answers Rune's file dialogs with the Storage Access Framework
   pickers described below.

@@ -783,6 +783,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     // again.
     let layout = s.kanban_board_settings();
     let phone = s.compact();
+    let touch = s.touch_chrome();
     let mut actions = row()
         .gap(s.spaced(if compact { 8.0 } else { 10.0 }))
         .center_y();
@@ -796,7 +797,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     if layout.show_filter_button {
         actions = actions.child(page_button(
             compact,
-            phone,
+            touch,
             k,
             "kanban-filter-toggle",
             &ic::OUTLINE_SLIDERS,
@@ -807,7 +808,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     if layout.show_archive_button {
         actions = actions.child(page_button(
             compact,
-            phone,
+            touch,
             k,
             "kanban-archive",
             &ic::ARCHIVE,
@@ -820,7 +821,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
         // An unreadable board has no settings panel to open.
         actions = actions.child(page_button(
             compact,
-            phone,
+            touch,
             k,
             "kanban-settings",
             &ic::SETTINGS_GEAR,
@@ -831,7 +832,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
     if layout.show_open_markdown_button {
         actions = actions.child(page_button(
             compact,
-            phone,
+            touch,
             k,
             "kanban-open-markdown",
             &ic::EDIT,
@@ -847,6 +848,7 @@ fn header(s: &State, k: &Kit) -> El {
         return compact_header(s, k);
     }
     let head = row()
+        .key("kanban-header")
         .h(58.0)
         .px(s.spaced(28.0))
         .gap(s.spaced(10.0))
@@ -859,6 +861,7 @@ fn header(s: &State, k: &Kit) -> El {
     // even on wide windows; otherwise "Open as markdown" runs past the edge.
     let scaled_text = k.ty.ui.size / 13.0 > 1.5;
     let compact = s.window_width.get() < 1000.0 || scaled_text;
+    let touch = s.touch_chrome();
     let Some(shown) = &s.kanban else {
         return head.child(
             text(t(TextKey::KanbanPageTitle))
@@ -880,7 +883,7 @@ fn header(s: &State, k: &Kit) -> El {
             // block stay, and this brings the bar back.
             Some(_) if shown.conflict_hidden => page_button(
                 compact,
-                false,
+                touch,
                 k,
                 "kanban-conflict-review",
                 &ic::CIRCLE_EXCLAMATION,
@@ -950,10 +953,10 @@ fn filter_summary(s: &State, k: &Kit) -> El {
 /// tab list, so the chosen view reports its selected state.
 fn view_switch(s: &State, k: &Kit) -> El {
     let current = s.kanban_view();
-    let phone = s.compact();
+    let touch = s.touch_chrome();
     row()
         .key("kanban-view-switch")
-        .h(if phone { 48.0 } else { 28.0 })
+        .h(if touch { 48.0 } else { 28.0 })
         .gap(s.spaced(2.0))
         .px(s.spaced(2.0))
         .radius(7.0)
@@ -966,12 +969,12 @@ fn view_switch(s: &State, k: &Kit) -> El {
         .children(
             [KanbanView::Board, KanbanView::List, KanbanView::Table]
                 .into_iter()
-                .map(|view| view_tab(s, k, view, view == current, phone)),
+                .map(|view| view_tab(s, k, view, view == current, touch)),
         )
 }
 
 /// One tab of [`view_switch`].
-fn view_tab(s: &State, k: &Kit, view: KanbanView, active: bool, phone: bool) -> El {
+fn view_tab(s: &State, k: &Kit, view: KanbanView, active: bool, touch: bool) -> El {
     let label = t(match view {
         KanbanView::Board => TextKey::KanbanViewBoardTab,
         KanbanView::List => TextKey::KanbanViewListTab,
@@ -983,8 +986,8 @@ fn view_tab(s: &State, k: &Kit, view: KanbanView, active: bool, phone: bool) -> 
             KanbanView::List => "kanban-view-list",
             KanbanView::Table => "kanban-view-table",
         })
-        .h(if phone { 48.0 } else { 24.0 })
-        .px(s.spaced(if phone { 14.0 } else { 8.0 }))
+        .h(if touch { 48.0 } else { 24.0 })
+        .px(s.spaced(if touch { 14.0 } else { 8.0 }))
         .radius(6.0)
         .center_y()
         .fill(if active {
@@ -1230,7 +1233,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
             filtering,
             drop.is_some(),
             dragged,
-            s.compact(),
+            s.touch_chrome(),
         );
     }
     // One cache for this lane rebuild: each distinct linked note is parsed
@@ -1289,7 +1292,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
                 12.0,
                 collapse_lane(lane.title()),
                 move |s: &mut State, _: &mut Tx| s.toggle_lane_collapsed(i),
-                s.compact(),
+                s.touch_chrome(),
             )
             // The button is the disclosure control; the lane region itself is
             // not one.
@@ -1300,7 +1303,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
             format!("kanban-lane-{i}-menu"),
             lane_actions(lane.title()),
             move |s: &mut State, _: &mut Tx| s.open_lane_menu(i),
-            s.compact(),
+            s.touch_chrome(),
         ));
     let label = lane_label(lane.title(), &count, over, lane.done_word().is_some());
     let column = col().key(format!("kanban-lane-{i}"));
@@ -1416,7 +1419,11 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         row()
             .key(format!("kanban-lane-{i}-add"))
             .w_full()
-            .h(30.0)
+            .h(if s.touch.get() && !s.compact() {
+                48.0
+            } else {
+                30.0
+            })
             .px(s.spaced(8.0))
             .gap(s.spaced(6.0))
             .radius(7.0)
@@ -1577,7 +1584,11 @@ fn new_lane_column(s: &State, k: &Kit) -> El {
 fn add_lane_button(s: &State, k: &Kit, count: usize) -> El {
     row()
         .key("kanban-add-lane")
-        .h(34.0)
+        .h(if s.touch.get() && !s.compact() {
+            48.0
+        } else {
+            34.0
+        })
         .px(s.spaced(12.0))
         .gap(s.spaced(6.0))
         .radius(10.0)
@@ -1788,7 +1799,7 @@ fn card_view(
     // embed keeps the reader's filename placeholder.
     let source = card_markdown(&s.vault, when.note, &display_text);
     let first = display_text.lines().next().unwrap_or_default().to_owned();
-    let mark = card_checkbox(k, i, j, done, &first, s.compact());
+    let mark = card_checkbox(k, i, j, done, &first, s.touch_chrome());
     let selected = s.kanban_selected == Some((i, j));
     let dragged = s.kanban_drag_in(i).1 == Some(j);
     let (matching, current) = s.kanban_find_mark(i, j);
@@ -1912,7 +1923,7 @@ fn card_view(
             move |s: &mut State, _: &mut Tx| {
                 s.open_card_menu(i, j);
             },
-            s.compact(),
+            s.touch_chrome(),
         ))
 }
 
@@ -2273,8 +2284,9 @@ pub(crate) fn header_button(
     glyph: &'static rune::Icon,
     label: &'static str,
     action: fn(&mut State),
+    touch: bool,
 ) -> El {
-    header_button_with(k, key, glyph, label, action, true)
+    header_button_with(k, key, glyph, label, action, true, touch)
 }
 
 /// The header's icon-only form: the same button and accessible label, without
@@ -2287,16 +2299,16 @@ fn header_icon_button(
     glyph: &'static rune::Icon,
     label: &'static str,
     action: fn(&mut State),
-    phone: bool,
+    touch: bool,
 ) -> El {
-    let target = if phone { 48.0 } else { 28.0 };
-    header_button_with(k, key, glyph, label, action, false).size(target, target)
+    let target = if touch { 48.0 } else { 28.0 };
+    header_button_with(k, key, glyph, label, action, false, touch).size(target, target)
 }
 
 /// A header action, choosing the labelled or icon-only form for the width.
 fn page_button(
     compact: bool,
-    phone: bool,
+    touch: bool,
     k: &Kit,
     key: &'static str,
     glyph: &'static rune::Icon,
@@ -2304,9 +2316,9 @@ fn page_button(
     action: fn(&mut State),
 ) -> El {
     if compact {
-        header_icon_button(k, key, glyph, label, action, phone)
+        header_icon_button(k, key, glyph, label, action, touch)
     } else {
-        header_button(k, key, glyph, label, action)
+        header_button(k, key, glyph, label, action, touch)
     }
 }
 
@@ -2317,13 +2329,14 @@ fn header_button_with(
     label: &'static str,
     action: fn(&mut State),
     words: bool,
+    touch: bool,
 ) -> El {
     let button = row()
         .key(key)
-        .h(28.0)
-        .px(spaced_frame(10.0))
+        .h(if touch { 48.0 } else { 28.0 })
+        .px(spaced_frame(if touch { 12.0 } else { 10.0 }))
         .gap(spaced_frame(6.0))
-        .radius(7.0)
+        .radius(if touch { 8.0 } else { 7.0 })
         .center_y()
         .border(1.0, k.c.border_muted)
         .hover(k.c.hover)

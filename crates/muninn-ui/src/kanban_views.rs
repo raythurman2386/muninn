@@ -285,7 +285,7 @@ fn list_lane(s: &State, k: &Kit, ctx: &Context, i: usize, lane: &Lane) -> El {
             over,
             lane.done_word().is_some(),
         ))
-        .child(list_head(s, k, i, lane, &count, over, s.compact()));
+        .child(list_head(s, k, i, lane, &count, over, s.touch_chrome()));
     if lane.collapsed() {
         return section.child(
             text(collapsed_cards(lane.cards().len()))
@@ -451,7 +451,7 @@ fn list_card(
         })
         .on_press(move |s: &mut State| s.select_kanban_card(i, j))
         .on_secondary_press(move |s: &mut State, _, _| s.open_card_menu(i, j))
-        .child(card_checkbox(k, i, j, done, &first, s.compact()))
+        .child(card_checkbox(k, i, j, done, &first, s.touch_chrome()))
         .child(
             col()
                 .grow(1.0)
@@ -482,7 +482,7 @@ fn list_card(
             format!("kanban-card-{i}-{j}-menu"),
             menu_label,
             move |s: &mut State, _: &mut Tx| s.open_card_menu(i, j),
-            s.compact(),
+            s.touch_chrome(),
         ))
 }
 
@@ -712,7 +712,7 @@ fn table_row(
         .center_y()
         .grow(1.0)
         .min_w(0.0)
-        .child(card_checkbox(k, i, j, done, &first, s.compact()))
+        .child(card_checkbox(k, i, j, done, &first, s.touch_chrome()))
         .child(
             text(flat)
                 .key(format!("kanban-table-{i}-{j}-text"))
@@ -751,7 +751,7 @@ fn table_row(
                 };
                 s.open_card_link(&url, tx);
             },
-            s.compact(),
+            s.touch_chrome(),
         ));
     }
     let layout = ctx.table;

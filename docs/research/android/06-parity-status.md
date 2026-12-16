@@ -28,7 +28,7 @@ keeps the original branch numbers so the individual slices remain traceable.
 | ID | Criterion | Status |
 |---|---|---|
 | C1 | One-handed reach of destinations | Bottom bar landed; needs thumb-reach review on device |
-| C2 | ≥48 dp targets | Bottom bar, drawer controls and overflow landed; Kanban/graph small targets remain desktop-size in compact view |
+| C2 | ≥48 dp targets | Bottom bar, drawer, topbar, Board, Graph, Kanban header and Settings controls are 48 dp on phones and touch tablets (600 dp and wider); non-touch desktop pointer chrome is unchanged |
 | C3 | No hover-only actions | Note/folder menus reachable by overflow; graph/kanban hover states still need a tap equivalent |
 | C4 | IME never covers focused field | Insets wired into root/main; needs device verification with a real soft keyboard |
 | C5 | No horizontal scrolling | Editor/reader padding and completion/palette widths landed; Kanban lanes still scroll horizontally by design |

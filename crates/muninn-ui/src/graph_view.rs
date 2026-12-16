@@ -836,11 +836,12 @@ fn graph_search(s: &State, k: &Kit) -> El {
     if s.compact() {
         return phone_graph_search(s, k);
     }
+    let touch = s.touch_chrome();
     search_shell(
         s,
         k,
         row()
-            .h(30.0)
+            .h(if touch { PHONE_TOUCH } else { 30.0 })
             .w(174.0)
             .px(8.0)
             .gap(6.0)
@@ -971,12 +972,12 @@ fn graph_search_field(s: &State, k: &Kit) -> El {
 }
 
 fn scope_switch(s: &State, k: &Kit) -> El {
-    let compact = s.compact();
+    let touch = s.touch_chrome();
     row()
-        .h(if compact { PHONE_TOUCH } else { 30.0 })
-        .padding(if compact { 0.0 } else { 3.0 })
+        .h(if touch { PHONE_TOUCH } else { 30.0 })
+        .padding(if touch { 0.0 } else { 3.0 })
         .gap(2.0)
-        .radius(if compact { 10.0 } else { 7.0 })
+        .radius(if touch { 10.0 } else { 7.0 })
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base)
         .child(scope_button(
@@ -985,7 +986,7 @@ fn scope_switch(s: &State, k: &Kit) -> El {
             Scope::Global,
             s.scope,
             "scope-global",
-            compact,
+            touch,
         ))
         .child(scope_button(
             k,
@@ -993,17 +994,17 @@ fn scope_switch(s: &State, k: &Kit) -> El {
             Scope::Local,
             s.scope,
             "scope-local",
-            compact,
+            touch,
         ))
 }
 
-fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str, compact: bool) -> El {
+fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str, touch: bool) -> El {
     let on = scope == active;
     let mut button = row()
         .key(key)
-        .h(if compact { PHONE_TOUCH } else { 24.0 })
+        .h(if touch { PHONE_TOUCH } else { 24.0 })
         .px(9.0)
-        .radius(if compact { 8.0 } else { 5.0 })
+        .radius(if touch { 8.0 } else { 5.0 })
         .center_y()
         .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
         .hover(k.c.hover)
@@ -1012,7 +1013,7 @@ fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str, co
             s.set_scope(scope);
             graph_press_motion(s, tx);
         });
-    if compact {
+    if touch {
         // "Local" is narrower than 48pt at this font; pad it to a full touch
         // target instead of leaving a short edge on the scope switch.
         button = button.min_w(PHONE_TOUCH);
@@ -1026,7 +1027,7 @@ fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str, co
 
 /// A control chip. `on` is the toggle state; plain chips pass false.
 fn chip(
-    _s: &State,
+    s: &State,
     k: &Kit,
     label: &str,
     glyph: &'static rune::Icon,
@@ -1034,13 +1035,14 @@ fn chip(
     on: bool,
     press: impl Fn(&mut State) + 'static,
 ) -> El {
+    let touch = s.touch_chrome();
     let (fill, edge) = chip_tint(k, on);
     row()
         .key(key)
-        .h(30.0)
-        .px(9.0)
-        .gap(6.0)
-        .radius(7.0)
+        .h(if touch { PHONE_TOUCH } else { 30.0 })
+        .px(if touch { s.spaced(9.0) } else { 9.0 })
+        .gap(if touch { s.spaced(6.0) } else { 6.0 })
+        .radius(if touch { 10.0 } else { 7.0 })
         .center_y()
         .fill(fill)
         .border(1.0, edge)
@@ -1153,7 +1155,7 @@ fn info_card(s: &State, compact: bool, k: &Kit) -> El {
         .radius(12.0)
     } else {
         card.pin(Some(14.0), None, None, Some(14.0))
-            .w(248.0)
+            .w(if s.touch_chrome() { 272.0 } else { 248.0 })
             .px(s.spaced(13.0))
             .py(s.spaced(11.0))
             .gap(s.spaced(5.0))

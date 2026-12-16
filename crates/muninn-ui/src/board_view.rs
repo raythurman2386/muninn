@@ -1704,12 +1704,26 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
 fn board_controls(s: &State, k: &Kit) -> El {
     let zoom = s.board_view().map_or(1.0, |v| v.zoom);
     let compact = s.compact();
+    let touch = s.touch_chrome();
+    let target = if touch { 48.0 } else { 24.0 };
     let mut bar = row()
         .key("board-controls")
         .pin(None, None, Some(12.0), Some(12.0))
-        .h(if compact { 52.0 } else { 30.0 })
+        .h(if compact {
+            52.0
+        } else if touch {
+            56.0
+        } else {
+            30.0
+        })
         .padding(s.spaced(3.0))
-        .gap(s.spaced(if compact { 8.0 } else { 2.0 }))
+        .gap(s.spaced(if compact {
+            8.0
+        } else if touch {
+            6.0
+        } else {
+            2.0
+        }))
         .radius(7.0)
         .center_y()
         .fill(k.alpha(k.c.layer_02, 0.96))
@@ -1719,7 +1733,7 @@ fn board_controls(s: &State, k: &Kit) -> El {
         &ic::MINUS,
         "board-zoom-out",
         TextKey::BoardZoomOut,
-        if compact { 48.0 } else { 24.0 },
+        target,
         |s: &mut State| {
             s.zoom_board(1.0 / KEY_ZOOM);
         },
@@ -1738,7 +1752,7 @@ fn board_controls(s: &State, k: &Kit) -> El {
         &ic::PLUS,
         "board-zoom-in",
         TextKey::BoardZoomIn,
-        if compact { 48.0 } else { 24.0 },
+        target,
         |s: &mut State| {
             s.zoom_board(KEY_ZOOM);
         },
@@ -1751,7 +1765,7 @@ fn board_controls(s: &State, k: &Kit) -> El {
             &ic::EXPAND,
             "board-fit",
             TextKey::HelpBoardFitTheDrawing,
-            24.0,
+            target,
             |s: &mut State| s.fit_board(),
         ));
     }
