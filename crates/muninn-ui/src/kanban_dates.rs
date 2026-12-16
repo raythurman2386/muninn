@@ -622,6 +622,45 @@ fn picker_typing(picker: &KanbanPicker) -> bool {
     picker.insert.is_some()
 }
 
+/// Width of the date picker: the original 232 pt on desktop, and on touch
+/// enough for seven 48 pt day cells plus padding, clamped to the window.
+fn date_picker_width(s: &State) -> f32 {
+    if !s.touch_chrome() {
+        return 232.0;
+    }
+    let pad = s.spaced(4.0);
+    let gap = s.spaced(1.0);
+    let desired = 7.0 * 48.0 + 6.0 * gap + 2.0 * pad;
+    (s.window_width.get() - 8.0).max(200.0).min(desired)
+}
+
+fn date_picker_height(s: &State, k: &Kit) -> f32 {
+    if !s.touch_chrome() {
+        return 320.0;
+    }
+    let scale = (k.ty.ui.size / 13.0).max(1.0);
+    let pad = s.spaced(4.0);
+    let foot = if scale > 1.5 { 98.0 } else { 48.0 };
+    let grid = 16.0 * scale + 6.0 * 48.0 + 6.0 * s.spaced(1.0);
+    (2.0 * pad + 48.0 + 6.0 + grid + 6.0 + foot + 8.0).max(320.0)
+}
+
+fn time_picker_width(s: &State) -> f32 {
+    if !s.touch_chrome() {
+        return 210.0;
+    }
+    (s.window_width.get() - 8.0).max(200.0).min(300.0)
+}
+
+fn time_picker_height(s: &State, k: &Kit) -> f32 {
+    if !s.touch_chrome() {
+        return 150.0;
+    }
+    let scale = (k.ty.ui.size / 13.0).max(1.0);
+    let foot = if scale > 1.5 { 98.0 } else { 48.0 };
+    (2.0 * s.spaced(8.0) + 18.0 * scale + 6.0 + 48.0 + 6.0 + foot + 6.0).max(150.0)
+}
+
 /// A menu-opened picker, as the page's last root overlay: a real modal that
 /// traps Tab and the pointer, closes on Escape or a press outside it, and
 /// gives the keyboard back to its card. It floats under the card's last
@@ -639,8 +678,8 @@ pub(crate) fn picker_layer(s: &State, k: &Kit) -> El {
         PickerKind::Time => time_picker(s, k),
     };
     let (width, height) = match picker.kind {
-        PickerKind::Date => (232.0, 320.0),
-        PickerKind::Time => (210.0, 150.0),
+        PickerKind::Date => (date_picker_width(s), date_picker_height(s, k)),
+        PickerKind::Time => (time_picker_width(s), time_picker_height(s, k)),
     };
     let card = s
         .kanban_rects
@@ -660,11 +699,13 @@ pub(crate) fn picker_layer(s: &State, k: &Kit) -> El {
 }
 
 fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
+    let touch = s.touch_chrome();
     let first = CivilDate::new(picker.year, picker.month, 1).unwrap_or_else(local_today);
     let names = date_names(Lang::current());
     let title = format_date_for_display(first, "MMMM YYYY", names);
     let head = row()
         .w_full()
+        .min_w(0.0)
         .gap(s.spaced(4.0))
         .center_y()
         .child(
@@ -678,7 +719,9 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
                 .key("kanban-picker-title")
                 .font(k.ty.ui_compact)
                 .color(k.c.text_base)
-                .grow(1.0),
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
         )
         .child(
             picker_button(s, k, "kanban-picker-next", "›", |s: &mut State| {
@@ -686,36 +729,49 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
             })
             .label(t(TextKey::KanbanPickerNextMonth)),
         );
+    let cell_w = if touch { 48.0 } else { 28.0 };
+    let cell_h = if touch { 48.0 } else { 24.0 };
+    let grid_gap = if touch { s.spaced(1.0) } else { s.spaced(2.0) };
+    let grid_w = if touch {
+        7.0 * cell_w + 6.0 * grid_gap
+    } else {
+        0.0
+    };
     let mut grid = col()
         .key("kanban-picker-grid")
-        .w_full()
-        .gap(s.spaced(2.0))
+        .gap(grid_gap)
         .role("grid")
         .label(t(TextKey::KanbanPickerDays))
         .focus_group();
-    let mut week = row().w_full().gap(s.spaced(2.0));
+    if touch {
+        grid = grid.w(grid_w);
+    } else {
+        grid = grid.w_full();
+    }
+    let row_w = |el: El| if touch { el.w(grid_w) } else { el.w_full() };
+    let mut week = row_w(row().gap(grid_gap));
     for column in 0..7 {
         week = week.child(
             text(names.narrow_weekday(column))
                 .font(crate::view::caption(k))
                 .color(k.c.text_faint)
-                .w(28.0),
+                .w(cell_w),
         );
     }
     grid = grid.child(week);
     let offset = names.column(first.weekday() as u8);
     let days = first.days_in_month();
     let mut column = 0;
-    let mut line = row().w_full().gap(s.spaced(2.0));
+    let mut line = row_w(row().gap(grid_gap));
     for _ in 0..offset {
-        line = line.child(rune::el().w(28.0).h(24.0));
+        line = line.child(rune::el().w(cell_w).h(cell_h));
         column += 1;
     }
     for day in 1..=days {
         let selected = day == picker.day;
         let cell = row()
             .key(format!("kanban-picker-day-{day}"))
-            .size(28.0, 24.0)
+            .size(cell_w, cell_h)
             .center()
             .radius(5.0)
             .cursor(rune::Cursor::Pointer)
@@ -753,7 +809,7 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
         column += 1;
         if column == 7 {
             grid = grid.child(line);
-            line = row().w_full().gap(s.spaced(2.0));
+            line = row_w(row().gap(grid_gap));
             column = 0;
         }
     }
@@ -762,8 +818,10 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
     }
     let mut foot = row()
         .w_full()
+        .min_w(0.0)
         .gap(s.spaced(4.0))
         .center_y()
+        .flex_wrap()
         .child(picker_button(
             s,
             k,
@@ -805,10 +863,20 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
             )
             .fill(k.c.text_accent),
         );
+    let grid_el = if touch {
+        row()
+            .key("kanban-picker-grid-scroll")
+            .w_full()
+            .min_w(0.0)
+            .scroll_x()
+            .child(grid)
+    } else {
+        grid
+    };
     col()
         .key("kanban-picker")
-        .w(232.0)
-        .padding(s.spaced(8.0))
+        .w(date_picker_width(s))
+        .padding(s.spaced(if touch { 4.0 } else { 8.0 }))
         .gap(s.spaced(6.0))
         .radius(8.0)
         .fill(k.c.layer_02)
@@ -819,15 +887,16 @@ fn date_picker(s: &State, k: &Kit, picker: &KanbanPicker) -> El {
         // its first real control (Previous month); a day or Add date is the
         // only thing that writes.
         .child(head)
-        .child(grid)
+        .child(grid_el)
         .child(foot)
 }
 
 fn time_picker(s: &State, k: &Kit) -> El {
+    let touch = s.touch_chrome();
     let field = |edit: &TextEdit, key: &'static str, label: &'static str| {
-        text_input(edit, k.ty.ui_compact)
+        let mut input = text_input(edit, k.ty.ui_compact)
             .key(key)
-            .w(52.0)
+            .w(if touch { 60.0 } else { 52.0 })
             .px(s.spaced(6.0))
             .py(s.spaced(4.0))
             .radius(6.0)
@@ -845,7 +914,11 @@ fn time_picker(s: &State, k: &Kit) -> El {
                 }
                 crate::shortcut(s, e, tx)
             })
-            .on_submit(|s: &mut State, _| s.picker_accept())
+            .on_submit(|s: &mut State, _| s.picker_accept());
+        if touch {
+            input = input.h(48.0).align_y(rune::Align::Center);
+        }
+        input
     };
     let hour = field(
         &s.kanban_hour_field,
@@ -861,7 +934,7 @@ fn time_picker(s: &State, k: &Kit) -> El {
     .on_edit(|s: &mut State| &mut s.kanban_minute_field);
     col()
         .key("kanban-picker")
-        .w(210.0)
+        .w(time_picker_width(s))
         .padding(s.spaced(8.0))
         .gap(s.spaced(6.0))
         .radius(8.0)
@@ -889,8 +962,10 @@ fn time_picker(s: &State, k: &Kit) -> El {
 fn time_picker_foot(s: &State, k: &Kit) -> El {
     let mut foot = row()
         .w_full()
+        .min_w(0.0)
         .gap(s.spaced(4.0))
         .center_y()
+        .flex_wrap()
         .child(picker_button(
             s,
             k,
@@ -942,11 +1017,13 @@ fn picker_button(
 ) -> El {
     let action: std::rc::Rc<dyn Fn(&mut State)> = std::rc::Rc::new(action);
     let enter = action.clone();
+    let touch = s.touch_chrome();
     row()
         .key(key)
-        .h(26.0)
-        .px(s.spaced(7.0))
-        .radius(5.0)
+        .h(if touch { 48.0 } else { 26.0 })
+        .min_w(if touch { 48.0 } else { 0.0 })
+        .px(s.spaced(if touch { 10.0 } else { 7.0 }))
+        .radius(if touch { 8.0 } else { 5.0 })
         .center()
         .cursor(rune::Cursor::Pointer)
         .hover(k.c.hover)

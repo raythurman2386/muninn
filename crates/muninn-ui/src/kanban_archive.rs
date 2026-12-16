@@ -117,12 +117,13 @@ fn archive_button(
     color: rune::Color,
     action: impl Fn(&mut State) + 'static,
 ) -> El {
+    let touch = s.touch_chrome();
     row()
         .key(key)
-        .h(26.0)
-        .px(s.spaced(9.0))
+        .h(if touch { 48.0 } else { 26.0 })
+        .px(s.spaced(if touch { 12.0 } else { 9.0 }))
         .gap(s.spaced(5.0))
-        .radius(6.0)
+        .radius(if touch { 8.0 } else { 6.0 })
         .center_y()
         .border(1.0, k.c.border_muted)
         .hover(k.c.hover)
@@ -130,6 +131,10 @@ fn archive_button(
         .cursor(rune::Cursor::Pointer)
         .role("button")
         .label(label)
+        .help(label)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .on_press(action)
         .child(text(label).font(k.ty.ui_compact).color(color))
 }
@@ -277,6 +282,8 @@ fn scroll_page(panel: El) -> El {
 /// Restore to…: every lane by title, under the archived card.
 fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
     let lanes = s.kanban_board().map(Kanban::lanes).unwrap_or_default();
+    let touch = s.touch_chrome();
+    let row_h = if touch { 48.0 } else { 28.0 };
     let mut list = col()
         .key(format!("kanban-archive-lanes-{index}-menu"))
         .w_full()
@@ -291,7 +298,7 @@ fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
             row()
                 .key(format!("kanban-archive-lane-{index}-{lane}"))
                 .w_full()
-                .h(28.0)
+                .h(row_h)
                 .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
@@ -300,6 +307,10 @@ fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
                 .press(k.c.pressed)
                 .role("button")
                 .label(restore_to(other.title()))
+                .help(restore_to(other.title()))
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.text_accent)
+                .press_on_return()
                 .on_press(move |s: &mut State| s.restore_archived_card_to(index, lane))
                 .child(text(label).font(k.ty.ui_compact).color(k.c.text_base)),
         );
@@ -308,7 +319,7 @@ fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
         row()
             .key(format!("kanban-archive-lanes-{index}-cancel"))
             .w_full()
-            .h(28.0)
+            .h(row_h)
             .px(s.spaced(10.0))
             .radius(6.0)
             .center_y()
@@ -317,6 +328,10 @@ fn archive_lane_picker(s: &State, k: &Kit, index: usize) -> El {
             .press(k.c.pressed)
             .role("button")
             .label(t(TextKey::Cancel))
+            .help(t(TextKey::Cancel))
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.text_accent)
+            .press_on_return()
             .on_press(|s: &mut State| s.close_menu())
             .child(
                 text(t(TextKey::Cancel))

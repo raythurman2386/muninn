@@ -248,14 +248,10 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
     if !s.board_palette {
         return rune::el();
     }
-    col()
+    let touch = s.touch_chrome();
+    let overlay = touch && !s.compact();
+    let mut panel = col()
         .key("board-palette")
-        .pin(
-            Some(12.0),
-            Some(if s.touch_chrome() { 68.0 } else { 54.0 }),
-            None,
-            None,
-        )
         .padding(s.spaced(4.0))
         .gap(s.spaced(3.0))
         .radius(8.0)
@@ -267,20 +263,51 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
         .role("group")
         .label(t(TextKey::BoardPaletteTitle))
         .child(swatch_row(s, k, Kind::Stroke))
-        .child(swatch_row(s, k, Kind::Fill))
+        .child(swatch_row(s, k, Kind::Fill));
+    if overlay {
+        let scale = (k.ty.ui.size / 13.0).max(1.0);
+        let label_w = if scale > 1.5 {
+            42.0 * scale + 28.0
+        } else {
+            42.0 * scale
+        };
+        let gap = s.spaced(4.0);
+        let pad = s.spaced(4.0);
+        let natural = 2.0 * pad + label_w + 8.0 * 48.0 + 8.0 * gap;
+        let width = crate::board_view::canvas_chrome_width(s).min(natural);
+        panel = panel.w(width).max_w(width);
+    } else {
+        panel = panel.pin(
+            Some(12.0),
+            Some(if touch { 68.0 } else { 54.0 }),
+            None,
+            None,
+        );
+    }
+    panel
 }
 
 fn swatch_row(s: &State, k: &Kit, kind: Kind) -> El {
     let touch = s.touch_chrome();
+    // The label column follows the OS text scale so Stroke/Fill never clip
+    // at 200% text (including the wider pseudo locale); at 100% it is the
+    // original 42 pt column.
+    let scale = (k.ty.ui.size / 13.0).max(1.0);
+    let label_w = if scale > 1.5 {
+        42.0 * scale + 28.0
+    } else {
+        42.0 * scale
+    };
     let mut line = row()
         .key(format!("board-{}-row", kind.key()))
         .gap(s.spaced(if touch { 4.0 } else { 3.0 }))
         .center_y()
+        .flex_wrap()
         .child(
             text(kind.label())
                 .font(crate::view::caption(k))
                 .color(k.c.text_faint)
-                .w(42.0),
+                .w(label_w),
         );
     for swatch in kind.swatches() {
         line = line.child(swatch_button(

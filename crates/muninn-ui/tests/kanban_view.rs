@@ -677,7 +677,7 @@ fn density_scales_board_lane_card_and_strip_spacing_but_keeps_targets() {
             let add = rect_of(&rt, "kanban-lane-0-add");
             assert_close(
                 add[3],
-                30.0,
+                if phone { 48.0 } else { 30.0 },
                 &format!("{density:?} add card height at {width}"),
             );
             if phone {

@@ -528,7 +528,7 @@ pub(crate) fn delete_lane_confirm(s: &State, k: &Kit, lane: usize) -> El {
             row()
                 .key("menu-delete")
                 .w_full()
-                .h(30.0)
+                .h(if s.touch_chrome() { 48.0 } else { 30.0 })
                 .px(s.spaced(10.0))
                 .radius(6.0)
                 .center_y()
@@ -540,6 +540,7 @@ pub(crate) fn delete_lane_confirm(s: &State, k: &Kit, lane: usize) -> El {
                 .help(button)
                 .focusable(true)
                 .focus_ring(2.0, 1.0, k.c.danger.fg)
+                .press_on_return()
                 .child(text(button).font(k.ty.ui_compact).color(k.c.danger.fg))
                 .on_press(|s: &mut State| s.pick_menu("delete")),
         )
@@ -614,7 +615,7 @@ fn menu_row(s: &State, k: &Kit, key: String, label: String) -> El {
     row()
         .key(key)
         .w_full()
-        .h(30.0)
+        .h(if s.touch_chrome() { 48.0 } else { 30.0 })
         .px(s.spaced(10.0))
         .radius(6.0)
         .center_y()
@@ -626,6 +627,8 @@ fn menu_row(s: &State, k: &Kit, key: String, label: String) -> El {
         .label(label.clone())
         .focusable(true)
         .focus_highlight(k.c.hover)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .child(text(label).font(k.ty.ui_compact).color(k.c.text_base))
 }
 
@@ -645,7 +648,8 @@ pub(crate) fn lane_field(s: &State, k: &Kit) -> El {
         Some((lane, _)) => format!("kanban-lane-{lane}-menu"),
         None => "kanban-add-lane".to_owned(),
     };
-    text_input(&s.kanban_lane_field, k.ty.ui_compact)
+    let touch = s.touch_chrome();
+    let mut field = text_input(&s.kanban_lane_field, k.ty.ui_compact)
         .key("kanban-lane-field")
         .focus_return(return_to)
         .single_line()
@@ -673,7 +677,11 @@ pub(crate) fn lane_field(s: &State, k: &Kit) -> El {
             // committed one leaves the tree and its `focus_return` hands the
             // keyboard back to the lane.
             let _ = s.commit_lane_edit();
-        })
+        });
+    if touch {
+        field = field.h(48.0).align_y(rune::Align::Center);
+    }
+    field
 }
 
 /// Arrow keys on the Kanban page: select a card, or with Alt move the
