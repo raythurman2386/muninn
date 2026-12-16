@@ -241,7 +241,7 @@ fn vault_index_limited(k: &Kit, total: usize) -> El {
 
 /// The row list: empty, or a windowed list capped at [`VAULT_INDEX_LIMIT`].
 fn vault_index_list(s: &State, k: &Kit) -> El {
-    let compact = s.compact();
+    let touch = s.touch_chrome();
     let shown = s.vault_index_rows.len().min(VAULT_INDEX_LIMIT);
     let list = col()
         .key("vault-index-list")
@@ -264,7 +264,7 @@ fn vault_index_list(s: &State, k: &Kit) -> El {
     let row_kit = k.clone();
     list.growth(GrowthSpec::default()).virtual_rows(
         shown,
-        if compact { 50.0 } else { 42.0 },
+        if touch { 50.0 } else { 42.0 },
         |s: &State, index| s.vault_index_rows[index].key.as_str().into(),
         move |s: &State, index| vault_index_row(s, &row_kit, index, &s.vault_index_rows[index]),
     )
@@ -272,8 +272,9 @@ fn vault_index_list(s: &State, k: &Kit) -> El {
 
 fn vault_index_header(s: &State, k: &Kit) -> El {
     let compact = s.compact();
+    let touch = s.touch_chrome();
     let pad = s.spaced(if compact { 16.0 } else { 28.0 });
-    let close = if compact {
+    let close = if touch {
         close_button_compact(k, "vault-index-close", |s: &mut State| {
             s.close_vault_index()
         })
@@ -284,7 +285,7 @@ fn vault_index_header(s: &State, k: &Kit) -> El {
     };
     let refresh = page_button(
         k,
-        compact,
+        touch,
         "vault-index-refresh",
         t(TextKey::VaultIndexRefresh),
         |s: &mut State| s.rescan_vault_index(),
@@ -334,7 +335,7 @@ fn page_button(
 }
 
 fn vault_index_row(s: &State, k: &Kit, index: usize, entry: &VaultIndexRow) -> El {
-    let compact = s.compact();
+    let touch = s.touch_chrome();
     let name = entry.name.clone();
     let folder = entry.folder.clone();
     let accessible = if folder.is_empty() {
@@ -367,7 +368,7 @@ fn vault_index_row(s: &State, k: &Kit, index: usize, entry: &VaultIndexRow) -> E
         .key(entry.key.clone())
         .w_full()
         .min_w(0.0)
-        .h(if compact { 48.0 } else { 40.0 })
+        .h(if touch { 48.0 } else { 40.0 })
         .px(s.spaced(10.0))
         .gap(s.spaced(10.0))
         .radius(7.0)

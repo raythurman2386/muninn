@@ -187,6 +187,14 @@ impl State {
         narrow || short_touch
     }
 
+    /// Touch chrome: the phone shell and any touch-first window use 48 pt
+    /// controls. Tablets (>=600 dp) keep the desktop layout but take touch
+    /// targets and the visible command-palette entry.
+    #[must_use]
+    pub fn touch_chrome(&self) -> bool {
+        self.compact() || self.touch.get()
+    }
+
     /// Open or close the phone's notes drawer. Closing it drops the sidebar's
     /// fields for the same reason hiding the desktop sidebar does: a prompt or
     /// search field behind a closed drawer must not keep the keyboard.

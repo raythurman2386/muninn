@@ -230,6 +230,7 @@ pub(crate) fn caption(k: &Kit) -> TextStyle {
 
 fn sidebar(s: &State, k: &Kit) -> El {
     let c = s.compact();
+    let touch = s.touch_chrome();
     // #293: the folder headers drawn this frame are the drop targets for a
     // held note drag. Rebuilt with the list below, before any header binds its
     // rect, so a rect left by a folder the filter hid is never hit-tested.
@@ -350,42 +351,86 @@ fn sidebar(s: &State, k: &Kit) -> El {
         );
     }
 
-    let mut brand = row()
-        .h(58.0)
-        .px(s.spaced(16.0))
-        .gap(s.spaced(9.0))
-        .center_y()
-        .child(logo_mark(24.0))
-        .child(
-            text(t(TextKey::CommonAppName))
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .grow(1.0),
-        );
-    // native: import a document through Rune's desktop file dialog.
-    #[cfg(feature = "native")]
-    {
-        brand = brand.child(import_button(k, c));
-    }
-    brand = brand.child(help_button(k, c)).child(settings_button(k, c));
-    // Following the shared Omarchy palette hides the switcher: Omarchy is the
-    // system theme, not a cycle stop. A diverged (pinned/system) or
-    // non-Omarchy session keeps the button.
-    if !crate::omarchy::is_following(s) {
-        // Without a palette file Omarchy is just System: don't label the
-        // button with a mode that isn't offered in Settings.
-        let shown = if s.theme == ThemeMode::Omarchy && !crate::omarchy::available(s) {
-            ThemeMode::Follow
-        } else {
-            s.theme
-        };
-        brand = brand.child(theme_button(k, shown, c));
-    }
+    let tablet_touch = s.touch.get() && !s.compact();
+    let brand = if tablet_touch {
+        let mut actions = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(2.0))
+            .center_y()
+            .justify_end();
+        #[cfg(feature = "native")]
+        {
+            actions = actions.child(import_button(k, true));
+        }
+        actions = actions
+            .child(help_button(k, true))
+            .child(settings_button(k, true));
+        if !crate::omarchy::is_following(s) {
+            let shown = if s.theme == ThemeMode::Omarchy && !crate::omarchy::available(s) {
+                ThemeMode::Follow
+            } else {
+                s.theme
+            };
+            actions = actions.child(theme_button(k, shown, true));
+        }
+        col()
+            .px(s.spaced(8.0))
+            .py(s.spaced(4.0))
+            .gap(s.spaced(3.0))
+            .child(
+                row()
+                    .h(36.0)
+                    .gap(s.spaced(9.0))
+                    .center_y()
+                    .child(logo_mark(24.0))
+                    .child(
+                        text(t(TextKey::CommonAppName))
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0),
+                    ),
+            )
+            .child(actions)
+    } else {
+        let mut brand = row()
+            .h(58.0)
+            .px(s.spaced(16.0))
+            .gap(s.spaced(9.0))
+            .center_y()
+            .child(logo_mark(24.0))
+            .child(
+                text(t(TextKey::CommonAppName))
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .grow(1.0),
+            );
+        // native: import a document through Rune's desktop file dialog.
+        #[cfg(feature = "native")]
+        {
+            brand = brand.child(import_button(k, c));
+        }
+        brand = brand.child(help_button(k, c)).child(settings_button(k, c));
+        // Following the shared Omarchy palette hides the switcher: Omarchy is
+        // the system theme, not a cycle stop. A diverged (pinned/system) or
+        // non-Omarchy session keeps the button.
+        if !crate::omarchy::is_following(s) {
+            // Without a palette file Omarchy is just System: don't label the
+            // button with a mode that isn't offered in Settings.
+            let shown = if s.theme == ThemeMode::Omarchy && !crate::omarchy::available(s) {
+                ThemeMode::Follow
+            } else {
+                s.theme
+            };
+            brand = brand.child(theme_button(k, shown, c));
+        }
+        brand
+    };
 
     let search = row()
         .key("search-box")
         .label(t(TextKey::SidebarSearch))
-        .h(if c { 48.0 } else { 34.0 })
+        .h(if touch { 48.0 } else { 34.0 })
         .mx(s.spaced(12.0))
         .px(s.spaced(9.0))
         .gap(s.spaced(7.0))
@@ -446,7 +491,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
 
     let new_note = row()
         .key("new-note")
-        .h(if c { 48.0 } else { 34.0 })
+        .h(if touch { 48.0 } else { 34.0 })
         .mx(s.spaced(12.0))
         .mt(s.spaced(8.0))
         .px(s.spaced(10.0))
@@ -1411,7 +1456,7 @@ fn settings_header(s: &State, k: &Kit) -> El {
         s.close_settings();
     })
     .help(t(TextKey::SettingsClose));
-    header.child(spacer()).child(if compact {
+    header.child(spacer()).child(if s.touch_chrome() {
         close.h(48.0).px(s.spaced(16.0))
     } else {
         close
@@ -1455,6 +1500,7 @@ fn settings_lane<T: SettingsChoice>(
     lane: SettingsLane,
     items: &'static [T],
 ) -> El {
+    let touch = s.touch_chrome();
     let mut bar = row()
         .key(lane.key)
         .w_full()
@@ -1473,8 +1519,8 @@ fn settings_lane<T: SettingsChoice>(
         let selected = item.lane_selected(s);
         bar = bar.child(
             pressable(k, format!("{}{index}", lane.segment))
-                .h(if s.compact() { 48.0 } else { 30.0 })
-                .px(if s.compact() { 12.0 } else { 14.0 })
+                .h(if touch { 48.0 } else { 30.0 })
+                .px(if touch { 12.0 } else { 14.0 })
                 .center_y()
                 .radius(k.radius.md)
                 .fill(if selected {
@@ -1742,7 +1788,7 @@ fn recent_vaults_section(s: &State, k: &Kit) -> El {
         );
     } else {
         let total = s.recent_vaults().len();
-        let height = if s.compact() { 48.0 } else { 30.0 };
+        let height = if s.touch_chrome() { 48.0 } else { 30.0 };
         for (index, path) in s.recent_vaults().iter().enumerate() {
             let current = s.is_current_vault(path);
             let label = display_path(path);
@@ -1795,7 +1841,7 @@ fn app_private_vaults_section(s: &State, k: &Kit) -> El {
         };
         let current = s.is_current_vault(&vault.path);
         let path = vault.path.clone();
-        let height = if s.compact() { 48.0 } else { 34.0 };
+        let height = if s.touch_chrome() { 48.0 } else { 34.0 };
         let mut row = vault_option_row(
             k,
             format!("settings-app-vault-{index}"),
@@ -1875,6 +1921,7 @@ fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
     }
     panel = panel.child(
         pressable(k, "app-vault-create".to_owned())
+            .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
             .px(8.0)
             .py(3.0)
             .fill(k.c.layer_03)
@@ -2032,7 +2079,7 @@ fn saf_vault_row(s: &State, k: &Kit, index: usize, vault: &SafVault) -> El {
     let mut row = row()
         .key(format!("settings-saf-vault-{index}"))
         .w_full()
-        .min_h(if s.compact() { 48.0 } else { 0.0 })
+        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
         .px(s.spaced(8.0))
         .py(s.spaced(4.0))
         .radius(k.radius.md)
@@ -2090,7 +2137,7 @@ fn saf_button(
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
     pressable(k, key.to_owned())
-        .min_h(if s.compact() { 48.0 } else { 0.0 })
+        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
         .px(s.spaced(8.0))
         .py(s.spaced(3.0))
         .center_y()
@@ -2289,10 +2336,10 @@ fn settings_theme_control(s: &State, k: &Kit, omarchy: bool) -> El {
     };
     let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
     let selected = modes.iter().position(|mode| *mode == s.theme).unwrap_or(0);
-    // #461: the kit's 28 pt segmented box is below the 48 pt phone floor.
-    // Raise only this control's metrics on a phone; every other segmented
-    // control (and the desktop page) keeps the kit's own box.
-    let kit = if s.compact() {
+    // #461: the kit's 28 pt segmented box is below the 48 pt touch floor.
+    // Raise only this control's metrics on touch layouts; every other
+    // segmented control (and the desktop page) keeps the kit's own box.
+    let kit = if s.touch_chrome() {
         let mut kit = k.clone();
         kit.metrics.segmented = Some(SegmentedMetrics {
             height: 48.0,
@@ -2488,11 +2535,11 @@ fn settings_language_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .build(k, layer)
         // Test/a11y continuity: the trigger itself keeps the old element key.
         .key("settings-language");
-    // #461: the kit's inline trigger is 24 pt tall. On a phone the trigger
-    // element itself carries the 48 pt hit area, not a wrapper, so a press
-    // anywhere in the row opens the listbox and `settings-language-trigger`
-    // still anchors it to this control's own rect.
-    if s.compact() {
+    // #461: the kit's inline trigger is 24 pt tall. On touch layouts the
+    // trigger element itself carries the 48 pt hit area, not a wrapper, so a
+    // press anywhere in the row opens the listbox and
+    // `settings-language-trigger` still anchors it to this control's own rect.
+    if s.touch_chrome() {
         trigger = trigger.h(48.0);
     }
     // `Select` anchors its listbox on `{key}-trigger` and returns focus there;
@@ -2535,6 +2582,7 @@ fn settings_density_section(s: &State, k: &Kit) -> El {
 
 fn settings_density_picker(s: &State, k: &Kit) -> El {
     let compact = s.compact();
+    let touch = s.touch_chrome();
     let mut picker = if compact {
         col().key("settings-density").w_full().min_w(0.0).gap(8.0)
     } else {
@@ -2576,7 +2624,7 @@ fn settings_density_picker(s: &State, k: &Kit) -> El {
             option
                 .grow(1.0)
                 .shrink()
-                .h(30.0)
+                .h(if touch { 48.0 } else { 30.0 })
                 .px(12.0)
                 .center()
                 .fill(if selected {
@@ -3225,6 +3273,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                 .flex_wrap()
                 .child(
                     pressable(k, "vault-open".to_owned())
+                        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .px(8.0)
                         .py(3.0)
                         .fill(k.c.layer_03)
@@ -3237,6 +3286,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     pressable(k, "vault-create".to_owned())
+                        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .px(8.0)
                         .py(3.0)
                         .child(
@@ -3248,6 +3298,7 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     pressable(k, "vault-cancel".to_owned())
+                        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .px(8.0)
                         .py(3.0)
                         .child(
@@ -4088,7 +4139,7 @@ fn main(s: &State, k: &Kit) -> El {
     if focus {
         // The one piece of chrome Focus keeps: a faint way out with the
         // pointer, since the button that entered it went with the title bar.
-        page = page.child(focus_exit(k, s.compact()));
+        page = page.child(focus_exit(k, s.touch_chrome()));
     }
     page
 }
@@ -5191,7 +5242,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
     let mut row = row()
         .key(format!("palette-item-{index}"))
         .w_full()
-        .min_h(42.0)
+        .min_h(if s.touch_chrome() { 48.0 } else { 42.0 })
         .px(s.spaced(14.0))
         .py(s.spaced(6.0))
         .gap(s.spaced(10.0))
@@ -5278,8 +5329,8 @@ fn help_panel(s: &State, k: &Kit) -> El {
         )
 }
 
-fn help_header(s: &State, k: &Kit, compact: bool) -> El {
-    let close = if compact {
+fn help_header(s: &State, k: &Kit, _compact: bool) -> El {
+    let close = if s.touch_chrome() {
         close_button_compact(k, "help-close", |s: &mut State| s.close_help())
     } else {
         close_button(k, "help-close", |s: &mut State| s.close_help())
@@ -5984,9 +6035,15 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
                         .color(k.c.text_faint),
                 )
                 .child(spacer())
-                .child(close_button(k, "broken-close", |s: &mut State| {
-                    s.close_broken_links();
-                })),
+                .child(if s.touch_chrome() {
+                    close_button_compact(k, "broken-close", |s: &mut State| {
+                        s.close_broken_links();
+                    })
+                } else {
+                    close_button(k, "broken-close", |s: &mut State| {
+                        s.close_broken_links();
+                    })
+                }),
         )
         .child(divider_h(k))
         .child(
@@ -6245,7 +6302,7 @@ fn update_hint(method: crate::InstallMethod) -> TextKey {
 fn active_vault(s: &State, k: &Kit) -> El {
     let name = s.active_vault_name();
     let label = active_vault_label(&name);
-    pressable(k, "active-vault".to_owned())
+    let mut button = pressable(k, "active-vault".to_owned())
         .w_full()
         .min_w(0.0)
         .role("button")
@@ -6262,7 +6319,11 @@ fn active_vault(s: &State, k: &Kit) -> El {
                 .min_w(0.0)
                 .grow(1.0)
                 .truncate(),
-        )
+        );
+    if s.touch.get() && !s.compact() {
+        button = button.min_h(48.0).center_y();
+    }
+    button
 }
 
 /// Phone-only strip directly under the topbar: a full-width, touch-sized
@@ -6293,6 +6354,7 @@ fn topbar(s: &State, k: &Kit) -> El {
             .is_some_and(|note| note.is_kanban() && !note.is_locked());
     let dirty = s.dirty();
     let compact = s.compact();
+    let touch = s.touch_chrome();
     let title_col = col()
         .grow(1.0)
         .min_w(0.0)
@@ -6319,6 +6381,64 @@ fn topbar(s: &State, k: &Kit) -> El {
         } else {
             active_vault(s, k)
         });
+    if touch && !compact {
+        // Tablets keep the desktop shell but not its 26 pt controls. Give
+        // the 48 pt entries two rows so the title, palette, history and
+        // five-button mode switch all stay inside the tablet viewport.
+        let mut head = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(8.0))
+            .center_y()
+            .child(sidebar_toggle(s, k));
+        if s.mode.is_note_mode() {
+            head = head.child(focus_toggle(s, k));
+        }
+        head = head
+            .child(history_button(
+                k,
+                "history-back",
+                "‹",
+                s.can_back(),
+                State::back,
+                true,
+            ))
+            .child(history_button(
+                k,
+                "history-forward",
+                "›",
+                s.can_forward(),
+                State::forward,
+                true,
+            ))
+            .child(title_col)
+            .child(compact_icon_button(
+                k,
+                "phone-palette",
+                t(TextKey::PaletteTitle),
+                &ic::MAGNIFYING_GLASS,
+                |s: &mut State| s.open_palette(),
+            ));
+        let mut modes = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(8.0))
+            .center_y()
+            .justify_end();
+        if open_as_kanban {
+            modes = modes.child(open_as_kanban_button(s, k));
+        }
+        modes = modes.child(mode_switch(s, k));
+        return col()
+            .key("topbar")
+            .w_full()
+            .min_h(58.0)
+            .px(s.spaced(12.0))
+            .py(s.spaced(6.0))
+            .gap(s.spaced(6.0))
+            .child(head)
+            .child(modes);
+    }
     let mut bar = row()
         .key("topbar")
         // 58 pt at 100%; the column grows instead of clipping the title and
@@ -6397,6 +6517,7 @@ fn topbar(s: &State, k: &Kit) -> El {
         "‹",
         s.can_back(),
         State::back,
+        false,
     ))
     .child(history_button(
         k,
@@ -6404,6 +6525,7 @@ fn topbar(s: &State, k: &Kit) -> El {
         "›",
         s.can_forward(),
         State::forward,
+        false,
     ))
     .child(title_col)
     .child(if open_as_kanban {
@@ -6423,9 +6545,13 @@ fn topbar(s: &State, k: &Kit) -> El {
 /// words, the same trade `mode_switch` makes.
 fn open_as_kanban_button(s: &State, k: &Kit) -> El {
     let label = t(TextKey::TopbarOpenAsKanban);
+    let touch = s.touch_chrome();
     if s.window_width.get() < 1100.0 {
-        chrome_icon_button(k, "open-as-kanban", k.c.border_muted)
-            .size(28.0, 28.0)
+        chrome_icon_button(k, "open-as-kanban", k.c.border_muted, touch)
+            .size(
+                if touch { 48.0 } else { 28.0 },
+                if touch { 48.0 } else { 28.0 },
+            )
             .label(label)
             .help(label)
             .focusable(true)
@@ -6447,6 +6573,7 @@ fn open_as_kanban_button(s: &State, k: &Kit) -> El {
             &ic::CHECKLIST,
             label,
             |s: &mut State| s.set_mode(Mode::Kanban),
+            touch,
         )
     }
 }
@@ -6471,9 +6598,10 @@ static FOCUS_EXPAND: Icon = Icon {
 
 /// The title bar's 26 pt bordered icon chip: target, border and centring are
 /// defined once so every glyph in the row is framed and placed the same way.
-fn chrome_icon_button(k: &Kit, key: &'static str, border: Color) -> El {
+fn chrome_icon_button(k: &Kit, key: &'static str, border: Color, touch: bool) -> El {
+    let target = if touch { 48.0 } else { 26.0 };
     pressable(k, key.to_owned())
-        .size(26.0, 26.0)
+        .size(target, target)
         .center()
         .border(1.0, border)
         .role("button")
@@ -6481,7 +6609,7 @@ fn chrome_icon_button(k: &Kit, key: &'static str, border: Color) -> El {
 
 /// Slice 8: show or hide the notes sidebar (also Cmd/Ctrl+\\).
 fn sidebar_toggle(s: &State, k: &Kit) -> El {
-    chrome_icon_button(k, "sidebar-toggle", k.c.border_muted)
+    chrome_icon_button(k, "sidebar-toggle", k.c.border_muted, s.touch_chrome())
         .label(if s.sidebar_shown() {
             t(TextKey::TopbarHideSidebar)
         } else {
@@ -6504,7 +6632,7 @@ fn sidebar_toggle(s: &State, k: &Kit) -> El {
 /// It sits beside the sidebar toggle, the other piece of chrome a writer
 /// hides; in Focus the title bar is gone, so [`focus_exit`] is the way back.
 fn focus_toggle(s: &State, k: &Kit) -> El {
-    chrome_icon_button(k, "focus-toggle", k.c.border_muted)
+    chrome_icon_button(k, "focus-toggle", k.c.border_muted, s.touch_chrome())
         .label(if s.focus_active() {
             t(TextKey::FocusExit)
         } else {
@@ -6528,16 +6656,13 @@ fn focus_toggle(s: &State, k: &Kit) -> El {
 /// right, so the mode can be left with the pointer after the title bar (and
 /// its button) went away. It enters on Rune's fade, which reduced motion
 /// makes instant along with every other chrome change.
-fn focus_exit(k: &Kit, compact: bool) -> El {
-    let mut exit = chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7)).pin(
+fn focus_exit(k: &Kit, touch: bool) -> El {
+    let exit = chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7), touch).pin(
         None,
         Some(10.0),
         Some(12.0),
         None,
     );
-    if compact {
-        exit = exit.size(48.0, 48.0);
-    }
     exit.radius(999.0)
         .fill(k.alpha(k.c.bg_base, 0.72))
         .label(t(TextKey::FocusExit))
@@ -6560,9 +6685,11 @@ fn history_button(
     glyph: &'static str,
     enabled: bool,
     action: fn(&mut State) -> bool,
+    touch: bool,
 ) -> El {
+    let target = if touch { 48.0 } else { 26.0 };
     let mut button = pressable(k, key.to_owned())
-        .size(26.0, 26.0)
+        .size(target, target)
         .center()
         .border(1.0, k.c.border_muted)
         .child(
@@ -6590,10 +6717,12 @@ fn mode_switch(s: &State, k: &Kit) -> El {
     // topbar title column to almost nothing; keep the accessible words but
     // show only the icons, as the narrow layout already does.
     let icon_only = s.window_width.get() < 900.0 || k.ty.ui.size / 13.0 > 1.5;
+    let touch = s.touch_chrome();
+    let sizing = ModeButtonSizing { icon_only, touch };
     row()
         .key("mode-switch")
-        .h(32.0)
-        .padding(s.spaced(3.0))
+        .h(if touch { 52.0 } else { 32.0 })
+        .padding(s.spaced(if touch { 2.0 } else { 3.0 }))
         .gap(s.spaced(2.0))
         .radius(8.0)
         .fill(k.c.layer_01)
@@ -6605,7 +6734,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-editor",
             Mode::Editor,
             s.mode,
-            icon_only,
+            sizing,
         ))
         .child(mode_button(
             k,
@@ -6614,7 +6743,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-preview",
             Mode::Preview,
             s.mode,
-            icon_only,
+            sizing,
         ))
         .child(mode_button(
             k,
@@ -6623,7 +6752,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-graph",
             Mode::Graph,
             s.mode,
-            icon_only,
+            sizing,
         ))
         .child(mode_button(
             k,
@@ -6632,7 +6761,7 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-board",
             Mode::Board,
             s.mode,
-            icon_only,
+            sizing,
         ))
         .child(mode_button(
             k,
@@ -6641,8 +6770,14 @@ fn mode_switch(s: &State, k: &Kit) -> El {
             "mode-kanban",
             Mode::Kanban,
             s.mode,
-            icon_only,
+            sizing,
         ))
+}
+
+#[derive(Clone, Copy)]
+struct ModeButtonSizing {
+    icon_only: bool,
+    touch: bool,
 }
 
 fn mode_button(
@@ -6652,17 +6787,24 @@ fn mode_button(
     key: &str,
     mode: Mode,
     active: Mode,
-    icon_only: bool,
+    sizing: ModeButtonSizing,
 ) -> El {
+    let ModeButtonSizing { icon_only, touch } = sizing;
     let on = mode == active;
     let mut button = row()
         .key(key)
         .label(label)
         .role("button")
-        .h(26.0)
-        .px(spaced_frame(if icon_only { 6.0 } else { 9.0 }))
+        .h(if touch { 48.0 } else { 26.0 })
+        .px(spaced_frame(if touch {
+            if icon_only { 0.0 } else { 12.0 }
+        } else if icon_only {
+            6.0
+        } else {
+            9.0
+        }))
         .gap(spaced_frame(6.0))
-        .radius(6.0)
+        .radius(if touch { 8.0 } else { 6.0 })
         .center_y()
         .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
         .hover(k.c.hover)
@@ -6670,6 +6812,9 @@ fn mode_button(
         .cursor(Cursor::Pointer)
         .child(icon(glyph, 13.0).color(if on { k.c.text_accent } else { k.c.icon_muted }))
         .on_press(move |s: &mut State| s.set_mode(mode));
+    if touch {
+        button = button.min_w(48.0);
+    }
     if !icon_only {
         button = button.child(text(label).font(k.ty.small_medium).color(if on {
             k.c.text_base

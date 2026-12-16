@@ -560,11 +560,17 @@ pub(crate) fn board_panel(s: &State, k: &Kit) -> El {
                         .color(k.c.text_base)
                         .grow(1.0),
                 )
-                .child(crate::view::close_button(
-                    k,
-                    "kanban-settings-close",
-                    |s: &mut State| s.close_kanban_settings(),
-                )),
+                .child(if s.touch_chrome() {
+                    crate::view::close_button_compact(
+                        k,
+                        "kanban-settings-close",
+                        |s: &mut State| s.close_kanban_settings(),
+                    )
+                } else {
+                    crate::view::close_button(k, "kanban-settings-close", |s: &mut State| {
+                        s.close_kanban_settings()
+                    })
+                }),
         )
         .child(
             text(t(Key::KanbanUiChangesWriteOnly))

@@ -196,6 +196,7 @@ impl State {
 /// The toolbar button that shows the current colours and opens the panel.
 pub(crate) fn toggle(s: &State, k: &Kit) -> El {
     let open = s.board_palette;
+    let touch = s.touch_chrome();
     let label = if open {
         t(TextKey::BoardPaletteClose)
     } else {
@@ -203,8 +204,11 @@ pub(crate) fn toggle(s: &State, k: &Kit) -> El {
     };
     row()
         .key("board-palette-toggle")
-        .size(30.0, 30.0)
-        .radius(6.0)
+        .size(
+            if touch { 48.0 } else { 30.0 },
+            if touch { 48.0 } else { 30.0 },
+        )
+        .radius(if touch { 8.0 } else { 6.0 })
         .center()
         .fill(if open {
             k.c.layer_03
@@ -246,7 +250,12 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
     }
     col()
         .key("board-palette")
-        .pin(Some(12.0), Some(54.0), None, None)
+        .pin(
+            Some(12.0),
+            Some(if s.touch_chrome() { 68.0 } else { 54.0 }),
+            None,
+            None,
+        )
         .padding(s.spaced(4.0))
         .gap(s.spaced(3.0))
         .radius(8.0)
@@ -262,9 +271,10 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
 }
 
 fn swatch_row(s: &State, k: &Kit, kind: Kind) -> El {
+    let touch = s.touch_chrome();
     let mut line = row()
         .key(format!("board-{}-row", kind.key()))
-        .gap(s.spaced(3.0))
+        .gap(s.spaced(if touch { 4.0 } else { 3.0 }))
         .center_y()
         .child(
             text(kind.label())
@@ -274,6 +284,7 @@ fn swatch_row(s: &State, k: &Kit, kind: Kind) -> El {
         );
     for swatch in kind.swatches() {
         line = line.child(swatch_button(
+            s,
             k,
             kind,
             *swatch,
@@ -283,15 +294,16 @@ fn swatch_row(s: &State, k: &Kit, kind: Kind) -> El {
     line
 }
 
-fn swatch_button(k: &Kit, kind: Kind, swatch: Swatch, chosen: bool) -> El {
+fn swatch_button(s: &State, k: &Kit, kind: Kind, swatch: Swatch, chosen: bool) -> El {
     let label = format!("{} {}", kind.label(), t(swatch.label));
     let hex = swatch.hex;
+    let target = if s.touch_chrome() { 48.0 } else { SWATCH };
     let ring = rune::color::hex(SWATCH_RING).unwrap_or(k.c.icon_muted);
     let mut button = row()
         .key(format!("board-{}-{}", kind.key(), swatch.name))
-        .size(SWATCH, SWATCH)
+        .size(target, target)
         .center()
-        .radius(6.0)
+        .radius(if target >= 44.0 { 8.0 } else { 6.0 })
         // The ring makes a swatch findable when its own colour blends into the
         // panel (a pastel fill, or Excalidraw's ink on a dark board). It is
         // always the neutral ring; a chosen swatch thickens it and adds an

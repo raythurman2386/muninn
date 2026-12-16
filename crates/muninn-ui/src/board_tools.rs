@@ -540,6 +540,8 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
                     ),
             );
     }
+    let touch = s.touch_chrome();
+    let target = if touch { 48.0 } else { 30.0 };
     let mut bar = row()
         .key("board-toolbar")
         // #72: a named toolbar, so assistive technology announces the group
@@ -547,15 +549,15 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
         .role("toolbar")
         .label(t(TextKey::BoardToolToolbar))
         .pin(Some(12.0), Some(12.0), None, None)
-        .h(36.0)
-        .padding(s.spaced(3.0))
-        .gap(s.spaced(2.0))
+        .h(if touch { 52.0 } else { 36.0 })
+        .padding(s.spaced(if touch { 2.0 } else { 3.0 }))
+        .gap(s.spaced(if touch { 1.0 } else { 2.0 }))
         .radius(8.0)
         .center_y()
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base);
     bar = bar.child(
-        tool_button(k, s.board_hand, &HAND, "hand", None, 30.0).on_press_tx(
+        tool_button(k, s.board_hand, &HAND, "hand", None, target).on_press_tx(
             |s: &mut State, tx: &mut Tx| {
                 s.set_board_hand(!s.board_hand);
                 tx.blur();
@@ -568,7 +570,7 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
         &SELECT,
         "select",
         None,
-        30.0,
+        target,
     ));
     bar = bar.child(link_button(s, k));
     for tool in BoardTool::ALL {
@@ -578,7 +580,7 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
             tool.glyph(),
             tool.name(),
             Some(tool),
-            30.0,
+            target,
         ));
     }
     bar.child(crate::board_palette::toggle(s, k))
@@ -636,6 +638,7 @@ fn tool_button(
 fn link_button(s: &State, k: &Kit) -> El {
     let open = s.board_note_link.is_some();
     let ready = !s.board_selection().is_empty();
+    let touch = s.touch_chrome();
     row()
         .key("board-tool-link-note")
         .role("button")
@@ -643,8 +646,11 @@ fn link_button(s: &State, k: &Kit) -> El {
         .help(t(TextKey::BoardLinkHelp))
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
-        .size(30.0, 30.0)
-        .radius(6.0)
+        .size(
+            if touch { 48.0 } else { 30.0 },
+            if touch { 48.0 } else { 30.0 },
+        )
+        .radius(if touch { 8.0 } else { 6.0 })
         .center()
         .fill(if open {
             k.c.layer_03

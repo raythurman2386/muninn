@@ -163,11 +163,19 @@ pub(crate) fn archive_panel(s: &State, k: &Kit, board: &Kanban) -> El {
                         .color(k.c.text_faint)
                         .grow(1.0),
                 )
-                .child(crate::view::close_button(
-                    k,
-                    "kanban-archive-close",
-                    State::close_kanban_archive,
-                )),
+                .child(if s.touch_chrome() {
+                    crate::view::close_button_compact(
+                        k,
+                        "kanban-archive-close",
+                        State::close_kanban_archive,
+                    )
+                } else {
+                    crate::view::close_button(
+                        k,
+                        "kanban-archive-close",
+                        State::close_kanban_archive,
+                    )
+                }),
         );
     if cards.is_empty() {
         return scroll_page(
