@@ -485,7 +485,7 @@ key:
 - alias: `muninn-upload` (`MUNINN_UPLOAD_ALIAS`).
 
 `--bundle` prints the upload key's **SHA-256 and SHA-1** after signing; record
-them with the release. The first upload to Play locks this upload key, so
+them with the release. The first AAB uploaded to Play locks this upload key on that first upload, so
 **back up the keystore and the password file** somewhere durable and offline.
 Losing them blocks updates until the Play Console's upload-certificate reset
 flow completes. Never commit the keystore, the base64 encoding or the password
