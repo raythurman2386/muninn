@@ -1,4 +1,4 @@
-//! #480: the open vault stays visible in the chrome on every working page,
+//! #487: the open vault stays visible in the chrome on every working page,
 //! and tapping it opens Settings › Vaults.
 //!
 //! Desktop puts a one-line "Vault: <name>" control in the topbar subtitle;

@@ -840,24 +840,30 @@ fn density_scales_card_when_gap_and_keeps_picker_geometry() {
                 .presented("kanban-picker-day-1")
                 .unwrap_or_else(|| panic!("missing picker day at {width} {density:?}"))
                 .0;
+            let touch = rt.state.touch_chrome();
             assert_close(
                 prev[0] - panel[0],
-                density.spacing(8.0),
+                density.spacing(if touch { 4.0 } else { 8.0 }),
                 &format!("{density:?} picker padding at {width}"),
             );
+            let panel_w = if touch {
+                7.0 * 48.0 + 6.0 * density.spacing(1.0) + 2.0 * density.spacing(4.0)
+            } else {
+                232.0
+            };
             assert_close(
                 panel[2],
-                232.0,
+                panel_w,
                 &format!("{density:?} date picker width at {width}"),
             );
             assert_close(
                 day[2],
-                28.0,
+                if touch { 48.0 } else { 28.0 },
                 &format!("{density:?} picker day width at {width}"),
             );
             assert_close(
                 day[3],
-                24.0,
+                if touch { 48.0 } else { 24.0 },
                 &format!("{density:?} picker day height at {width}"),
             );
         }

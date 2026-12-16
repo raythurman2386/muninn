@@ -23,3 +23,6 @@ __pycache__/
 
 # Development certificate
 devcert.pfx
+
+# Local AUR source tarball downloaded while testing the package recipe.
+packaging/aur/*.tar.gz

@@ -28,11 +28,11 @@ keeps the original branch numbers so the individual slices remain traceable.
 | ID | Criterion | Status |
 |---|---|---|
 | C1 | One-handed reach of destinations | Bottom bar landed; needs thumb-reach review on device |
-| C2 | ≥48 dp targets | Bottom bar, drawer, topbar, Board, Graph, Kanban header and Settings controls are 48 dp on phones and touch tablets (600 dp and wider); non-touch desktop pointer chrome is unchanged |
+| C2 | ≥48 dp targets | 48 dp targets cover the bottom bar, drawer, topbar, mode switch, command-palette entry and rows, active-vault control, vault index, Board, Graph, Kanban and Settings controls on phones and touch tablets (600 dp and wider, at least 480 dp tall), with headless tests for those lists; not every remaining page control has an automated 48 dp assertion and the on-device Accessibility Scanner pass is still pending. Non-touch desktop pointer chrome is unchanged |
 | C3 | No hover-only actions | Note/folder menus reachable by overflow; graph/kanban hover states still need a tap equivalent |
 | C4 | IME never covers focused field | Insets wired into root/main; needs device verification with a real soft keyboard |
 | C5 | No horizontal scrolling | Editor/reader padding and completion/palette widths landed; Kanban lanes still scroll horizontally by design |
-| C6 | 200 % text scaling | Not verified; Rune's `system_text_scale()` hook is available but unused |
+| C6 | 200 % text scaling | Rune's `system_text_scale()` is wired into the shared view's type scale (clamped to 1.0-2.0) and covered by 200 percent and tablet tests; on-device verification of Android font scaling remains pending |
 | C7 | Orientation/resize survives | Rune host handles resize; Muninn state restore not device-tested |
 | C8 | Safe areas / gesture insets | `Cx::safe_area()` / `keyboard_inset()` wired; gesture-nav conflict not device-tested |
 | C9 | TalkBack core flows | Named controls landed; no speech pass yet |

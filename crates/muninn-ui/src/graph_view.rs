@@ -169,9 +169,12 @@ pub fn graph(s: &State, k: &Kit) -> El {
         chrome = chrome.child(graph_search(s, k));
     }
     // The readout and the long keyboard strip cannot share the canvas with
-    // the controls and the info sheet. They are desktop-only chrome; the
-    // canvas keeps the space they used to cover.
-    if !s.compact() {
+    // the controls and the info sheet. They are desktop chrome (or a roomy
+    // tablet at 100% text); a narrow or 200% touch canvas collapses them so
+    // they never collide with the wrapped controls, info card or each other.
+    let crowded_touch =
+        s.touch_chrome() && (crate::view::main_width(s) < 900.0 || k.ty.ui.size / 13.0 > 1.5);
+    if !s.compact() && !crowded_touch {
         chrome = chrome.child(stats(
             s,
             k,
@@ -181,7 +184,7 @@ pub fn graph(s: &State, k: &Kit) -> El {
         ));
     }
     chrome = chrome.child(info(s, k));
-    if !s.compact() {
+    if !s.compact() && !crowded_touch {
         chrome = chrome.child(hint(s, k));
     }
     chrome
@@ -795,8 +798,12 @@ fn controls(s: &State, k: &Kit) -> El {
     if s.compact() {
         return phone_controls(s, k);
     }
+    let width = (crate::view::main_width(s) - 28.0).max(120.0);
     row()
         .pin(Some(14.0), Some(14.0), None, None)
+        .max_w(width)
+        .min_w(0.0)
+        .flex_wrap()
         // At 200% text this row already fills a small canvas; scaling its gap
         // would push the Reset action out of view.
         .gap(6.0)
@@ -837,14 +844,18 @@ fn graph_search(s: &State, k: &Kit) -> El {
         return phone_graph_search(s, k);
     }
     let touch = s.touch_chrome();
+    let width = (crate::view::main_width(s) - 44.0).clamp(120.0, 174.0);
     search_shell(
         s,
         k,
         row()
             .h(if touch { PHONE_TOUCH } else { 30.0 })
-            .w(174.0)
-            .px(8.0)
-            .gap(6.0)
+            .w(width)
+            .max_w(width)
+            .min_w(0.0)
+            .shrink()
+            .px(s.spaced(8.0))
+            .gap(s.spaced(6.0))
             .radius(7.0)
             .center_y(),
         12.0,
@@ -975,12 +986,13 @@ fn scope_switch(s: &State, k: &Kit) -> El {
     let touch = s.touch_chrome();
     row()
         .h(if touch { PHONE_TOUCH } else { 30.0 })
-        .padding(if touch { 0.0 } else { 3.0 })
-        .gap(2.0)
+        .padding(if touch { 0.0 } else { s.spaced(3.0) })
+        .gap(s.spaced(2.0))
         .radius(if touch { 10.0 } else { 7.0 })
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base)
         .child(scope_button(
+            s,
             k,
             t(TextKey::GraphScopeGlobal),
             Scope::Global,
@@ -989,6 +1001,7 @@ fn scope_switch(s: &State, k: &Kit) -> El {
             touch,
         ))
         .child(scope_button(
+            s,
             k,
             t(TextKey::GraphScopeLocal),
             Scope::Local,
@@ -998,17 +1011,32 @@ fn scope_switch(s: &State, k: &Kit) -> El {
         ))
 }
 
-fn scope_button(k: &Kit, label: &str, scope: Scope, active: Scope, key: &str, touch: bool) -> El {
+fn scope_button(
+    s: &State,
+    k: &Kit,
+    label: &str,
+    scope: Scope,
+    active: Scope,
+    key: &str,
+    touch: bool,
+) -> El {
     let on = scope == active;
     let mut button = row()
         .key(key)
         .h(if touch { PHONE_TOUCH } else { 24.0 })
-        .px(9.0)
+        .px(s.spaced(9.0))
         .radius(if touch { 8.0 } else { 5.0 })
         .center_y()
         .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
         .hover(k.c.hover)
         .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .focusable(true)
+        .focus_selected(on)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.set_scope(scope);
             graph_press_motion(s, tx);
@@ -1049,6 +1077,13 @@ fn chip(
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .focusable(true)
+        .focus_selected(on)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .on_press(press)
         .child(icon(glyph, 12.0).color(if on { k.c.text_accent } else { k.c.icon_muted }))
         .child(text(label).font(k.ty.small_medium).color(if on {
@@ -1101,6 +1136,9 @@ fn phone_chip(s: &State, k: &Kit, spec: PhoneChip<'_>, press: impl Fn(&mut State
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .on_press(press)
         .child(icon(spec.glyph, if spec.wide { 14.0 } else { 16.0 }).color(
             if spec.wide || spec.on {
@@ -1121,9 +1159,12 @@ fn phone_chip(s: &State, k: &Kit, spec: PhoneChip<'_>, press: impl Fn(&mut State
 }
 
 fn stats(s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
+    let width = (crate::view::main_width(s) - 28.0).max(120.0);
     row()
         .pin(None, Some(14.0), Some(14.0), None)
         .h(30.0)
+        .max_w(width)
+        .min_w(0.0)
         .px(s.spaced(10.0))
         .gap(s.spaced(6.0))
         .radius(7.0)
@@ -1134,7 +1175,9 @@ fn stats(s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
         .child(
             text(graph_stats_with_tags(notes, tags, edges))
                 .font(crate::view::caption(k))
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .min_w(0.0)
+                .truncate(),
         )
 }
 
@@ -1225,6 +1268,8 @@ fn info(s: &State, k: &Kit) -> El {
             row()
                 .mt(s.spaced(4.0))
                 .gap(s.spaced(6.0))
+                .min_w(0.0)
+                .flex_wrap()
                 .child(chip(
                     s,
                     k,
@@ -1313,6 +1358,8 @@ fn info_compact(s: &State, k: &Kit) -> El {
             row()
                 .mt(s.spaced(2.0))
                 .gap(s.spaced(8.0))
+                .min_w(0.0)
+                .flex_wrap()
                 .child(phone_chip(
                     s,
                     k,
@@ -1348,10 +1395,13 @@ fn info_compact(s: &State, k: &Kit) -> El {
         )
 }
 
-fn hint(_s: &State, k: &Kit) -> El {
+fn hint(s: &State, k: &Kit) -> El {
+    let width = (crate::view::main_width(s) - 28.0).max(120.0);
     row()
         .pin(None, None, Some(14.0), Some(14.0))
-        .h(26.0)
+        .min_h(26.0)
+        .max_w(width)
+        .min_w(0.0)
         // The hint can already exceed a small canvas at 200% text; scaling its
         // gutters would change which words are clipped, so keep it fixed.
         .px(9.0)
@@ -1361,7 +1411,9 @@ fn hint(_s: &State, k: &Kit) -> El {
         .child(
             text(t(TextKey::GraphPageHint))
                 .font(crate::view::caption(k))
-                .color(k.c.text_faint),
+                .color(k.c.text_faint)
+                .wrap()
+                .min_w(0.0),
         )
 }
 

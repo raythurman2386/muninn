@@ -765,8 +765,9 @@ pub(crate) fn find_bar(s: &State, k: &Kit) -> El {
 /// The Filter panel under the header.
 pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
     let filter = &s.kanban_filter;
+    let touch = s.touch_chrome();
     let field = |field: &TextEdit, key: &'static str, placeholder: &'static str| {
-        text_input(field, k.ty.ui_compact)
+        let mut input = text_input(field, k.ty.ui_compact)
             .key(key)
             .single_line()
             .color(k.c.text_base)
@@ -778,7 +779,11 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
                     return true;
                 }
                 crate::shortcut(s, e, tx)
-            })
+            });
+        if touch {
+            input = input.h(48.0).align_y(rune::Align::Center);
+        }
+        input
     };
     let mut panel = col()
         .key("kanban-filter-panel")
@@ -788,8 +793,10 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
         .gap(s.spaced(6.0))
         .child(
             row()
+                .min_w(0.0)
                 .gap(s.spaced(8.0))
                 .center_y()
+                .flex_wrap()
                 .child(
                     text(t(TextKey::KanbanFilterTitle))
                         .font(crate::view::caption(k))
@@ -812,8 +819,10 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
         )
         .child(
             row()
+                .min_w(0.0)
                 .gap(s.spaced(6.0))
                 .center_y()
+                .flex_wrap()
                 .child(label(k, t(TextKey::KanbanFilterDate)))
                 .child(
                     filter_choice(
@@ -868,8 +877,10 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
         )
         .child(
             row()
+                .min_w(0.0)
                 .gap(s.spaced(6.0))
                 .center_y()
+                .flex_wrap()
                 .child(label(k, t(TextKey::KanbanFilterStatus)))
                 .child(
                     filter_choice(
@@ -933,11 +944,13 @@ fn label(k: &Kit, words: &'static str) -> El {
 }
 
 fn filter_choice(s: &State, k: &Kit, key: &'static str, words: &'static str, selected: bool) -> El {
+    let touch = s.touch_chrome();
     row()
         .key(key)
-        .h(22.0)
-        .px(s.spaced(8.0))
-        .radius(5.0)
+        .h(if touch { 48.0 } else { 22.0 })
+        .min_w(if touch { 48.0 } else { 0.0 })
+        .px(s.spaced(if touch { 10.0 } else { 8.0 }))
+        .radius(if touch { 8.0 } else { 5.0 })
         .center_y()
         .fill(if selected {
             k.alpha(k.c.text_accent, 0.16)
@@ -957,6 +970,11 @@ fn filter_choice(s: &State, k: &Kit, key: &'static str, words: &'static str, sel
         .cursor(rune::Cursor::Pointer)
         .role("button")
         .label(words)
+        .help(words)
+        .focusable(true)
+        .focus_selected(selected)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
         .child(
             text(words)
                 .font(crate::view::caption(k))

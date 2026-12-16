@@ -544,20 +544,20 @@ object SafVault {
                 mime,
                 name,
             ) ?: throw IOException("the folder provider refused to create $name")
-            var id = DocumentsContract.getDocumentId(created)
+            var cleanupUri = created
             try {
+                var id = DocumentsContract.getDocumentId(created)
                 var stat = statFields(id)
-                // Providers append an extension for a known MIME type (an
-                // .excalidraw board created as application/json becomes
-                // Untitled board.excalidraw.json). The vault addresses files
-                // by exact name, so insist on the requested name and verify
-                // what the provider actually stored.
+                // Providers append an extension for a known MIME type. The
+                // vault addresses files by exact name, so insist on the
+                // requested name and verify what the provider actually stored.
                 if (stat.name != name) {
                     val renamed = DocumentsContract.renameDocument(
                         resolver,
                         documentUri(id),
                         name,
                     ) ?: throw IOException("the folder provider refused to name $name")
+                    cleanupUri = renamed
                     id = DocumentsContract.getDocumentId(renamed)
                     stat = statFields(id)
                     if (stat.name != name) {
@@ -566,10 +566,14 @@ object SafVault {
                         )
                     }
                 }
-                return encode(id, stat.name, stat.mime, stat.flags, stat.size, stat.modified)
+                // Some providers omit the optional MIME column on stat. A
+                // just-created folder must still carry the requested folder
+                // MIME so Rust classifies it as a folder, not a file.
+                val storedMime = if (stat.mime.isBlank()) mime else stat.mime
+                return encode(id, stat.name, storedMime, stat.flags, stat.size, stat.modified)
             } catch (e: Exception) {
                 try {
-                    DocumentsContract.deleteDocument(resolver, documentUri(id))
+                    DocumentsContract.deleteDocument(resolver, cleanupUri)
                 } catch (_: Exception) {
                     // Best effort: the original failure is what the caller must see.
                 }
@@ -648,7 +652,11 @@ object SafVault {
             val extension = name.substringAfterLast('.', "").lowercase()
             return when (extension) {
                 "md", "markdown" -> "text/markdown"
-                "excalidraw" -> "application/json"
+                // A JSON MIME makes Android providers append ".json" to a
+                // board created as "<name>.excalidraw". The opaque stream type
+                // keeps the requested extension; the exact-name check above
+                // still verifies and renames when a provider appends one anyway.
+                "excalidraw" -> "application/octet-stream"
                 else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
                     ?: "application/octet-stream"
             }

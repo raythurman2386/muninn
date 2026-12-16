@@ -324,11 +324,14 @@ jobs:
 
   android:
     name: Android AAB
-    # Builds the release AAB. With repository secrets MUNINN_UPLOAD_KEYSTORE_BASE64
-    # and MUNINN_UPLOAD_KEYSTORE_PASS it signs with the persistent upload key
-    # and produces a Play-ready artifact. Without them it generates a throwaway
-    # key and labels the artifact internal/app-sharing only. Linux only: the
-    # script needs the Android NDK toolchain, a JDK and Kotlin.
+    # Builds the release AAB. Only trusted pushes to main may read the
+    # persistent upload-key repository secrets (MUNINN_UPLOAD_KEYSTORE_BASE64,
+    # MUNINN_UPLOAD_KEYSTORE_PASS and optional MUNINN_UPLOAD_KEYSTORE_ALIAS);
+    # PR and merge-group runs never receive those secrets and always sign with
+    # an ephemeral throwaway key. When the persistent secrets are not
+    # configured on a trusted push, the job also falls back to ephemeral and
+    # labels the artifact internal-only. Linux only: the script needs the
+    # Android NDK toolchain, a JDK and Kotlin.
     runs-on: ubuntu-latest
     env:
       ANDROID_NDK_VERSION: "28.2.13676358"
@@ -370,98 +373,161 @@ jobs:
           echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/kotlinc/bin/kotlinc" -version
 
-      - name: Prepare CI upload keystore
-        id: signing
+      - name: Prepare persistent upload keystore (trusted main push only)
+        id: persistent
+        # Repository upload-key secrets are exposed only to this step, and this
+        # step runs only on trusted push builds of main. PR and merge_group
+        # runs skip it entirely and never see the persistent keystore secrets.
         # Secret values are checked in the shell, never in an `if:` expression,
-        # and are never echoed. The password lives in a 0600 file that
-        # android-build.sh reads through MUNINN_UPLOAD_PASS_FILE.
+        # and are never echoed. Paths are passed to later steps via outputs,
+        # never through GITHUB_ENV, so only the Build signed AAB step receives
+        # them in its environment.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.MUNINN_UPLOAD_KEYSTORE_BASE64 }}
           UPLOAD_KEYSTORE_PASS: ${{ secrets.MUNINN_UPLOAD_KEYSTORE_PASS }}
           UPLOAD_KEYSTORE_ALIAS: ${{ secrets.MUNINN_UPLOAD_KEYSTORE_ALIAS }}
         run: |
-          set -eu
+          set -euo pipefail
           keystore="$RUNNER_TEMP/muninn-upload.keystore"
           pass_file="$RUNNER_TEMP/muninn-upload.pass"
           alias="${UPLOAD_KEYSTORE_ALIAS:-muninn-upload}"
+          expected_sha1="E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF"
 
-          if [ -n "$UPLOAD_KEYSTORE_BASE64" ] || [ -n "$UPLOAD_KEYSTORE_PASS" ]; then
-            if [ -z "$UPLOAD_KEYSTORE_BASE64" ] || [ -z "$UPLOAD_KEYSTORE_PASS" ]; then
-              echo "Both MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS repository secrets are required for persistent CI signing." >&2
+          if [ -z "$UPLOAD_KEYSTORE_BASE64" ] && [ -z "$UPLOAD_KEYSTORE_PASS" ]; then
+            if [ -n "$UPLOAD_KEYSTORE_ALIAS" ]; then
+              echo "MUNINN_UPLOAD_KEYSTORE_ALIAS is set without MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS; configure both required secrets or neither." >&2
               exit 1
             fi
-            umask 077
-            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$keystore"
-            chmod 600 "$keystore"
-            printf '%s\n' "$UPLOAD_KEYSTORE_PASS" > "$pass_file"
-            chmod 600 "$pass_file"
-            if ! keytool -list -keystore "$keystore" -storepass:file "$pass_file" \
-              -alias "$alias" >/dev/null 2>&1; then
-              echo "Could not open the configured CI upload keystore with alias '$alias'; check the MUNINN_UPLOAD_KEYSTORE_* secrets." >&2
-              exit 1
-            fi
-            {
-              echo "MUNINN_UPLOAD_KEYSTORE=$keystore"
-              echo "MUNINN_UPLOAD_PASS_FILE=$pass_file"
-              echo "MUNINN_UPLOAD_ALIAS=$alias"
-            } >> "$GITHUB_ENV"
-            echo "signing_mode=persistent" >> "$GITHUB_OUTPUT"
-            echo "artifact_name=muninn-android-aab" >> "$GITHUB_OUTPUT"
-            {
-              echo "### Android AAB signing: persistent upload key"
-              echo ""
-              echo "Signed with the repository-configured upload key. Confirm the printed upload-key SHA-256/SHA-1 matches the backed-up Play upload key before uploading to Play."
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            pass="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-            umask 077
-            printf '%s\n' "$pass" > "$pass_file"
-            chmod 600 "$pass_file"
-            keytool -genkeypair -noprompt \
-              -keystore "$keystore" -storepass:file "$pass_file" \
-              -keypass:file "$pass_file" -alias "$alias" \
-              -keyalg RSA -keysize 4096 -validity 10000 \
-              -dname "CN=Muninn CI Upload,O=Muninn,C=US" >/dev/null 2>&1
-            {
-              echo "MUNINN_UPLOAD_KEYSTORE=$keystore"
-              echo "MUNINN_UPLOAD_PASS_FILE=$pass_file"
-              echo "MUNINN_UPLOAD_ALIAS=$alias"
-            } >> "$GITHUB_ENV"
             echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
-            echo "artifact_name=muninn-android-aab-internal-only" >> "$GITHUB_OUTPUT"
-            {
-              echo "### Android AAB signing: ephemeral internal-only key"
-              echo ""
-              echo "MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS are not configured. This AAB is signed with a throwaway key generated in this job: use it for Play internal app sharing and device testing only. Do not upload it to the Play listing; build the Play AAB locally with the backed-up upload key."
-            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$UPLOAD_KEYSTORE_BASE64" ] || [ -z "$UPLOAD_KEYSTORE_PASS" ]; then
+            echo "Both MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS repository secrets are required for persistent CI signing." >&2
+            exit 1
           fi
 
+          umask 077
+          # Decode strictly without putting the secret in argv or a pipeline
+          # that could echo it. malformed base64 fails before any file is kept.
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | python3 -c '
+          import base64, sys
+          dest = sys.argv[1]
+          raw = sys.stdin.read()
+          try:
+              data = base64.b64decode("".join(raw.split()), validate=True)
+          except Exception:
+              sys.stderr.write("MUNINN_UPLOAD_KEYSTORE_BASE64 is not valid base64.\n")
+              sys.exit(1)
+          if not data:
+              sys.stderr.write("MUNINN_UPLOAD_KEYSTORE_BASE64 decoded to an empty keystore.\n")
+              sys.exit(1)
+          with open(dest, "wb") as handle:
+              handle.write(data)
+          ' "$keystore"
+          chmod 600 "$keystore"
+          printf '%s\n' "$UPLOAD_KEYSTORE_PASS" > "$pass_file"
+          chmod 600 "$pass_file"
+
+          if ! listing="$(LC_ALL=C keytool -list -v -keystore "$keystore" \
+            -storepass:file "$pass_file" -alias "$alias" 2>/dev/null)"; then
+            echo "Could not open the configured CI upload keystore with alias '$alias'; check the MUNINN_UPLOAD_KEYSTORE_* secrets." >&2
+            exit 1
+          fi
+          entry_type="$(printf '%s\n' "$listing" | sed -n 's/^[[:space:]]*Entry type:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')"
+          if [ "$entry_type" != "PrivateKeyEntry" ]; then
+            echo "Configured CI upload key alias '$alias' is not a PrivateKeyEntry; refusing persistent signing." >&2
+            exit 1
+          fi
+          sha1="$(printf '%s\n' "$listing" | sed -n 's/^[[:space:]]*SHA1:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          if [ "$sha1" != "$expected_sha1" ]; then
+            echo "Configured CI upload certificate SHA-1 does not match the documented persistent upload-key fingerprint $expected_sha1; refusing persistent signing." >&2
+            exit 1
+          fi
+
+          {
+            echo "keystore_path=$keystore"
+            echo "pass_file_path=$pass_file"
+            echo "keystore_alias=$alias"
+            echo "signing_mode=persistent"
+            echo "artifact_name=muninn-android-aab"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare ephemeral upload keystore
+        id: ephemeral
+        # No repository secrets are referenced here. This runs for PR and
+        # merge_group events (the persistent step was skipped, so its outputs
+        # are empty), and for trusted main pushes without persistent secrets.
+        if: steps.persistent.outputs.signing_mode != 'persistent'
+        run: |
+          set -eu
+          keystore="$RUNNER_TEMP/muninn-upload.keystore"
+          pass_file="$RUNNER_TEMP/muninn-upload.pass"
+          alias="muninn-upload"
+          umask 077
+          pass="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          printf '%s\n' "$pass" > "$pass_file"
+          chmod 600 "$pass_file"
+          keytool -genkeypair -noprompt \
+            -keystore "$keystore" -storepass:file "$pass_file" \
+            -keypass:file "$pass_file" -alias "$alias" \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -dname "CN=Muninn CI Upload,O=Muninn,C=US" >/dev/null 2>&1
+          {
+            echo "keystore_path=$keystore"
+            echo "pass_file_path=$pass_file"
+            echo "keystore_alias=$alias"
+            echo "signing_mode=ephemeral"
+            echo "artifact_name=muninn-android-aab-internal-only"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build signed AAB
+        env:
+          MUNINN_UPLOAD_KEYSTORE: ${{ steps.persistent.outputs.keystore_path || steps.ephemeral.outputs.keystore_path }}
+          MUNINN_UPLOAD_PASS_FILE: ${{ steps.persistent.outputs.pass_file_path || steps.ephemeral.outputs.pass_file_path }}
+          MUNINN_UPLOAD_ALIAS: ${{ steps.persistent.outputs.keystore_alias || steps.ephemeral.outputs.keystore_alias }}
         # --bundle runs bundletool validate and verifies the jarsigner
         # signature after signing; a bad bundle fails here.
         run: bash scripts/android-build.sh --release --bundle
 
       - name: Label AAB artifact
         env:
-          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+          SIGNING_MODE: ${{ steps.persistent.outputs.signing_mode || steps.ephemeral.outputs.signing_mode }}
         run: |
           set -eu
           notice=target/android/muninn-android/SIGNING-NOTICE.txt
+          commit="$GITHUB_SHA"
+          ref="$GITHUB_REF"
           if [ "$SIGNING_MODE" = "persistent" ]; then
-            printf '%s\n' \
-              "Muninn Android AAB" \
-              "Signing: persistent upload key from repository secrets." \
-              "Verify the upload-key SHA-256/SHA-1 printed during the build against the backed-up Play upload key before uploading to Google Play." \
-              > "$notice"
+            {
+              echo "Muninn Android AAB"
+              echo "Commit: $commit"
+              echo "Ref: $ref"
+              echo "Build: non-tag main build (not a tagged release)."
+              echo "Signing: persistent upload key from repository secrets."
+              echo "Verify the upload-key SHA-256/SHA-1 printed during the build against the backed-up Play upload key before uploading to Google Play."
+            } > "$notice"
+            {
+              echo "### Android AAB signing: persistent upload key"
+              echo ""
+              cat "$notice"
+            } >> "$GITHUB_STEP_SUMMARY"
           else
-            printf '%s\n' \
-              "Muninn Android AAB (INTERNAL / APP-SHARING ONLY)" \
-              "Signing: ephemeral throwaway upload key generated in this CI run." \
-              "Do NOT upload this AAB to the Google Play listing: Play App Signing locks the first upload key and this key is not retained." \
-              "Use this artifact only for Play internal app sharing, device testing and review. Build the Play-listing AAB locally with the backed-up upload key, or configure MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS." \
-              > "$notice"
+            {
+              echo "Muninn Android AAB (INTERNAL / APP-SHARING ONLY)"
+              echo "Commit: $commit"
+              echo "Ref: $ref"
+              echo "Build: non-tag CI build (not a tagged release)."
+              echo "Signing: ephemeral throwaway upload key generated in this CI run."
+              echo "Do NOT upload this AAB to the Google Play listing: Play App Signing locks the first upload key and this key is not retained."
+              echo "Use this artifact only for Play internal app sharing, device testing and review. Build the Play-listing AAB locally with the backed-up upload key, or configure MUNINN_UPLOAD_KEYSTORE_BASE64 and MUNINN_UPLOAD_KEYSTORE_PASS."
+            } > "$notice"
+            {
+              echo "### Android AAB signing: ephemeral internal-only key"
+              echo ""
+              cat "$notice"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
-          cat "$notice" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assert AAB output
         run: |
@@ -470,13 +536,20 @@ jobs:
           test -f target/android/muninn-android/muninn-android-*.aab
           test -f target/android/muninn-android/SIGNING-NOTICE.txt
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ steps.signing.outputs.artifact_name }}
+          name: ${{ steps.persistent.outputs.artifact_name || steps.ephemeral.outputs.artifact_name }}
           path: |
             target/android/muninn-android/*.aab
             target/android/muninn-android/SIGNING-NOTICE.txt
           if-no-files-found: error
+
+      - name: Clean up temporary signing material
+        if: always()
+        run: |
+          set -eu
+          rm -f "$RUNNER_TEMP/muninn-upload.keystore" "$RUNNER_TEMP/muninn-upload.pass"
 
   web:
     name: Web bundle / image / smoke

@@ -201,42 +201,51 @@ impl State {
 /// The in-canvas prompt under the toolbar, when one is open.
 pub(crate) fn prompt(s: &State, k: &Kit) -> Option<El> {
     let prompt = s.board_note_link.as_ref()?;
+    let touch = s.touch_chrome();
+    let mut input = text_input(&s.board_note_link_field, k.ty.ui_compact)
+        .key("board-note-link-field")
+        .label(t(TextKey::BoardLinkName))
+        .single_line()
+        .grow(1.0)
+        .color(k.c.text_base)
+        .caret(k.c.text_accent, k.selection())
+        .on_edit(|s: &mut State| &mut s.board_note_link_field)
+        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if e.key == Key::Escape {
+                s.cancel_board_note_link();
+                tx.blur();
+                return true;
+            }
+            // The prompt's own chord must not fall through to the
+            // graph's Global / Local toggle behind it.
+            if e.is_command('l') {
+                return true;
+            }
+            crate::shortcut(s, e, tx)
+        })
+        .on_submit(|s: &mut State, _| s.submit_board_note_link());
+    if touch {
+        input = input.h(48.0).align_y(rune::Align::Center);
+    }
     let field = row()
         .key("board-note-link-row")
         .w_full()
-        .h(32.0)
+        .h(if touch { 48.0 } else { 32.0 })
         .gap(s.spaced(6.0))
         .center_y()
-        .child(
-            text_input(&s.board_note_link_field, k.ty.ui_compact)
-                .key("board-note-link-field")
-                .label(t(TextKey::BoardLinkName))
-                .single_line()
-                .grow(1.0)
-                .color(k.c.text_base)
-                .caret(k.c.text_accent, k.selection())
-                .on_edit(|s: &mut State| &mut s.board_note_link_field)
-                .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-                    if e.key == Key::Escape {
-                        s.cancel_board_note_link();
-                        tx.blur();
-                        return true;
-                    }
-                    // The prompt's own chord must not fall through to the
-                    // graph's Global / Local toggle behind it.
-                    if e.is_command('l') {
-                        return true;
-                    }
-                    crate::shortcut(s, e, tx)
-                })
-                .on_submit(|s: &mut State, _| s.submit_board_note_link()),
-        );
+        .child(input);
+    let prompt_top = 12.0 + crate::board_tools::toolbar_height(s) + 8.0;
+    let card_w = if touch {
+        320.0_f32.min(crate::board_view::canvas_chrome_width(s))
+    } else {
+        320.0
+    };
     let mut card = col()
         .key("board-note-link-prompt")
         .role("group")
         .label(t(TextKey::BoardLinkTitle))
-        .pin(Some(12.0), Some(56.0), None, None)
-        .w(320.0)
+        .pin(Some(12.0), Some(prompt_top), None, None)
+        .w(card_w)
         .padding(s.spaced(8.0))
         .gap(s.spaced(4.0))
         .radius(7.0)

@@ -9,13 +9,18 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
 ## What is in this slice
 
 - The shared UI at a 360 dp floor: compact navigation, view-only Board, and
-  Rune's safe-area/keyboard insets. Touch tablets (600 dp and wider) keep the
-  desktop sidebar and topbar, but take 48 dp touch chrome, a visible
-  command-palette entry in the topbar, and touch-sized topbar, Board, Graph,
-  Kanban and Settings controls. No desktop tray, autostart, self-update or
-  global shortcut is linked. The desktop's native file-dialog feature stays
-  off; the phone answers Rune's file dialogs with the Storage Access Framework
-  pickers described below.
+  Rune's safe-area/keyboard insets. Touch tablets (600 dp and wider and at
+  least 480 dp tall) keep the desktop sidebar and topbar, but take 48 dp touch
+  chrome: a visible 48 dp command-palette entry in the topbar, 48 dp palette
+  rows reaching Insert date and time and Vault index, and touch-sized topbar,
+  mode switch, Board, Graph, Kanban, vault index and Settings controls. Narrow,
+  200 percent text and sidebar-open touch layouts wrap instead of clipping,
+  and keyboard focus and Enter activation work on the active-vault control,
+  vault picker rows, Back/Forward and Board/Kanban controls. Short touch
+  windows below 480 dp tall still use the compact phone shell. No desktop
+  tray, autostart, self-update or global shortcut is linked. The desktop's
+  native file-dialog feature stays off; the phone answers Rune's file dialogs
+  with the Storage Access Framework pickers described below.
 - A **starter vault** is embedded in the binary and copied into the app-private
   folder on first run (notes, links, a sample board and a starter Kanban). Later
   builds never overwrite edits.
@@ -77,6 +82,10 @@ described under **Local folder vaults** below.
   save first, an unsaved or conflicting buffer refuses the switch, and the
   crash-recovery store, lock high-water marks and unlock sessions are re-keyed
   to the new vault.
+- **The open vault is clearly marked.** The app-private list, Android SAF
+  folder list and desktop/web recent-vault lists mark the current vault, and a
+  persistent active-vault control in the desktop topbar or phone strip opens
+  Settings › Vaults.
 - **A folder you own is an opt-in third kind.** Settings › Vaults also lists
   folders picked with Android's folder dialog, with their provider and live
   grant state. They are not app-private and not a typed path; see **Local
@@ -230,6 +239,14 @@ and to any app you give access to that folder.
   `getTreeDocumentId` and `buildDocumentUriUsingTree`. Children marked
   `FLAG_PARTIAL` (the provider is still fetching them) are returned with their
   flag and hidden by the Rust store; a later listing is what clears the bit.
+  Create verifies the provider's actual display name against the requested
+  name for files and folders, renames once when a provider appends an
+  extension, and fails cleanly if the stored name still differs; failure
+  cleanup deletes only the created document URI (including a renamed URI) and
+  never an existing document. A `.excalidraw` board is created as
+  `application/octet-stream` so providers keep the exact extension instead of
+  appending `.json`, and a blank MIME column on a created folder falls back to
+  the requested folder MIME.
 - **Rust `muninn-saf`** implements `VaultStore` over a synthetic root derived
   from the tree URI, with a relative-path to document-id map and one provider
   query per folder level the vault has not seen. A listing is authoritative for
@@ -240,7 +257,15 @@ and to any app you give access to that folder.
   root) is skipped rather than followed. It passes the #470
   `store_conformance` suite against an in-memory backend, so the vault's
   create, write, rename, move, trash and guarded-write flows are the same ones
-  the native and memory stores are held to.
+  the native and memory stores are held to. Creation enforces the exact
+  requested name for both files and folders. A rejected created document is
+  deleted only when its id is fresh and not the tree root; an id collision
+  with a known path or the root is rejected without deleting the existing
+  document. Listings best-effort recover legacy 0.18.0 `<name>.excalidraw.json`
+  boards created under the old MIME mapping by renaming them to
+  `<name>.excalidraw` when the target is absent; an existing target is never
+  overwritten, and an entry whose provider lacks rename support, is partial,
+  or fails to rename is left untouched.
 - **Rust `muninn-android-saf`** is the Android-only JNI crate: the Kotlin
   wrapper is called from whatever worker thread performs the operation, each
   call attaches to the VM, opens and closes its own descriptor, and detaches.
@@ -283,6 +308,11 @@ Honest limitations, because a document provider is not a filesystem:
   touched). A provider that refuses `FLAG_SUPPORTS_WRITE`,
   `FLAG_SUPPORTS_RENAME`, `FLAG_SUPPORTS_DELETE` or `FLAG_DIR_SUPPORTS_CREATE`
   fails the operation with a permission error instead of silently losing bytes.
+- **Legacy board recovery is best effort.** A `.excalidraw.json` board from
+  0.18.0 is renamed to `.excalidraw` on listing only when the target name is
+  absent and the provider supports rename. If the target exists, the entry is
+  partial, or the provider refuses or fails the rename, the original file is
+  left unchanged and keeps its `.excalidraw.json` name.
 - **No local path.** `Vault::root` is an identifier, not something `std::fs` or
   a shell can open. No "Reveal"; attachments go through `ACTION_VIEW`.
 - **No cloud SAF.** Only a folder a document provider exposes as a local tree
@@ -330,6 +360,16 @@ Nothing in this repository claims they passed.
    viewer installed shows the honest "No app on this device" line.
 10. Sync tab while a folder vault is open: the refusal card is drawn, Connect is
     absent, and switching back to an app vault restores the Drive controls.
+11. Create a board in a folder vault, save, switch away and back, and reopen it.
+    The file keeps the exact `.excalidraw` name with no `.json` suffix; on a
+    provider that appends an extension, creating the board either lands on the
+    exact name after the rename fallback or fails clearly with no orphaned or
+    deleted document.
+12. Create or open a legacy `<name>.excalidraw.json` board in a folder vault.
+    When rename is supported and `<name>.excalidraw` is absent, opening lists
+    and renames it to the exact name; when rename is unsupported or the target
+    already exists, the legacy file is left untouched and no document is
+    overwritten.
 
 ## Building
 
@@ -421,6 +461,16 @@ with `build-bundle`. The jar is verified against `SHA256SUMS`
 so there is no build-time network. The `.aab` is signed with `jarsigner`;
 `apksigner` cannot sign an app bundle.
 
+For Play enrollment and listing uploads, use only a bundle signed with the
+persistent upload key: either built locally as above, or the
+`muninn-android-aab` artifact from a trusted push to `main` after an
+administrator configures the repository secrets. The CI artifact is a non-tag
+main build, not a tagged release; keep its `SIGNING-NOTICE.txt` with the
+commit, ref and signing mode, verify the printed upload-key SHA-1 against the
+documented fingerprint, and never upload the ephemeral
+`muninn-android-aab-internal-only` artifact. Configuring the repository secrets
+is an external admin step described in `docs/release-admin.md`.
+
 ### Upload key versus Play app-signing key
 
 The bundle is signed with a **separate, persistent upload key**, not the debug
@@ -435,7 +485,7 @@ key:
 - alias: `muninn-upload` (`MUNINN_UPLOAD_ALIAS`).
 
 `--bundle` prints the upload key's **SHA-256 and SHA-1** after signing; record
-them with the release. The first AAB uploaded to Play locks this upload key, so
+them with the release. The first AAB uploaded to Play locks this upload key on that first upload, so
 **back up the keystore and the password file** somewhere durable and offline.
 Losing them blocks updates until the Play Console's upload-certificate reset
 flow completes. Never commit the keystore, the base64 encoding or the password
@@ -443,36 +493,55 @@ to git, and never paste them into a log or build output.
 
 ### CI builds and the upload key
 
-The `Android AAB` job in `.github/workflows/ci.yml` signs with the same
-persistent upload key when these repository secrets are configured:
+The `Android AAB` job in `.github/workflows/ci.yml` can sign with the
+persistent upload key only on a trusted push to `main` (`github.event_name ==
+'push'` and `github.ref == 'refs/heads/main'`). Pull request and merge-queue
+(`merge_group`) runs never receive these repository secrets and always use an
+ephemeral throwaway key. Configuring the secrets is an external repository
+admin step; see `docs/release-admin.md`.
+
+These repository secrets configure persistent signing:
 
 - `MUNINN_UPLOAD_KEYSTORE_BASE64`: base64 of the backed-up
-  `~/.android/muninn-upload.keystore`;
+  `~/.android/muninn-upload.keystore`, encoded without line wrapping (for
+  example `base64 -w0 ~/.android/muninn-upload.keystore`);
 - `MUNINN_UPLOAD_KEYSTORE_PASS`: that keystore's password (the contents of
   `~/.android/muninn-upload.keystore.pass`);
 - `MUNINN_UPLOAD_KEYSTORE_ALIAS` (optional): the key alias, default
   `muninn-upload`.
 
-The job decodes the keystore into `$RUNNER_TEMP` with mode 0600, writes the
-password to a separate 0600 file, checks that the alias opens, and passes
-`MUNINN_UPLOAD_KEYSTORE`, `MUNINN_UPLOAD_PASS_FILE` and `MUNINN_UPLOAD_ALIAS`
-to `scripts/android-build.sh`. It never echoes the base64, password or keystore
-bytes. The artifact is `muninn-android-aab`; verify that the upload-key SHA-256
-and SHA-1 printed by the build match the backup before uploading to Play.
+On a trusted push to `main`, the persistent step decodes the keystore strictly
+into `$RUNNER_TEMP` with mode 0600, writes the password to a separate 0600
+file, and checks `keytool -list -v` for the configured alias. It requires a
+`PrivateKeyEntry` whose certificate SHA-1 matches the documented persistent
+upload-key fingerprint
+`E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF`; malformed or
+empty base64, an unknown alias, a non-`PrivateKeyEntry`, or a different
+fingerprint fails the job instead of signing. If only one of
+`MUNINN_UPLOAD_KEYSTORE_BASE64` or `MUNINN_UPLOAD_KEYSTORE_PASS` is set, or
+`MUNINN_UPLOAD_KEYSTORE_ALIAS` is set alone, the job also fails rather than
+falling back to an ephemeral key. Temporary key paths are passed only to the
+`Build signed AAB` step through step outputs, not `GITHUB_ENV`, and the
+keystore and password files are removed in an `if: always()` cleanup step. The
+job never echoes the base64, password or keystore bytes.
 
-If neither secret is configured, the job generates a throwaway key instead,
-names the artifact `muninn-android-aab-internal-only`, and writes a
-`SIGNING-NOTICE.txt` plus a step summary saying it is for Play internal app
-sharing and device testing only. If only one of the two required secrets is
-configured, the job fails instead of silently falling back. Do not enroll or
-upload an ephemeral-key bundle to the Play listing: Play App Signing locks the
-first upload key, and the CI throwaway key is not retained. The persistent
-upload key known for this project has SHA-1
-`E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF`; the earlier
-ephemeral CI artifact SHA-1
-`55:BA:81:E4:13:74:21:CD:47:55:4C:91:1E:7C:E1:09:2B:62:48:38` is not that key
-and must not be used for Play enrollment. Play enrollment and listing uploads
-use the persistent local or repository-secret key.
+When persistent signing is selected, the artifact is `muninn-android-aab`,
+with a `SIGNING-NOTICE.txt` and step summary recording the commit, ref,
+non-tag main build status and a reminder to verify the printed upload-key
+SHA-256 and SHA-1 match the backup before uploading to Play. If the persistent
+secrets are absent on a trusted push, the job generates a throwaway key and
+uploads `muninn-android-aab-internal-only`; its notice and summary record the
+commit, ref and non-tag CI build status and say it is for Play internal app
+sharing, device testing and review only. Do not enroll or upload an
+ephemeral-key bundle to the Play listing: Play App Signing locks the first
+upload key, and the throwaway key is not retained. Every ephemeral CI run
+generates a new random key, so its SHA-1 changes each run; the historical
+SHA-1 `55:BA:81:E4:13:74:21:CD:47:55:4C:91:1E:7C:E1:09:2B:62:48:38` from one
+earlier ephemeral artifact is only an example, not a stable CI key. The
+persistent upload key known for this project has SHA-1
+`E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF`. Play
+enrollment and listing uploads use the persistent local or repository-secret
+key.
 
 The upload key is **not** the Play app-signing key. Play re-signs the APKs it
 serves with its app-signing certificate, so the upload SHA-1 never identifies

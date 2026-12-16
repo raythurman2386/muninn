@@ -489,13 +489,22 @@ impl SafStore {
         Some(rel)
     }
 
-    /// Register one entry a create returned. `false` means the row aliased an
-    /// id this store already knows under another path and was not followed.
+    /// Register one entry a create returned, for a file or a folder.
+    ///
     /// Keep a just-created document only when the provider stored the exact
-    /// requested name and its id does not collide with a cached path.
+    /// requested name and its id is fresh. An id equal to the backend root or
+    /// one this store already knows names an existing document, so a rejected
+    /// row is returned as [`io::ErrorKind::InvalidData`] without deleting that
+    /// document. Only a genuinely fresh, non-root document whose name or path
+    /// is rejected is cleaned up with a best-effort delete.
     fn accept_created(&self, parent_rel: &str, name: &str, entry: &SafEntry) -> io::Result<()> {
+        let fresh = !entry.id.is_empty()
+            && entry.id != self.backend.root_id()
+            && !self.cache_read().by_id.contains_key(&entry.id);
         if entry.name != name {
-            let _ = self.backend.delete(&entry.id);
+            if fresh {
+                let _ = self.backend.delete(&entry.id);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -505,7 +514,11 @@ impl SafStore {
             ));
         }
         if !self.cache_entry(parent_rel, entry) {
-            let _ = self.backend.delete(&entry.id);
+            // A known id collision or root id is rejected with no provider I/O;
+            // deleting it would remove a document the vault already owns.
+            if fresh {
+                let _ = self.backend.delete(&entry.id);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -521,6 +534,53 @@ impl SafStore {
         let root_id = self.backend.root_id().to_owned();
         let mut cache = self.cache_write();
         Self::cache_one(&mut cache, &root_id, parent_rel, entry, None).is_some()
+    }
+
+    /// List a folder and best-effort recover legacy `.excalidraw.json` names
+    /// before caching or returning the rows.
+    fn list_with_recovery(&self, parent_id: &str) -> io::Result<Vec<SafEntry>> {
+        let mut entries = self.backend.list(parent_id)?;
+        self.recover_legacy_boards(&mut entries);
+        Ok(entries)
+    }
+
+    /// One-time best-effort recovery for boards created by 0.18.0 SAF vaults
+    /// as `<name>.excalidraw.json`: rename to `<name>.excalidraw` only when
+    /// the target name is absent from this same listing.
+    ///
+    /// A folder, a partial entry, a provider without `FLAG_SUPPORTS_RENAME`
+    /// and a failed rename all leave the original row untouched. Nothing here
+    /// deletes a document or overwrites an existing target; a successful
+    /// rename updates the row so the listing and cache use the new name and id.
+    fn recover_legacy_boards(&self, entries: &mut [SafEntry]) {
+        let mut names: HashSet<String> = entries
+            .iter()
+            .map(|entry| entry.name.to_lowercase())
+            .collect();
+        for entry in entries.iter_mut() {
+            if entry.is_dir
+                || entry.flags & FLAG_PARTIAL != 0
+                || entry.flags & FLAG_SUPPORTS_RENAME == 0
+            {
+                continue;
+            }
+            let Some(stem) = entry.name.strip_suffix(".excalidraw.json") else {
+                continue;
+            };
+            if stem.is_empty() {
+                continue;
+            }
+            let target = format!("{stem}.excalidraw");
+            let target_key = target.to_lowercase();
+            if !valid_name(&entry.name) || !valid_name(&target) || names.contains(&target_key) {
+                continue;
+            }
+            if let Ok(new_id) = self.backend.rename(&entry.id, &target) {
+                entry.id = new_id;
+                entry.name = target;
+                names.insert(target_key);
+            }
+        }
     }
 
     fn forget(&self, rel: &str, id: &str) {
@@ -587,7 +647,7 @@ impl SafStore {
                 } else {
                     self.id_at(&prefix).ok_or_else(|| not_found(&prefix))?
                 };
-                let entries = self.backend.list(&parent_id)?;
+                let entries = self.list_with_recovery(&parent_id)?;
                 // The listing also prunes paths under this folder that the
                 // provider no longer returns; the return value is for
                 // `read_dir`, which needs the row flags.
@@ -994,15 +1054,7 @@ impl VaultStore for SafStore {
         let parent_id = self.resolve(parent)?;
         self.require_flag(&parent_id, FLAG_DIR_SUPPORTS_CREATE, "create")?;
         let entry = self.backend.create(&parent_id, name, true)?;
-        if !self.cache_entry(parent, &entry) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Android returned a created folder whose id already names another path: {}",
-                    entry.id
-                ),
-            ));
-        }
+        self.accept_created(parent, name, &entry)?;
         Ok(())
     }
 
@@ -1115,7 +1167,7 @@ impl VaultStore for SafStore {
                 format!("{} is not a folder", path.display()),
             ));
         }
-        let entries = self.backend.list(&id)?;
+        let entries = self.list_with_recovery(&id)?;
         // The store owns the partial-document decision: the row is cached
         // (with its flag) so a later complete listing can clear the bit, but a
         // partial document is not part of the visible listing and a read of it
@@ -1253,7 +1305,7 @@ pub fn synthetic_root(tree_uri: &str) -> PathBuf {
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use muninn_core::Vault;
     use muninn_core::store_conformance;
@@ -1273,6 +1325,12 @@ mod tests {
         stamp: AtomicU64,
         /// Suffix a provider appends when creating a new document (test-only).
         create_suffix: Mutex<String>,
+        /// Entry a provider returns from create instead of creating one (test-only).
+        create_override: Mutex<Option<SafEntry>>,
+        /// Make rename fail with PermissionDenied (test-only).
+        rename_denied: AtomicBool,
+        renames: AtomicUsize,
+        deletes: AtomicUsize,
     }
 
     struct FakeInner {
@@ -1323,6 +1381,14 @@ mod tests {
 
         fn stats(&self) -> usize {
             self.stats.load(Ordering::SeqCst)
+        }
+
+        fn renames(&self) -> usize {
+            self.renames.load(Ordering::SeqCst)
+        }
+
+        fn deletes(&self) -> usize {
+            self.deletes.load(Ordering::SeqCst)
         }
 
         fn entry(doc: &FakeDoc, id: &str) -> SafEntry {
@@ -1423,6 +1489,9 @@ mod tests {
         }
 
         fn create(&self, parent_id: &str, name: &str, is_dir: bool) -> io::Result<SafEntry> {
+            if let Some(entry) = self.create_override.lock().unwrap().clone() {
+                return Ok(entry);
+            }
             let mut inner = self.inner.lock().unwrap();
             let parent = inner.documents.get(parent_id).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, format!("no document {parent_id}"))
@@ -1470,6 +1539,12 @@ mod tests {
         }
 
         fn rename(&self, id: &str, name: &str) -> io::Result<String> {
+            if self.rename_denied.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("document {id} cannot be renamed"),
+                ));
+            }
             let mut inner = self.inner.lock().unwrap();
             let parent = inner
                 .documents
@@ -1486,10 +1561,12 @@ mod tests {
             }
             let doc = inner.documents.get_mut(id).expect("document");
             doc.name = name.to_owned();
+            self.renames.fetch_add(1, Ordering::SeqCst);
             Ok(id.to_owned())
         }
 
         fn delete(&self, id: &str) -> io::Result<()> {
+            self.deletes.fetch_add(1, Ordering::SeqCst);
             let mut inner = self.inner.lock().unwrap();
             let doc = inner.documents.get(id).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, format!("no document {id}"))
@@ -1534,8 +1611,10 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_appended_extension_is_rejected_and_cleaned_up() {
+    fn a_provider_appended_extension_is_rejected_and_cleans_up_only_the_fresh_document() {
         let (store, tree) = fake_store();
+        let keep = store.root().join("Keep.md");
+        store.write_atomic(&keep, b"keep").expect("seed keep");
         tree.create_suffix.lock().unwrap().push_str(".json");
         let board = store.root().join("Untitled board.excalidraw");
         let error = store
@@ -1548,10 +1627,257 @@ mod tests {
             .into_iter()
             .map(|entry| entry.name.to_string_lossy().into_owned())
             .collect();
+        assert_eq!(
+            names,
+            ["Keep.md"],
+            "only the fresh orphaned document was removed: {names:?}"
+        );
+        assert_eq!(
+            store.read_to_string(&keep).expect("keep note"),
+            "keep",
+            "a pre-existing document survived the rejected create"
+        );
+        assert_eq!(
+            tree.deletes(),
+            1,
+            "cleanup deleted exactly the fresh document"
+        );
+        assert_eq!(
+            tree.inner.lock().unwrap().documents.len(),
+            2,
+            "the root and pre-existing note survived"
+        );
+    }
+
+    #[test]
+    fn a_rejected_create_never_deletes_the_root_or_a_cached_document() {
+        let (store, tree) = fake_store();
+        let real = store.root().join("Real.md");
+        store.write_atomic(&real, b"real").expect("seed real");
+        let real_id = store.resolve("Real.md").expect("resolve real");
+        let deletes = tree.deletes();
+        let forged = |id: &str, name: &str| SafEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            mime: "text/markdown".to_owned(),
+            is_dir: false,
+            size: 0,
+            modified_ms: Some(1),
+            flags: FLAG_SUPPORTS_WRITE | FLAG_SUPPORTS_RENAME | FLAG_SUPPORTS_DELETE,
+        };
+        let cases = [
+            ("RootMismatch.md", forged("root", "Wrong.md")),
+            ("RootCollision.md", forged("root", "RootCollision.md")),
+            ("RealMismatch.md", forged(&real_id, "Real.md")),
+            ("RealCollision.md", forged(&real_id, "RealCollision.md")),
+        ];
+        for (requested, entry) in cases {
+            *tree.create_override.lock().unwrap() = Some(entry);
+            let error = store
+                .write_atomic(&store.root().join(requested), b"x")
+                .expect_err("a root or cached id must be rejected");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{requested}");
+            assert_eq!(
+                tree.deletes(),
+                deletes,
+                "{requested} deleted an existing document"
+            );
+            {
+                let inner = tree.inner.lock().unwrap();
+                assert!(
+                    inner.documents.contains_key("root"),
+                    "root deleted by {requested}"
+                );
+                assert!(
+                    inner.documents.contains_key(&real_id),
+                    "cached document deleted by {requested}"
+                );
+            }
+            assert_eq!(
+                store.read_to_string(&real).expect("real note"),
+                "real",
+                "cached note bytes survived {requested}"
+            );
+        }
+
+        *tree.create_override.lock().unwrap() = Some(forged("root", "Folder"));
+        let error = store
+            .create_dir(&store.root().join("Folder"))
+            .expect_err("a folder create returning the root id must be rejected");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            tree.deletes(),
+            deletes,
+            "the folder rejection deleted the root"
+        );
+        assert!(tree.inner.lock().unwrap().documents.contains_key("root"));
+        *tree.create_override.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn a_provider_renamed_folder_is_rejected_and_cleaned_up() {
+        let (store, tree) = fake_store();
+        tree.create_suffix.lock().unwrap().push_str(".json");
+        let error = store
+            .create_dir(&store.root().join("Folder"))
+            .expect_err("a renamed created folder must not be accepted");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("Android created 'Folder' as 'Folder.json'"),
+            "unexpected error: {error}"
+        );
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing after folder cleanup")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
         assert!(
             names.is_empty(),
-            "the orphaned document was removed: {names:?}"
+            "the fresh renamed folder was cleaned up: {names:?}"
         );
+        assert_eq!(tree.deletes(), 1);
+        assert_eq!(
+            tree.inner.lock().unwrap().documents.len(),
+            1,
+            "only the root remains"
+        );
+    }
+
+    #[test]
+    fn listing_recovers_a_legacy_excalidraw_json_board_once() {
+        let (store, tree) = fake_store();
+        let legacy = store.root().join("Plan.excalidraw.json");
+        store.write_atomic(&legacy, b"legacy").expect("seed legacy");
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing with legacy board")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Plan.excalidraw"]);
+        let recovered = store.root().join("Plan.excalidraw");
+        assert_eq!(
+            store.read_to_string(&recovered).expect("recovered board"),
+            "legacy"
+        );
+        assert!(!store.exists(&legacy), "the legacy name is gone");
+        assert_eq!(tree.renames(), 1);
+        assert_eq!(tree.deletes(), 0, "recovery never deletes");
+
+        let _ = store.read_dir(store.root()).expect("second listing");
+        assert_eq!(tree.renames(), 1, "a second listing does not rename again");
+    }
+
+    #[test]
+    fn legacy_board_recovery_never_overwrites_an_existing_target() {
+        let (store, tree) = fake_store();
+        let target = store.root().join("Plan.excalidraw");
+        let legacy = store.root().join("Plan.excalidraw.json");
+        store.write_atomic(&target, b"keep").expect("seed target");
+        store.write_atomic(&legacy, b"legacy").expect("seed legacy");
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing with both names")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Plan.excalidraw", "Plan.excalidraw.json"]);
+        assert_eq!(store.read_to_string(&target).expect("target"), "keep");
+        assert_eq!(store.read_to_string(&legacy).expect("legacy"), "legacy");
+        assert_eq!(tree.renames(), 0);
+        assert_eq!(tree.deletes(), 0);
+    }
+
+    #[test]
+    fn legacy_board_recovery_leaves_unsupported_or_failed_renames_untouched() {
+        let (store, tree) = fake_store();
+        let legacy = store.root().join("Plan.excalidraw.json");
+        store.write_atomic(&legacy, b"legacy").expect("seed legacy");
+        let legacy_id = store.resolve("Plan.excalidraw.json").expect("legacy id");
+        tree.inner
+            .lock()
+            .unwrap()
+            .documents
+            .get_mut(&legacy_id)
+            .expect("legacy document")
+            .flags &= !FLAG_SUPPORTS_RENAME;
+
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing without rename support")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Plan.excalidraw.json"]);
+        assert_eq!(store.read_to_string(&legacy).expect("legacy"), "legacy");
+        assert!(!store.exists(&store.root().join("Plan.excalidraw")));
+        assert_eq!(tree.renames(), 0);
+
+        tree.inner
+            .lock()
+            .unwrap()
+            .documents
+            .get_mut(&legacy_id)
+            .expect("legacy document")
+            .flags |= FLAG_SUPPORTS_RENAME;
+        tree.rename_denied.store(true, Ordering::SeqCst);
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing when rename fails")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Plan.excalidraw.json"]);
+        assert_eq!(store.read_to_string(&legacy).expect("legacy"), "legacy");
+        assert!(!store.exists(&store.root().join("Plan.excalidraw")));
+        assert_eq!(tree.deletes(), 0);
+
+        tree.rename_denied.store(false, Ordering::SeqCst);
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing after rename is available")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Plan.excalidraw"]);
+        assert_eq!(
+            store
+                .read_to_string(&store.root().join("Plan.excalidraw"))
+                .expect("recovered board"),
+            "legacy"
+        );
+        assert_eq!(tree.renames(), 1);
+    }
+
+    #[test]
+    fn opening_a_saf_vault_recovers_legacy_boards_in_root_and_nested_folders() {
+        let (store, _) = fake_store();
+        let folder = store.root().join("Ideas");
+        store.create_dir(&folder).expect("folder");
+        store
+            .write_atomic(&store.root().join("Root.excalidraw.json"), b"root")
+            .expect("root legacy board");
+        store
+            .write_atomic(&folder.join("Nested.excalidraw.json"), b"nested")
+            .expect("nested legacy board");
+        let _vault = Vault::open(Arc::clone(&store) as Arc<dyn VaultStore>).expect("open vault");
+        assert_eq!(
+            store
+                .read_to_string(&store.root().join("Root.excalidraw"))
+                .expect("root recovered"),
+            "root"
+        );
+        assert_eq!(
+            store
+                .read_to_string(&folder.join("Nested.excalidraw"))
+                .expect("nested recovered"),
+            "nested"
+        );
+        assert!(!store.exists(&store.root().join("Root.excalidraw.json")));
+        assert!(!store.exists(&folder.join("Nested.excalidraw.json")));
     }
 
     #[test]
@@ -1592,6 +1918,12 @@ mod tests {
             .expect("directory row");
         assert!(dir.is_dir);
         assert_eq!(dir.modified_ms, None);
+        let blank_mime = SafEntry::from_row(&["id-2", "Untitled", "", "0", "0", "0"].join("\0"))
+            .expect("blank MIME row");
+        assert!(
+            !blank_mime.is_dir,
+            "Rust classifies a folder only by its MIME; Kotlin must substitute the requested MIME when stat omits it"
+        );
 
         let stat = SafStat::from_row(&["1", "8", "0", "0"].join("\0")).expect("stat row");
         assert!(stat.is_dir);

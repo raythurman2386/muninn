@@ -680,12 +680,13 @@ fn reset_buttons(
     entry: &'static KanbanKey,
     sources: &Sources,
 ) -> El {
-    let mut buttons = row().w_full().gap(s.spaced(6.0));
+    let mut buttons = row().w_full().min_w(0.0).gap(s.spaced(6.0)).flex_wrap();
     match context {
         Context::App => {
             if sources.app_has(entry.key) {
                 buttons = buttons.child(
                     small_button(
+                        s,
                         k,
                         format!("kanban-reset-app-{}", entry.key),
                         t(Key::KanbanUiResetBuiltIn),
@@ -700,6 +701,7 @@ fn reset_buttons(
             if sources.board_has(entry.key) {
                 buttons = buttons.child(
                     small_button(
+                        s,
                         k,
                         format!("kanban-reset-board-{}", entry.key),
                         t(Key::KanbanUiResetBoard),
@@ -712,6 +714,7 @@ fn reset_buttons(
             if sources.app_has(entry.key) {
                 buttons = buttons.child(
                     small_button(
+                        s,
                         k,
                         format!("kanban-reset-app-{}", entry.key),
                         t(Key::KanbanUiResetAppDefault),
@@ -724,11 +727,14 @@ fn reset_buttons(
     buttons
 }
 
-fn small_button(k: &Kit, key: String, label: &'static str) -> El {
-    Button::new(label)
+fn small_button(s: &State, k: &Kit, key: String, label: &'static str) -> El {
+    let touch = s.touch_chrome();
+    let kit = crate::view::touch_kit(s, k);
+    let button = Button::new(label)
         .variant(ButtonVariant::Ghost)
-        .build(k)
-        .key(key)
+        .build(&kit)
+        .key(key);
+    if touch { button.min_w(48.0) } else { button }
 }
 
 /// Where the shown value comes from, judged by whether the stored value is
@@ -760,6 +766,8 @@ fn source_label(
 fn control(s: &State, k: &Kit, context: Context, entry: &'static KanbanKey, view: &View<'_>) -> El {
     let value = view.value(entry);
     let value = &value;
+    let touch = s.touch_chrome();
+    let kit = crate::view::touch_kit(s, k);
     match entry.kind {
         KanbanSettingKind::Bool => {
             let checked = value.as_bool().unwrap_or(false);
@@ -772,7 +780,8 @@ fn control(s: &State, k: &Kit, context: Context, entry: &'static KanbanKey, view
                         .unwrap_or(false);
                     write(s, context, entry.key, KanbanSettingValue::Bool(next));
                 })
-                .build(k)
+                .build(&kit)
+                .min_h(if touch { 48.0 } else { 0.0 })
                 .key(format!("kanban-setting-{}-switch", entry.key))
         }
         KanbanSettingKind::Text => text_control(s, k, context, entry),
@@ -795,7 +804,7 @@ fn control(s: &State, k: &Kit, context: Context, entry: &'static KanbanKey, view
                         );
                     }
                 })
-                .build(k)
+                .build(&kit)
                 .key(format!("kanban-setting-{}-choice", entry.key))
         }
         KanbanSettingKind::Number(number) => number_control(s, k, context, entry, value, number),
@@ -840,7 +849,7 @@ fn text_control(s: &State, k: &Kit, context: Context, entry: &'static KanbanKey)
             }
         })
         .on_submit(move |s: &mut State, _| s.end_kanban_text_run())
-        .build(k)
+        .build(&crate::view::touch_kit(s, k))
         .key(format!("kanban-setting-{key}-text"))
 }
 
@@ -864,7 +873,7 @@ fn number_control(
         .gap(s.spaced(8.0))
         .center_y()
         .child(
-            small_button(k, format!("kanban-setting-{key}-minus"), "−").on_press(
+            small_button(s, k, format!("kanban-setting-{key}-minus"), "−").on_press(
                 move |s: &mut State| {
                     let current = s
                         .kanban_setting_value(context.is_app(), key)
@@ -884,7 +893,7 @@ fn number_control(
                 .color(k.c.text_base),
         )
         .child(
-            small_button(k, format!("kanban-setting-{key}-plus"), "+").on_press(
+            small_button(s, k, format!("kanban-setting-{key}-plus"), "+").on_press(
                 move |s: &mut State| {
                     let current = s
                         .kanban_setting_value(context.is_app(), key)
@@ -949,11 +958,13 @@ fn metadata_control(
                         .on_toggle(move |s: &mut State| {
                             s.toggle_kanban_metadata_markdown(context.is_app(), key, raw_index);
                         })
-                        .build(k)
+                        .build(&crate::view::touch_kit(s, k))
+                        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .key(format!("kanban-setting-{key}-row-{index}-markdown")),
                 )
                 .child(
                     small_button(
+                        s,
                         k,
                         format!("kanban-setting-{key}-row-{index}-remove"),
                         t(Key::KanbanUiRemove),
@@ -987,21 +998,25 @@ fn metadata_control(
                             &mut s.kanban_board_new_metadata
                         }
                     })
-                    .build(k)
+                    .build(&crate::view::touch_kit(s, k))
                     .key(format!("kanban-setting-{key}-new")),
             )
             .child(
-                small_button(k, format!("kanban-setting-{key}-add"), t(Key::KanbanUiAdd)).on_press(
-                    move |s: &mut State| {
-                        let field = if context.is_app() {
-                            &mut s.kanban_app_new_metadata
-                        } else {
-                            &mut s.kanban_board_new_metadata
-                        };
-                        let new_key = field.text.trim().to_owned();
-                        s.add_kanban_metadata(context.is_app(), key, &new_key);
-                    },
-                ),
+                small_button(
+                    s,
+                    k,
+                    format!("kanban-setting-{key}-add"),
+                    t(Key::KanbanUiAdd),
+                )
+                .on_press(move |s: &mut State| {
+                    let field = if context.is_app() {
+                        &mut s.kanban_app_new_metadata
+                    } else {
+                        &mut s.kanban_board_new_metadata
+                    };
+                    let new_key = field.text.trim().to_owned();
+                    s.add_kanban_metadata(context.is_app(), key, &new_key);
+                }),
             ),
     )
 }

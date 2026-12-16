@@ -776,22 +776,29 @@ fn compact_header(s: &State, k: &Kit) -> El {
     )
 }
 
+/// Whether the Kanban header uses the stacked, wrapping layout: phones and
+/// touch tablets whose main column is too narrow for the desktop strip.
+fn stacked_header(s: &State) -> bool {
+    s.compact()
+        || (s.touch_chrome()
+            && (s.window_width.get() < 1000.0 || crate::view::main_width(s) < 1100.0))
+}
+
 /// The header's view switcher and page buttons, shared by the desktop strip
 /// and the phone's wrapped controls row.
 fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El {
     // Resolve the board's layout once: each call would parse the footer JSON
     // again.
     let layout = s.kanban_board_settings();
-    let phone = s.compact();
     let touch = s.touch_chrome();
     let mut actions = row()
         .gap(s.spaced(if compact { 8.0 } else { 10.0 }))
         .center_y();
-    if phone {
+    if stacked_header(s) {
         // The 48pt touch targets plus the view switch are wider than a
-        // 320-390pt phone. Wrap them onto further rows rather than let the
-        // last ones run off the right edge; the header grows and the board
-        // moves down with it.
+        // 320-390pt phone or a touch tablet with the sidebar open. Wrap them
+        // onto further rows rather than let the last ones run off the edge;
+        // the header grows and the board moves down with it.
         actions = actions.w_full().min_w(0.0).flex_wrap();
     }
     if layout.show_filter_button {
@@ -844,7 +851,7 @@ fn header_actions(s: &State, k: &Kit, compact: bool, shown: &ShownKanban) -> El 
 }
 
 fn header(s: &State, k: &Kit) -> El {
-    if s.compact() {
+    if stacked_header(s) {
         return compact_header(s, k);
     }
     let head = row()
@@ -954,9 +961,8 @@ fn filter_summary(s: &State, k: &Kit) -> El {
 fn view_switch(s: &State, k: &Kit) -> El {
     let current = s.kanban_view();
     let touch = s.touch_chrome();
-    row()
+    let mut switch = row()
         .key("kanban-view-switch")
-        .h(if touch { 48.0 } else { 28.0 })
         .gap(s.spaced(2.0))
         .px(s.spaced(2.0))
         .radius(7.0)
@@ -965,12 +971,23 @@ fn view_switch(s: &State, k: &Kit) -> El {
         .border(1.0, k.c.border_muted)
         .role("tablist")
         .label(t(TextKey::KanbanPageViewSwitcher))
-        .focus_group()
-        .children(
-            [KanbanView::Board, KanbanView::List, KanbanView::Table]
-                .into_iter()
-                .map(|view| view_tab(s, k, view, view == current, touch)),
-        )
+        .focus_group();
+    if stacked_header(s) {
+        // A narrow touch header can give the switcher less than its three
+        // tabs need at 200% text; let them wrap instead of running past it.
+        switch = switch
+            .min_w(0.0)
+            .shrink()
+            .flex_wrap()
+            .min_h(if touch { 48.0 } else { 28.0 });
+    } else {
+        switch = switch.h(if touch { 48.0 } else { 28.0 });
+    }
+    switch.children(
+        [KanbanView::Board, KanbanView::List, KanbanView::Table]
+            .into_iter()
+            .map(|view| view_tab(s, k, view, view == current, touch)),
+    )
 }
 
 /// One tab of [`view_switch`].
@@ -1092,6 +1109,8 @@ fn lanes(s: &State, k: &Kit, rel: &str, board: &Kanban) -> El {
                     card_key,
                     filter_hash,
                     find_hash,
+                    s.touch_chrome(),
+                    s.density().as_key(),
                     rune_kit::math::version(&key),
                 ),
                 move || {
@@ -1419,11 +1438,7 @@ fn lane_column(s: &State, k: &Kit, i: usize, lane: &Lane, when: &DateContext<'_>
         row()
             .key(format!("kanban-lane-{i}-add"))
             .w_full()
-            .h(if s.touch.get() && !s.compact() {
-                48.0
-            } else {
-                30.0
-            })
+            .h(if s.touch_chrome() { 48.0 } else { 30.0 })
             .px(s.spaced(8.0))
             .gap(s.spaced(6.0))
             .radius(7.0)
@@ -1584,11 +1599,7 @@ fn new_lane_column(s: &State, k: &Kit) -> El {
 fn add_lane_button(s: &State, k: &Kit, count: usize) -> El {
     row()
         .key("kanban-add-lane")
-        .h(if s.touch.get() && !s.compact() {
-            48.0
-        } else {
-            34.0
-        })
+        .h(if s.touch_chrome() { 48.0 } else { 34.0 })
         .px(s.spaced(12.0))
         .gap(s.spaced(6.0))
         .radius(10.0)
@@ -2016,7 +2027,7 @@ pub(crate) fn checklist_section(
             row()
                 .key(format!("kanban-card-{i}-{j}-task-{n}"))
                 .w_full()
-                .min_h(24.0)
+                .min_h(if s.touch_chrome() { 48.0 } else { 24.0 })
                 .gap(s.spaced(6.0))
                 // The card indent is already stripped; deeper items keep
                 // their extra columns.

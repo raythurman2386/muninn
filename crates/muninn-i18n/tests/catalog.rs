@@ -80,10 +80,6 @@ fn android_folder_vault_copy_is_present_in_every_language() {
     }
 }
 
-/// A file-format token is part of the on-disk contract, not display copy: every
-/// shipped language keeps `YYYY-MM-DD`, `@{` and `@@{` exactly as the parser
-/// and file formatter write them. A pack that localises one (for example
-/// `AAAA-MM-DD`) tells the user to type something the app rejects.
 /// #484: every vault list marks the active vault with the same word, so the
 /// catalog carries "Current" in all five shipped languages.
 #[test]
@@ -104,7 +100,7 @@ fn vault_current_marker_is_translated_in_every_language() {
     }
 }
 
-/// #480: the persistent active-vault control names the open vault in every
+/// #487: the persistent active-vault control names the open vault in every
 /// shipped language, and the browser's single vault has its own catalogued
 /// name instead of a hardcoded English literal.
 #[test]
@@ -164,6 +160,10 @@ fn active_vault_copy_is_present_in_every_language() {
     muninn_i18n::set_lang(before);
 }
 
+/// A file-format token is part of the on-disk contract, not display copy: every
+/// shipped language keeps `YYYY-MM-DD`, `@{` and `@@{` exactly as the parser
+/// and file formatter write them. A pack that localises one (for example
+/// `AAAA-MM-DD`) tells the user to type something the app rejects.
 #[test]
 fn file_format_tokens_stay_english() {
     for &lang in Lang::SHIPPED {

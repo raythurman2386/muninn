@@ -72,33 +72,68 @@ checks and to the merge queue rules before it can block a merge.
   documented recovery.
 - [ ] Ensure the release tag ruleset and the preflight's `origin/main`
   ancestry check agree: a release tag is cut from `main`, never a side branch.
-- [ ] Configure the Android upload-key repository secrets so CI produces a
-  Play-ready `.aab` signed with the persistent upload key:
+- [ ] Configure the Android upload-key repository secrets so a trusted push to
+  `main` can produce a Play-ready `.aab` signed with the persistent upload key.
+  The workflow reads these secrets only in its persistent step on `push` to
+  `refs/heads/main`; pull request and `merge_group` runs never receive them and
+  always build the ephemeral internal-only artifact. This is external
+  repository-settings work:
   - `MUNINN_UPLOAD_KEYSTORE_BASE64`: base64 of the backed-up
-    `~/.android/muninn-upload.keystore`;
+    `~/.android/muninn-upload.keystore`, encoded without line wrapping (for
+    example `base64 -w0 ~/.android/muninn-upload.keystore`);
   - `MUNINN_UPLOAD_KEYSTORE_PASS`: that keystore's password (the contents of
     `~/.android/muninn-upload.keystore.pass`);
   - `MUNINN_UPLOAD_KEYSTORE_ALIAS` (optional): the key alias, default
     `muninn-upload`.
   Keep the keystore and password file backed up offline. The first Play upload
   locks the upload key; losing it blocks updates until the Play Console upload
-  certificate reset completes. The known persistent upload key SHA-1 is
-  `E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF`. Never commit
-  or log the base64, password or keystore bytes.
+  certificate reset completes. The workflow requires the alias to open as a
+  `PrivateKeyEntry` whose certificate SHA-1 is the documented persistent
+  upload-key fingerprint
+  `E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF`; a mismatch,
+  a non-`PrivateKeyEntry`, malformed or empty base64, or a partial/alias-only
+  secret configuration fails the job. Never commit or log the base64, password
+  or keystore bytes.
+- [ ] Recommended defense in depth: place the upload-key secrets in a protected
+  GitHub environment once the `Android AAB` job declares that environment in
+  `ci.yml`. Today the gate is the push-to-main condition plus step-level secret
+  scoping; moving secrets or adding environment protection is external admin
+  work and is not active until both the repository setting and workflow change
+  exist.
 
 ### Android CI signing modes
 
-With both required upload-key secrets set, the `Android AAB` job uploads the
-`muninn-android-aab` artifact signed with the persistent upload key. Without
-them, the job generates a throwaway key and uploads
-`muninn-android-aab-internal-only` with a `SIGNING-NOTICE.txt` and step summary
-marking it for Play internal app sharing and device testing only. That artifact
-must not be enrolled or uploaded to the Play listing: Play App Signing locks
-the first upload key, and the throwaway key is not retained. If only one of
-`MUNINN_UPLOAD_KEYSTORE_BASE64` or `MUNINN_UPLOAD_KEYSTORE_PASS` is set, the job
-fails rather than falling back to an ephemeral key. Play enrollment and listing
-uploads use the persistent local or repository-secret key. See
-`docs/android.md` for the upload-key SHA-1 and backup requirements.
+- **Trusted push to `main` with complete, verified secrets:** the `Android AAB`
+  job uploads the `muninn-android-aab` artifact signed with the persistent
+  upload key. Its `SIGNING-NOTICE.txt` and step summary record the commit, ref
+  and that it is a non-tag main build (not a tagged release). Verify the
+  upload-key SHA-256 and SHA-1 printed by the build against the backup before
+  uploading to Play.
+- **Pull requests and merge queue (`merge_group`) runs:** these never receive
+  the upload-key repository secrets and always build with an ephemeral key,
+  uploading `muninn-android-aab-internal-only` with a `SIGNING-NOTICE.txt` and
+  step summary marking it for Play internal app sharing, device testing and
+  review only. The notice also records commit, ref and the non-tag CI build
+  status.
+- **Trusted push to `main` without secrets:** the same ephemeral internal-only
+  path runs with a fresh random key generated for every run (so its SHA-1
+  changes each run; the historical example
+  `55:BA:81:E4:13:74:21:CD:47:55:4C:91:1E:7C:E1:09:2B:62:48:38` is not a stable CI
+  key).
+- **Incomplete persistent configuration:** if only one of
+  `MUNINN_UPLOAD_KEYSTORE_BASE64` or `MUNINN_UPLOAD_KEYSTORE_PASS` is set, or
+  `MUNINN_UPLOAD_KEYSTORE_ALIAS` is set without both, the job fails rather than
+  falling back to an ephemeral key. Malformed or empty base64, a missing alias,
+  a non-`PrivateKeyEntry` or a fingerprint mismatch also fails persistent
+  signing.
+
+Temporary keystore and password files live under `$RUNNER_TEMP` with mode 0600,
+are passed only to the `Build signed AAB` step and are removed by an
+`if: always()` cleanup step. The internal-only artifact must not be enrolled or
+uploaded to the Play listing: Play App Signing locks the first upload key, and
+the throwaway key is not retained. Play enrollment and listing uploads use the
+persistent local or repository-secret key. See `docs/android.md` for the
+upload-key fingerprint and backup requirements.
 
 The Fuzz workflow is scheduled and manual, not a per-PR required check.
 
