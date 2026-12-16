@@ -748,7 +748,10 @@ impl super::Device {
                         temp_options.debug_info = Some(naga::back::spv::DebugInfo {
                             source_code: &debug.source_code,
                             file_name: debug.file_name.as_ref(),
-                            language: naga::back::spv::SourceLanguage::WGSL,
+                            // SPIR-V SourceLanguage::WGSL (10) chokes PowerVR's Vulkan compiler
+                            // in debug builds ("unexpected source language"); Unknown is valid
+                            // and keeps the debug source without the unsupported enum.
+                            language: naga::back::spv::SourceLanguage::Unknown,
                         })
                     }
                     if !stage.zero_initialize_workgroup_memory {
@@ -1879,7 +1882,10 @@ impl crate::Device for super::Device {
                         .map(|d| naga::back::spv::DebugInfo {
                             source_code: d.source_code.as_ref(),
                             file_name: d.file_name.as_ref(),
-                            language: naga::back::spv::SourceLanguage::WGSL,
+                            // SPIR-V SourceLanguage::WGSL (10) chokes PowerVR's Vulkan compiler
+                            // in debug builds ("unexpected source language"); Unknown is valid
+                            // and keeps the debug source without the unsupported enum.
+                            language: naga::back::spv::SourceLanguage::Unknown,
                         });
                 if !desc.runtime_checks.bounds_checks {
                     naga_options.bounds_check_policies = naga::proc::BoundsCheckPolicies {

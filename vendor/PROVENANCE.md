@@ -24,6 +24,7 @@ they are Muninn fixes that Rune has not carried (or carries differently).
 A new difference must be listed here and reviewed.
 
 - `wgpu-hal/src/vulkan/descriptor.rs`
+- `wgpu-hal/src/vulkan/device.rs`
 - `winit/src/lib.rs`
 - `winit/src/platform_impl/linux/common/xkb/keymap.rs`
 - `winit/src/platform_impl/linux/common/xkb/mod.rs`
@@ -378,7 +379,7 @@ d96300c6005a02e0c5d411cf065837e50c0c37957cb88de89fafec43032fa08a  wgpu-hal/src/v
 47dce178f88040c9430a94640a95873487742a4e3d5d7931a6972f84fb63178a  wgpu-hal/src/vulkan/command.rs
 6930e077c055c6766c5ccb311abf4afa557afcd0d157466131ae62534ccdb30a  wgpu-hal/src/vulkan/conv.rs
 81f65fd8b682fcf070e8b22a5a9d5a16ff74bcfd002795d659ee8d07f449952a  wgpu-hal/src/vulkan/descriptor.rs
-357f69123ff9b1f00c0b5b28f59f2ecf9f35912f9b946192c1233ecced20aa18  wgpu-hal/src/vulkan/device.rs
+2145ae7a92b45e8a1886b2527c018c4b97ca7c1948365178fc4050febe021819  wgpu-hal/src/vulkan/device.rs
 b071e1092164bf7c9952f33aff26ad8d74789f233516ac986ac63b2e6a0a0210  wgpu-hal/src/vulkan/drm.rs
 a1bb42e1deac15f38da55ef064add1d08db591651b47b9a30d02df2eb1bd659f  wgpu-hal/src/vulkan/instance.rs
 fd3ff88142d5e521fe80542865400115071797430fbbeff76207f362a5f3e1a6  wgpu-hal/src/vulkan/mod.rs
