@@ -43,8 +43,9 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   using the NDK, Kotlin, `aapt2`, `d8`, `zipalign`/`apksigner` and the vendored
   `bundletool` directly (no Gradle). The four Play services AARs the identity
   API needs are vendored under `crates/muninn-android/vendor/aar/` and checked
-  against `SHA256SUMS`. `--bundle` builds both ABIs into one signed `.aab` for
-  the Play listing; APKs remain the sideload/internal-app-sharing path.
+  against `SHA256SUMS`. `--bundle` builds both ABIs into one signed `.aab`;
+  the Play listing requires the persistent upload key, while APKs and CI
+  bundles signed with an ephemeral key remain internal-only paths.
 
 ## Vaults on Android
 
@@ -432,8 +433,43 @@ key:
 
 `--bundle` prints the upload key's **SHA-256 and SHA-1** after signing; record
 them with the release. The first AAB uploaded to Play locks this upload key, so
-**back up the keystore and the password file** somewhere durable. Losing them
-blocks updates until the Play Console's upload-certificate reset flow completes.
+**back up the keystore and the password file** somewhere durable and offline.
+Losing them blocks updates until the Play Console's upload-certificate reset
+flow completes. Never commit the keystore, the base64 encoding or the password
+to git, and never paste them into a log or build output.
+
+### CI builds and the upload key
+
+The `Android AAB` job in `.github/workflows/ci.yml` signs with the same
+persistent upload key when these repository secrets are configured:
+
+- `MUNINN_UPLOAD_KEYSTORE_BASE64`: base64 of the backed-up
+  `~/.android/muninn-upload.keystore`;
+- `MUNINN_UPLOAD_KEYSTORE_PASS`: that keystore's password (the contents of
+  `~/.android/muninn-upload.keystore.pass`);
+- `MUNINN_UPLOAD_KEYSTORE_ALIAS` (optional): the key alias, default
+  `muninn-upload`.
+
+The job decodes the keystore into `$RUNNER_TEMP` with mode 0600, writes the
+password to a separate 0600 file, checks that the alias opens, and passes
+`MUNINN_UPLOAD_KEYSTORE`, `MUNINN_UPLOAD_PASS_FILE` and `MUNINN_UPLOAD_ALIAS`
+to `scripts/android-build.sh`. It never echoes the base64, password or keystore
+bytes. The artifact is `muninn-android-aab`; verify that the upload-key SHA-256
+and SHA-1 printed by the build match the backup before uploading to Play.
+
+If neither secret is configured, the job generates a throwaway key instead,
+names the artifact `muninn-android-aab-internal-only`, and writes a
+`SIGNING-NOTICE.txt` plus a step summary saying it is for Play internal app
+sharing and device testing only. If only one of the two required secrets is
+configured, the job fails instead of silently falling back. Do not enroll or
+upload an ephemeral-key bundle to the Play listing: Play App Signing locks the
+first upload key, and the CI throwaway key is not retained. The persistent
+upload key known for this project has SHA-1
+`E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF`; the earlier
+ephemeral CI artifact SHA-1
+`55:BA:81:E4:13:74:21:CD:47:55:4C:91:1E:7C:E1:09:2B:62:48:38` is not that key
+and must not be used for Play enrollment. Play enrollment and listing uploads
+use the persistent local or repository-secret key.
 
 The upload key is **not** the Play app-signing key. Play re-signs the APKs it
 serves with its app-signing certificate, so the upload SHA-1 never identifies
