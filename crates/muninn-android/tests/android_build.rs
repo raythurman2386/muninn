@@ -267,24 +267,54 @@ fn saf_bridge_wire_rows_match_the_rust_reader() {
         assert!(saf.contains(kotlin), "SafVault.kt lost {kotlin}");
     }
 
-    // #488: Android providers append an extension for a known MIME type
-    // (an .excalidraw board created as application/json becomes .json), so
-    // create must verify the provider's actual display name, rename to the
-    // requested name and fail cleanly rather than returning a ghost row.
+    // #488: Android providers can append an extension for a known MIME type,
+    // so create verifies the provider's actual display name, renames to the
+    // requested name and fails cleanly rather than returning a ghost row. The
+    // board MIME stays opaque so providers do not append ".json" in the first
+    // place; a blank stat MIME falls back to the requested MIME so a folder is
+    // still classified as a folder; and cleanup covers malformed created URIs.
+    let create_start = saf.find("fun create(").expect("SafVault.Tree.create");
+    let create_end = saf[create_start..]
+        .find("fun rename(")
+        .map(|offset| create_start + offset)
+        .expect("SafVault.Tree.rename");
+    let create_body = &saf[create_start..create_end];
+    let try_at = create_body
+        .find("try {")
+        .expect("SafVault.create cleanup try");
+    let id_at = create_body
+        .find("DocumentsContract.getDocumentId(created)")
+        .expect("SafVault.create getDocumentId(created)");
+    let catch_at = create_body
+        .find("} catch (e: Exception)")
+        .expect("SafVault.create cleanup catch");
+    assert!(
+        try_at < id_at && id_at < catch_at,
+        "getDocumentId(created) must be inside the protected cleanup block"
+    );
     for needle in [
         "if (stat.name != name)",
         "DocumentsContract.renameDocument(",
         "the folder provider named $name as",
-        "DocumentsContract.deleteDocument(resolver, documentUri(id))",
+        "var cleanupUri = created",
+        "cleanupUri = renamed",
+        "DocumentsContract.deleteDocument(resolver, cleanupUri)",
+        "\"excalidraw\" -> \"application/octet-stream\"",
+        "val storedMime = if (stat.mime.isBlank()) mime else stat.mime",
+        "encode(id, stat.name, storedMime, stat.flags, stat.size, stat.modified)",
     ] {
         assert!(
             saf.contains(needle),
-            "SafVault.create lost the created-name check: {needle}"
+            "SafVault.create lost the created-name/MIME/cleanup check: {needle}"
         );
     }
     assert!(
+        !saf.contains("\"excalidraw\" -> \"application/json\""),
+        "the board MIME must not force providers to append .json"
+    );
+    assert!(
         rust.contains("Android created '{name}' as '{}'"),
-        "SafStore.write_atomic must reject a provider-renamed document"
+        "SafStore.accept_created must reject a provider-renamed document"
     );
 
     // #471: the picker answer crosses back through one JNI entry point, and the
