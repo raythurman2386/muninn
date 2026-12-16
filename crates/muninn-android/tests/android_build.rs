@@ -947,6 +947,71 @@ fn android_docs_describe_play_aab_distribution() {
     }
 }
 
+/// CI must use the persistent upload key when its repository secrets exist,
+/// and otherwise label the throwaway-key artifact as internal-only rather than
+/// Play-ready. The docs must name the same secrets and signing modes.
+#[test]
+fn ci_android_signing_documents_persistent_and_ephemeral_modes() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("ci.yml");
+    let android_docs =
+        std::fs::read_to_string(root.join("docs/android.md")).expect("docs/android.md");
+    let admin_docs =
+        std::fs::read_to_string(root.join("docs/release-admin.md")).expect("docs/release-admin.md");
+
+    for needle in [
+        "secrets.MUNINN_UPLOAD_KEYSTORE_BASE64",
+        "secrets.MUNINN_UPLOAD_KEYSTORE_PASS",
+        "secrets.MUNINN_UPLOAD_KEYSTORE_ALIAS",
+        "base64 -d",
+        "chmod 600",
+        "MUNINN_UPLOAD_KEYSTORE=$keystore",
+        "MUNINN_UPLOAD_PASS_FILE=$pass_file",
+        "MUNINN_UPLOAD_ALIAS=$alias",
+        "muninn-android-aab-internal-only",
+        "SIGNING-NOTICE.txt",
+        "Play internal app sharing",
+    ] {
+        assert!(
+            workflow.contains(needle),
+            "ci.yml is missing the Android upload-key wiring for {needle}"
+        );
+    }
+    assert!(
+        !workflow.contains("Build signed Play AAB"),
+        "an ephemeral CI build must not be named as a Play AAB"
+    );
+    assert!(
+        !workflow.contains("if: ${{ secrets."),
+        "GitHub Actions cannot test secrets directly in an if expression"
+    );
+
+    for docs in [&android_docs, &admin_docs] {
+        for needle in [
+            "MUNINN_UPLOAD_KEYSTORE_BASE64",
+            "MUNINN_UPLOAD_KEYSTORE_PASS",
+            "MUNINN_UPLOAD_KEYSTORE_ALIAS",
+            "muninn-android-aab-internal-only",
+            "internal app sharing",
+        ] {
+            assert!(
+                docs.contains(needle),
+                "Android release docs are missing {needle}"
+            );
+        }
+    }
+    for needle in [
+        "E0:28:8B:3E:7F:94:2B:9D:7E:26:9A:71:9D:5D:5C:04:E4:EA:E1:CF",
+        "first upload",
+        "back up",
+    ] {
+        assert!(
+            android_docs.contains(needle),
+            "docs/android.md is missing the upload-key requirement {needle}"
+        );
+    }
+}
+
 /// The device checklist in `docs/android.md` must stay on the authorization
 /// bridge, both registered Android clients and the token-free logging rule so a
 /// copy-paste command cannot drift from the build.
