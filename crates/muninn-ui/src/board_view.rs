@@ -1720,7 +1720,7 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             .min_w(0.0)
             .max_w(canvas_chrome_width(s))
             .items_start()
-            .gap(6.0)
+            .gap(s.spaced(6.0))
             .child(board_tools::toolbar(s, k));
         if s.board_palette {
             chrome = chrome.child(crate::board_palette::panel(s, k));

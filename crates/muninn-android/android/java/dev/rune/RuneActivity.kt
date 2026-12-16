@@ -48,10 +48,6 @@ open class RuneActivity : Activity() {
         return info.metaData?.getString(META_LIB_NAME) ?: DEFAULT_LIB_NAME
     }
 
-    private fun isDark(config: Configuration): Boolean {
-        return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    }
-
     /**
      * The view once [onCreate] has built it. Lifecycle callbacks can arrive
      * after a failed or aborted `onCreate` (and after `onDestroy`), when the
@@ -110,7 +106,7 @@ open class RuneActivity : Activity() {
         // this on the SurfaceView itself: its background draws over the GPU
         // surface and hides the whole UI.
         window.setBackgroundDrawable(ColorDrawable(MuninnLaunchTheme.surfaceColor(this)))
-        lastDark = isDark(resources.configuration)
+        lastDark = MuninnLaunchTheme.isDark(this)
         // Muninn patch: the GPU surface is black until Rune's first frame.
         // Cover it with the saved theme's surface in the window layer, then
         // remove the cover once that frame has been submitted.
@@ -184,7 +180,7 @@ open class RuneActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val dark = isDark(newConfig)
+        val dark = MuninnLaunchTheme.isDark(this)
         if (dark != lastDark) {
             lastDark = dark
             runeViewOrNull()?.onDarkModeChanged(dark)

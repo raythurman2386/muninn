@@ -41,6 +41,7 @@ const RAIL: f32 = 286.0;
 // so the frame's density travels on the view thread for that one helper.
 thread_local! {
     static FRAME_DENSITY: Cell<Density> = const { Cell::new(Density::Comfortable) };
+    static TOUCH_CHROME: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn spaced_frame(base: f32) -> f32 {
@@ -108,6 +109,7 @@ pub(crate) fn touch_kit(s: &State, k: &Kit) -> Kit {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     FRAME_DENSITY.with(|density| density.set(s.density()));
+    TOUCH_CHROME.with(|touch| touch.set(s.touch_chrome()));
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
@@ -1112,7 +1114,7 @@ fn sync_section(s: &State, k: &Kit) -> El {
     } else if s.sync_ui.provider_index == 0 {
         col()
             .w_full()
-            .gap(4.0)
+            .gap(spaced_frame(4.0))
             .child(sync_field(
                 k,
                 TextKey::SyncFieldGithubOwner,
@@ -1146,7 +1148,7 @@ fn sync_section(s: &State, k: &Kit) -> El {
     } else {
         col()
             .w_full()
-            .gap(4.0)
+            .gap(spaced_frame(4.0))
             .child(sync_field(
                 k,
                 TextKey::SyncFieldStoreName,
@@ -1191,7 +1193,7 @@ fn sync_section(s: &State, k: &Kit) -> El {
         .child(
             col()
                 .w_full()
-                .gap(10.0)
+                .gap(spaced_frame(10.0))
                 .child(
                     text(format!("{provider}. {}", s.sync_status()))
                         .key("settings-sync-status")
@@ -1222,7 +1224,7 @@ fn sync_actions_row(
 ) -> El {
     row()
         .w_full()
-        .gap(6.0)
+        .gap(spaced_frame(6.0))
         .flex_wrap()
         .child(
             Button::new(t(TextKey::SyncActionConnect))
@@ -1267,7 +1269,7 @@ fn tailnet_fields(s: &State, k: &Kit) -> El {
     .label(t(TextKey::SyncTailnetRoleLabel))
     .on_pick(|state: &mut State, index, _: &mut Tx| state.set_tailnet_role(index))
     .build(k);
-    let fields = col().w_full().gap(4.0).child(role);
+    let fields = col().w_full().gap(spaced_frame(4.0)).child(role);
     if s.sync_ui.tailnet_role_index == 0 {
         let fields = fields
             .child(sync_field(
@@ -1317,7 +1319,7 @@ fn tailnet_key_row(s: &State, k: &Kit) -> El {
     };
     col()
         .w_full()
-        .gap(2.0)
+        .gap(spaced_frame(2.0))
         .child(
             text(t(TextKey::SyncTailnetKeyLabel))
                 .font(caption(k))
@@ -1327,7 +1329,7 @@ fn tailnet_key_row(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(spaced_frame(6.0))
                 .flex_wrap()
                 .child(
                     Button::new(t(TextKey::SyncTailnetKeyCopy))
@@ -1376,7 +1378,7 @@ fn sync_field(
 ) -> El {
     col()
         .w_full()
-        .gap(2.0)
+        .gap(spaced_frame(2.0))
         .child(text(t(label)).font(caption(k)).color(k.c.text_muted))
         .child(
             text_input(field, k.ty.ui_compact)
@@ -1495,7 +1497,7 @@ fn settings_header(s: &State, k: &Kit) -> El {
     let mut header = row()
         .h(if compact { 64.0 } else { 58.0 })
         .px(pad)
-        .gap(10.0)
+        .gap(spaced_frame(10.0))
         .center_y()
         .child(
             text(t(TextKey::SettingsTitle))
@@ -1646,7 +1648,7 @@ pub(crate) fn settings_heading(k: &Kit, title: &str, explanation: Option<&str>) 
     let mut heading = col()
         .w_full()
         .min_w(0.0)
-        .gap(3.0)
+        .gap(spaced_frame(3.0))
         .child(text(title).font(k.ty.ui_medium).color(k.c.text_base));
     if let Some(explanation) = explanation {
         heading = heading.child(
@@ -2245,10 +2247,14 @@ fn saf_provider_label(provider: &str) -> String {
 
 /// Editor tab: autosave delay and the default note template.
 fn settings_editor_tab(s: &State, k: &Kit) -> El {
+    // #492: the Editor tab's buttons and text fields join the 48 pt touch
+    // floor on tablets, like the Graph and Sync tabs already do.
+    let kit = touch_kit(s, k);
+    let k = &kit;
     let delay = s.autosave_delay();
     let stepper = row()
         .key("settings-autosave")
-        .gap(8.0)
+        .gap(spaced_frame(8.0))
         .center_y()
         .child(
             Button::new("−")
@@ -2385,7 +2391,7 @@ fn settings_appearance_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut tab = col()
         .key("settings-tab-appearance")
         .w_full()
-        .gap(14.0)
+        .gap(spaced_frame(14.0))
         .child(settings_language_section(s, k, layer))
         .child(settings_density_section(s, k))
         .child(pair);
@@ -2485,7 +2491,7 @@ fn settings_appearance_pair(s: &State, k: &Kit, omarchy: bool, theme: El) -> El 
             .key("settings-appearance-pair")
             .w_full()
             .min_w(0.0)
-            .gap(12.0)
+            .gap(spaced_frame(12.0))
             .child(theme_card.grow(1.0))
             .child(accent_card.grow(1.0))
     } else {
@@ -2493,7 +2499,7 @@ fn settings_appearance_pair(s: &State, k: &Kit, omarchy: bool, theme: El) -> El 
             .key("settings-appearance-pair")
             .w_full()
             .min_w(0.0)
-            .gap(12.0)
+            .gap(spaced_frame(12.0))
             .child(theme_card)
             .child(accent_card)
     }
@@ -2508,7 +2514,7 @@ fn settings_accent_control(s: &State, k: &Kit) -> El {
         .key("settings-accent")
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
+        .gap(spaced_frame(6.0))
         .flex_wrap()
         .role("radiogroup")
         .focus_group()
@@ -2520,9 +2526,9 @@ fn settings_accent_control(s: &State, k: &Kit) -> El {
             pressable(k, format!("settings-accent/option{index}"))
                 .w(64.0)
                 .h(56.0)
-                .px(4.0)
-                .py(5.0)
-                .gap(4.0)
+                .px(spaced_frame(4.0))
+                .py(spaced_frame(5.0))
+                .gap(spaced_frame(4.0))
                 .center()
                 .role("radio")
                 .focusable(true)
@@ -2670,17 +2676,21 @@ fn settings_density_picker(s: &State, k: &Kit) -> El {
     // on a narrow touch tablet; the wide default keeps one equal row.
     let stacked = compact || text_scale(k) > 1.5 || main_width(s) < 500.0;
     let mut picker = if stacked {
-        col().key("settings-density").w_full().min_w(0.0).gap(8.0)
+        col()
+            .key("settings-density")
+            .w_full()
+            .min_w(0.0)
+            .gap(spaced_frame(8.0))
     } else {
         row()
             .key("settings-density")
             .w_full()
             .min_w(0.0)
-            .padding(3.0)
+            .padding(spaced_frame(3.0))
             .radius(k.radius.lg)
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_muted)
-            .gap(2.0)
+            .gap(spaced_frame(2.0))
     };
     picker = picker
         .role("radiogroup")
@@ -2702,16 +2712,16 @@ fn settings_density_picker(s: &State, k: &Kit) -> El {
             option
                 .w_full()
                 .h(48.0)
-                .px(12.0)
+                .px(spaced_frame(12.0))
                 .center_y()
-                .gap(8.0)
+                .gap(spaced_frame(8.0))
                 .fill(if selected { k.c.layer_03 } else { k.c.layer_01 })
         } else {
             option
                 .grow(1.0)
                 .shrink()
                 .h(if touch { 48.0 } else { 30.0 })
-                .px(12.0)
+                .px(spaced_frame(12.0))
                 .center()
                 .fill(if selected {
                     k.c.layer_03
@@ -2822,7 +2832,7 @@ fn settings_tray_section(s: &State, k: &Kit) -> El {
         Some(t(TextKey::SettingsAppearanceTrayCaption)),
         col()
             .w_full()
-            .gap(8.0)
+            .gap(spaced_frame(8.0))
             .child(switch)
             .child(settings_caption(k, "settings-tray-status", &status))
             .child(close)
@@ -2879,7 +2889,7 @@ fn settings_startup_section(s: &State, k: &Kit) -> El {
         (false, _) => t(TextKey::SettingsAppearanceStateOff).to_owned(),
     };
     #[cfg_attr(not(feature = "native"), allow(unused_mut))]
-    let mut panel = col().w_full().gap(8.0);
+    let mut panel = col().w_full().gap(spaced_frame(8.0));
     #[cfg(feature = "native")]
     {
         panel = panel.child(login).child(settings_caption(
@@ -2925,7 +2935,7 @@ fn settings_updates_section(s: &State, k: &Kit) -> El {
         Some(t(TextKey::SettingsAppearanceUpdateCaption)),
         col()
             .w_full()
-            .gap(8.0)
+            .gap(spaced_frame(8.0))
             .child(switch)
             .child(settings_caption(k, "settings-check-updates-status", status)),
     )
@@ -3002,13 +3012,13 @@ fn settings_graph_tab(s: &State, k: &Kit) -> El {
     col()
         .key("settings-tab-graph")
         .w_full()
-        .gap(18.0)
+        .gap(spaced_frame(18.0))
         .child(settings_section(
             s,
             k,
             t(TextKey::SettingsGraphReduceMotionTitle),
             Some(t(TextKey::SettingsGraphReduceMotionCaption)),
-            col().w_full().gap(8.0).child(picker).child(
+            col().w_full().gap(spaced_frame(8.0)).child(picker).child(
                 text(status)
                     .key("settings-reduced-motion-status")
                     .font(caption(k))
@@ -3021,14 +3031,14 @@ fn settings_graph_tab(s: &State, k: &Kit) -> El {
             k,
             t(TextKey::SettingsGraphEffectsTitle),
             Some(t(TextKey::SettingsGraphEffectsCaption)),
-            col().w_full().gap(8.0).child(effects),
+            col().w_full().gap(spaced_frame(8.0)).child(effects),
         ))
         .child(settings_section(
             s,
             k,
             t(TextKey::SettingsGraphIntensityTitle),
             Some(t(TextKey::SettingsGraphIntensityCaption)),
-            col().w_full().gap(8.0).child(intensity),
+            col().w_full().gap(spaced_frame(8.0)).child(intensity),
         ))
 }
 
@@ -3092,7 +3102,7 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
         .child(
             col()
                 .w_full()
-                .gap(4.0)
+                .gap(spaced_frame(4.0))
                 .child(sync_field(
                     k,
                     TextKey::SyncFieldStoreName,
@@ -3118,7 +3128,7 @@ fn android_sync_section(s: &State, k: &Kit) -> El {
         .child({
             let authorization = s.android_authorization_state();
             let authorization_text = authorization.status_text();
-            let mut details = col().w_full().gap(10.0).child(
+            let mut details = col().w_full().gap(spaced_frame(10.0)).child(
                 text(authorization_text.clone())
                     .key("settings-sync-android-authorization")
                     .font(caption(k))
@@ -3183,7 +3193,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
     let fields = match s.web_sync.provider() {
         crate::web_sync::WebSyncProvider::Github => col()
             .w_full()
-            .gap(4.0)
+            .gap(spaced_frame(4.0))
             .child(sync_field(
                 k,
                 TextKey::SyncFieldGithubOwner,
@@ -3223,7 +3233,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
             ),
         crate::web_sync::WebSyncProvider::Drive => col()
             .w_full()
-            .gap(4.0)
+            .gap(spaced_frame(4.0))
             .child(sync_field(
                 k,
                 TextKey::SyncFieldStoreName,
@@ -3255,7 +3265,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
         .child(
             col()
                 .w_full()
-                .gap(6.0)
+                .gap(spaced_frame(6.0))
                 .child(
                     SegmentedControl::new(
                         &[
@@ -3284,7 +3294,7 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
         .child(
             col()
                 .w_full()
-                .gap(10.0)
+                .gap(spaced_frame(10.0))
                 .child(
                     text(status)
                         .key("settings-sync-status")
@@ -3330,9 +3340,9 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
     col()
         .key("vault-prompt")
         .w_full()
-        .gap(4.0)
-        .px(10.0)
-        .py(8.0)
+        .gap(spaced_frame(4.0))
+        .px(spaced_frame(10.0))
+        .py(spaced_frame(8.0))
         .radius(k.radius.md)
         // Inset well inside the card, so the field reads as the card's input
         // rather than a second card.
@@ -3361,15 +3371,15 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
             row()
                 .w_full()
                 .min_w(0.0)
-                .gap(6.0)
+                .gap(spaced_frame(6.0))
                 .center_y()
                 .flex_wrap()
                 .child(
                     pressable(k, "vault-open".to_owned())
                         .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
-                        .px(8.0)
-                        .py(3.0)
+                        .px(spaced_frame(8.0))
+                        .py(spaced_frame(3.0))
                         .fill(k.c.layer_03)
                         .child(
                             text(t(TextKey::SettingsVaultsOpenAction))
@@ -3382,8 +3392,8 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                     pressable(k, "vault-create".to_owned())
                         .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
-                        .px(8.0)
-                        .py(3.0)
+                        .px(spaced_frame(8.0))
+                        .py(spaced_frame(3.0))
                         .child(
                             text(t(TextKey::SettingsVaultsNewAction))
                                 .font(caption(k))
@@ -3395,8 +3405,8 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
                     pressable(k, "vault-cancel".to_owned())
                         .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
                         .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
-                        .px(8.0)
-                        .py(3.0)
+                        .px(spaced_frame(8.0))
+                        .py(spaced_frame(3.0))
                         .child(
                             text(t(TextKey::Cancel))
                                 .font(caption(k))
@@ -4511,7 +4521,7 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
                         .on_press(move |s: &mut State| s.begin_unlock_note(id))
                         .build(k)
                         .key("locked-note-unlock")
-                        .h(if s.compact() { 48.0 } else { 28.0 }),
+                        .h(if s.touch_chrome() { 48.0 } else { 28.0 }),
                 ),
         )
 }
@@ -4695,14 +4705,14 @@ struct HelpLayout {
     key_width: f32,
 }
 
-fn help_layout(window_width: f32) -> HelpLayout {
+fn help_layout(window_width: f32, pad_x: f32) -> HelpLayout {
     let sidebar = if window_width < 900.0 {
         SIDEBAR - 30.0
     } else {
         SIDEBAR
     };
     let content = (window_width - sidebar - 1.0).max(0.0);
-    let inner = (content - HELP_PAD_X * 2.0).max(0.0);
+    let inner = (content - pad_x * 2.0).max(0.0);
     let columns = if inner >= 1200.0 {
         4
     } else if inner >= 760.0 {
@@ -5390,7 +5400,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
 /// full shortcut map lives here, reachable from the sidebar `?` button,
 /// `Cmd/Ctrl+?`, or plain `?` when no text field owns the keyboard.
 fn help_panel(s: &State, k: &Kit) -> El {
-    let mut layout = help_layout(s.window_width.get());
+    let mut layout = help_layout(s.window_width.get(), s.spaced(HELP_PAD_X));
     if s.compact() {
         // A phone has no permanent sidebar to discount, and one column is far
         // too narrow for a side-by-side key column: keep the ~220pt strip from
@@ -6980,6 +6990,7 @@ fn find_bar(s: &State, k: &Kit) -> El {
     } else {
         format!("{}/{}", find.index + 1, total)
     };
+    let button = if s.touch_chrome() { 48.0 } else { 24.0 };
     row()
         .key("find-bar")
         .w_full()
@@ -7026,7 +7037,7 @@ fn find_bar(s: &State, k: &Kit) -> El {
         )
         .child(
             pressable(k, "find-prev".to_owned())
-                .size(24.0, 24.0)
+                .size(button, button)
                 .center()
                 .child(
                     text("‹")
@@ -7037,7 +7048,7 @@ fn find_bar(s: &State, k: &Kit) -> El {
         )
         .child(
             pressable(k, "find-next".to_owned())
-                .size(24.0, 24.0)
+                .size(button, button)
                 .center()
                 .child(
                     text("›")
@@ -7049,7 +7060,7 @@ fn find_bar(s: &State, k: &Kit) -> El {
         .child(spacer())
         .child(
             pressable(k, "find-close".to_owned())
-                .size(24.0, 24.0)
+                .size(button, button)
                 .center()
                 .child(text("✕").font(caption(k)).color(k.c.text_faint))
                 .on_press(|s: &mut State| s.close_find()),
@@ -7132,7 +7143,7 @@ fn editor(s: &State, k: &Kit) -> El {
                 )
             })
             .collect();
-        body = body.child(complete_list(k, "link-complete", rows, complete.index));
+        body = body.child(complete_list(s, k, "link-complete", rows, complete.index));
     }
     // #294: Write completes `#tag` from the vault's index with the same list
     // rows as the card editor, including the pointer-accept keys.
@@ -7151,7 +7162,7 @@ fn editor(s: &State, k: &Kit) -> El {
                 )
             })
             .collect();
-        body = body.child(complete_list(k, "tag-complete", rows, complete.index));
+        body = body.child(complete_list(s, k, "tag-complete", rows, complete.index));
     }
     col()
         .key("editor-pane")
@@ -7184,6 +7195,7 @@ pub(crate) enum CompletePick {
 /// The highlighted row is moved with Up/Down (and wraps); clicking a row
 /// accepts it. Duplicate titles show their folder through `display_label`.
 pub(crate) fn complete_list(
+    s: &State,
     k: &Kit,
     key: &str,
     rows: Vec<(String, String, CompletePick)>,
@@ -7211,7 +7223,7 @@ pub(crate) fn complete_list(
             row()
                 .key(row_key)
                 .w_full()
-                .h(28.0)
+                .h(if s.touch_chrome() { 48.0 } else { 28.0 })
                 .px(spaced_frame(8.0))
                 .radius(5.0)
                 .center_y()
@@ -7410,7 +7422,7 @@ fn sidebar_kanbans(s: &State, k: &Kit, filtering: bool) -> El {
         }
         list = list.child(
             pressable(k, format!("sidebar-kanban-{id}"))
-                .h(30.0)
+                .h(if s.touch_chrome() { 48.0 } else { 30.0 })
                 .px(s.spaced(8.0))
                 .gap(s.spaced(8.0))
                 .center_y()
@@ -7484,7 +7496,7 @@ fn sidebar_boards(s: &State, k: &Kit, filtering: bool) -> El {
         );
         list = list.child(
             pressable(k, format!("sidebar-board-{i}"))
-                .h(30.0)
+                .h(if s.touch_chrome() { 48.0 } else { 30.0 })
                 .px(s.spaced(8.0))
                 .gap(s.spaced(8.0))
                 .center_y()
@@ -7890,9 +7902,12 @@ fn status_meta(s: &State, k: &Kit) -> El {
 fn status_button(k: &Kit, label: &str, key: &str, action: fn(&mut State) -> bool) -> El {
     let label = label.to_owned();
     let key = key.to_owned();
+    let touch = TOUCH_CHROME.with(|touch| touch.get());
     pressable(k, key)
         .px(spaced_frame(8.0))
         .py(spaced_frame(4.0))
+        .min_h(if touch { 48.0 } else { 0.0 })
+        .min_w(if touch { 48.0 } else { 0.0 })
         .center_y()
         .child(text(label).font(caption(k)).color(k.c.text_base))
         .on_press(move |s: &mut State| {
@@ -8154,7 +8169,7 @@ pub(crate) fn divider_h(k: &Kit) -> El {
 
 #[cfg(test)]
 mod help_layout_tests {
-    use super::{diagnostics_parts, help_layout, shortcut_label};
+    use super::{HELP_PAD_X, diagnostics_parts, help_layout, shortcut_label};
 
     #[test]
     fn shortcut_labels_keep_every_chord_and_context() {
@@ -8204,13 +8219,13 @@ mod help_layout_tests {
 
     #[test]
     fn column_count_follows_the_main_column() {
-        assert_eq!(help_layout(840.0).columns, 1, "narrow window");
-        assert!(!help_layout(840.0).stacked);
-        assert_eq!(help_layout(1180.0).columns, 2, "default window");
-        assert!(!help_layout(1180.0).stacked);
-        assert_eq!(help_layout(1600.0).columns, 4, "wide window");
-        assert!(help_layout(1600.0).stacked);
-        assert_eq!(help_layout(1920.0).columns, 4);
+        assert_eq!(help_layout(840.0, HELP_PAD_X).columns, 1, "narrow window");
+        assert!(!help_layout(840.0, HELP_PAD_X).stacked);
+        assert_eq!(help_layout(1180.0, HELP_PAD_X).columns, 2, "default window");
+        assert!(!help_layout(1180.0, HELP_PAD_X).stacked);
+        assert_eq!(help_layout(1600.0, HELP_PAD_X).columns, 4, "wide window");
+        assert!(help_layout(1600.0, HELP_PAD_X).stacked);
+        assert_eq!(help_layout(1920.0, HELP_PAD_X).columns, 4);
     }
 
     #[test]

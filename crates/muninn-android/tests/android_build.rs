@@ -79,6 +79,10 @@ fn startup_theme_resources_are_wired() {
         launch.contains("\"dark\" -> true") && launch.contains("\"light\" -> false"),
         "saved theme modes must drive the activity window colour"
     );
+    assert!(
+        launch.contains("fun isDark(context: Context)"),
+        "the activity must be able to resolve the saved app darkness for its bars"
+    );
 
     let view = std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneView.kt"))
         .expect("RuneView.kt");
@@ -1537,6 +1541,7 @@ fn night_splash_and_system_bar_appearance_follow_the_theme() {
         "WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS",
         "WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS",
         "View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR",
+        "MuninnLaunchTheme.isDark(this)",
         "applySystemBarAppearance(lastDark)",
     ] {
         assert!(

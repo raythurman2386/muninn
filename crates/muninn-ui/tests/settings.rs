@@ -1132,13 +1132,14 @@ fn the_graph_tab_effects_picker_applies_and_persists_immediately() {
 fn density_defaults_to_comfortable_and_comfortable_is_exactly_todays_spacing() {
     assert_eq!(Settings::default().density, Density::Comfortable);
     assert_eq!(Density::default(), Density::Comfortable);
-    // Comfortable is the old spacing byte for byte; the other choices round.
+    // Comfortable is the old spacing byte for byte; the other choices scale
+    // without rounding, so small content gaps still respond to density.
     for base in [
         0.0, 3.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 28.0, 36.0, 52.0,
     ] {
         assert_eq!(Density::Comfortable.spacing(base), base);
     }
-    assert_eq!(Density::Compact.spacing(10.0), 9.0);
+    assert_eq!(Density::Compact.spacing(10.0), 8.5);
     assert_eq!(Density::Spacious.spacing(10.0), 12.0);
 }
 
