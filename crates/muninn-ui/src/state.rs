@@ -2604,6 +2604,10 @@ impl State {
         self.restore_after_scan = None;
         self.scan_field.focused = false;
         self.vault = vault;
+        // A switch replaces the bytes behind the read seam too (Android SAF,
+        // OPFS, a folder): the new store must answer board and note reads for
+        // its root, as a rescan or store install does in install_scanned_vault.
+        crate::doc_sync::register_store(&self.vault.store());
         self.list_sidebar_boards();
         self.log_open(started);
         self.selected = None;
