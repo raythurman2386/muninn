@@ -1,6 +1,6 @@
 pkgbase = muninn-bin
 	pkgdesc = Local-first Markdown vault with a wikilink graph
-	pkgver = 0.18.0
+	pkgver = 0.19.0
 	pkgrel = 1
 	url = https://github.com/raythurman2386/muninn
 	arch = x86_64
@@ -14,7 +14,7 @@ pkgbase = muninn-bin
 	provides = muninn
 	conflicts = muninn
 	options = !strip
-	source = muninn_v0.18.0_linux_x86_64.tar.gz::https://github.com/raythurman2386/muninn/releases/download/v0.18.0/muninn_v0.18.0_linux_x86_64.tar.gz
-	sha256sums = e83ae354b07fe6b88443ae04ebade95d7cc875dc042da49a2662de3d8e6dc0a3
+	source = muninn_v0.19.0_linux_x86_64.tar.gz::https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_linux_x86_64.tar.gz
+	sha256sums = 10257f117f6c7a67b04bab96b419ffed3fb8e7232ded9a8b633235c04270b140
 
 pkgname = muninn-bin
