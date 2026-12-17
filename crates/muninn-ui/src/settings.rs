@@ -452,11 +452,12 @@ impl Density {
     }
 
     /// The multiplier content spacing uses. [`Density::Comfortable`] is
-    /// exactly 1.0, so today's spacing is byte-identical.
+    /// exactly 1.0, so today's spacing is byte-identical. Compact is 0.65 so
+    /// its note page gutters and list insets are clearly tighter.
     #[must_use]
     pub fn scale(self) -> f32 {
         match self {
-            Density::Compact => 0.85,
+            Density::Compact => 0.65,
             Density::Comfortable => 1.0,
             Density::Spacious => 1.2,
         }

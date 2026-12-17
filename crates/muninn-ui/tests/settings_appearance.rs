@@ -334,7 +334,7 @@ fn density_choices_share_one_row_and_a_legible_selected_cell_on_wide_pages() {
                         let left = options[i - 1].rect;
                         let gap = option.rect[0] - (left[0] + left[2]);
                         assert!(
-                            (gap - 2.0).abs() <= 0.5,
+                            (gap - density.spacing(2.0)).abs() <= 0.5,
                             "{:?} is not adjacent on the row at {lang:?} {density:?}: {gap}",
                             Density::ALL[i]
                         );

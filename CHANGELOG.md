@@ -10,6 +10,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 - **Android SAF folder-vault boards:** switching to or restoring a folder vault registers its store for document reads, so boards list with counts and open instead of reporting `Could not read` (#498).
 
+### Changed
+
+- **Compact density:** Compact now uses noticeably tighter spacing in the note editor, Read page and Notes list, while fixed reading widths, touch targets and shell geometry stay unchanged (#499).
+
 ## [0.19.0] - 2026-12-17
 
 ### Added

@@ -7124,6 +7124,7 @@ fn editor(s: &State, k: &Kit) -> El {
     }
     let pad = s.spaced(if s.compact() { 16.0 } else { 52.0 });
     let mut body = col()
+        .key("editor-body")
         .w_full()
         .max_w(780.0)
         .px(pad)

@@ -947,6 +947,211 @@ fn density_scales_chrome_inner_spacing_and_keeps_fixed_geometry() {
     }
 }
 
+/// Issue #499: Compact is materially denser than Comfortable in the note
+/// editor's Write/Read page padding and in the Notes list, while the fixed
+/// reading widths, 48 pt note row target and shell geometry stay put.
+#[test]
+fn compact_is_materially_denser_in_note_editor_and_notes_list() {
+    assert_eq!(Density::Compact.scale(), 0.65);
+    assert_eq!(Density::Comfortable.scale(), 1.0);
+    assert_eq!(Density::Spacious.scale(), 1.2);
+    assert!((Density::Compact.spacing(52.0) - 33.8).abs() < 1e-3);
+    assert!((Density::Compact.spacing(36.0) - 23.4).abs() < 1e-3);
+
+    // Wide enough for both fixed reading widths to bind, so the test asserts
+    // they do not change with density.
+    let wide = (1600.0, 900.0);
+
+    // Write (Editor) plus the Notes list in the same desktop frame.
+    let (_vault, mut rt) = runtime(Scene::Editor, wide, Lang::EnUs);
+    let measure_editor = |rt: &Runtime<State>| {
+        let elements = rt.elements();
+        let row_index = element_index(&elements, "note-row-0");
+        let row = elements[row_index].rect;
+        let dot = direct_children(&elements, row_index)
+            .first()
+            .expect("the note row's dot")
+            .rect;
+        let texts = text_descendants(&elements, row_index);
+        assert!(
+            texts.len() >= 2,
+            "the note row draws a title and a subtitle"
+        );
+        let title = texts[0].rect;
+        let row1 = element_rect(&elements, "note-row-1");
+        let body = element_rect(&elements, "editor-body");
+        let editor = element_rect(&elements, "editor");
+        (
+            row[3],
+            dot[0] - row[0],
+            title[0] - (dot[0] + dot[2]),
+            row1[1] - (row[1] + row[3]),
+            editor[0] - body[0],
+            editor[1] - body[1],
+            body[2],
+            editor[2],
+            element_rect(&elements, "sidebar"),
+            element_rect(&elements, "topbar"),
+        )
+    };
+    let comfortable = measure_editor(&rt);
+    rt.update(|s, _| s.set_density(Density::Compact));
+    for _ in 0..24 {
+        rt.frame(1.0 / 60.0);
+    }
+    let compact = measure_editor(&rt);
+
+    // Notes list: same 48 pt row target, visibly tighter insets and rhythm.
+    assert!(
+        (comfortable.0 - 48.0).abs() <= 0.5,
+        "Comfortable note row height: {}",
+        comfortable.0
+    );
+    assert!(
+        (compact.0 - comfortable.0).abs() <= 0.01,
+        "Compact note row height changed: {} vs {}",
+        compact.0,
+        comfortable.0
+    );
+    assert!(
+        (comfortable.1 - 20.0).abs() <= 0.1,
+        "Comfortable note row inset: {}",
+        comfortable.1
+    );
+    assert!(
+        (compact.1 - Density::Compact.spacing(20.0)).abs() <= 0.1,
+        "Compact note row inset: {}",
+        compact.1
+    );
+    assert!(
+        compact.1 <= comfortable.1 * 0.75,
+        "Compact note row inset is not materially tighter: {} vs {}",
+        compact.1,
+        comfortable.1
+    );
+    assert!(
+        (comfortable.2 - 9.0).abs() <= 0.1,
+        "Comfortable note row inner gap: {}",
+        comfortable.2
+    );
+    assert!(
+        (compact.2 - Density::Compact.spacing(9.0)).abs() <= 0.1,
+        "Compact note row inner gap: {}",
+        compact.2
+    );
+    assert!(
+        compact.2 <= comfortable.2 * 0.75,
+        "Compact note row inner gap is not materially tighter: {} vs {}",
+        compact.2,
+        comfortable.2
+    );
+    assert!(
+        (comfortable.3 - 2.0).abs() <= 0.25,
+        "Comfortable list gap: {}",
+        comfortable.3
+    );
+    assert!(
+        (compact.3 - Density::Compact.spacing(2.0)).abs() <= 0.25,
+        "Compact list gap: {}",
+        compact.3
+    );
+    assert!(
+        compact.3 <= comfortable.3 * 0.75,
+        "Compact list gap is not materially tighter: {} vs {}",
+        compact.3,
+        comfortable.3
+    );
+
+    // Write page: gutter and top padding shrink; the 780 pt reading width
+    // stays fixed and the editor content widens.
+    assert!(
+        (comfortable.6 - 780.0).abs() <= 0.5,
+        "Comfortable Write reading width: {}",
+        comfortable.6
+    );
+    assert!(
+        (compact.6 - 780.0).abs() <= 0.5,
+        "Compact Write reading width changed: {}",
+        compact.6
+    );
+    assert!(
+        (comfortable.4 - 52.0).abs() <= 0.5,
+        "Comfortable Write gutter: {}",
+        comfortable.4
+    );
+    assert!(
+        (compact.4 - Density::Compact.spacing(52.0)).abs() <= 0.5,
+        "Compact Write gutter: {}",
+        compact.4
+    );
+    assert!(
+        compact.4 <= comfortable.4 * 0.7,
+        "Compact Write gutter is not materially tighter: {} vs {}",
+        compact.4,
+        comfortable.4
+    );
+    assert!(
+        (comfortable.5 - 36.0).abs() <= 0.5,
+        "Comfortable Write top padding: {}",
+        comfortable.5
+    );
+    assert!(
+        (compact.5 - Density::Compact.spacing(36.0)).abs() <= 0.5,
+        "Compact Write top padding: {}",
+        compact.5
+    );
+    assert!(
+        compact.5 <= comfortable.5 * 0.7,
+        "Compact Write top padding is not materially tighter: {} vs {}",
+        compact.5,
+        comfortable.5
+    );
+    assert!(
+        compact.7 > comfortable.7 + 20.0,
+        "Compact editor content did not widen: {} vs {}",
+        compact.7,
+        comfortable.7
+    );
+    assert!(
+        same(compact.8, comfortable.8),
+        "the sidebar moved under Compact: {:?} vs {:?}",
+        compact.8,
+        comfortable.8
+    );
+    assert!(
+        same(compact.9, comfortable.9),
+        "the topbar moved under Compact: {:?} vs {:?}",
+        compact.9,
+        comfortable.9
+    );
+
+    // Read page: the heading's shift matches the padding change exactly, which
+    // also keeps the centered 744 pt reading column's width fixed.
+    let (_vault, mut rt) = runtime(Scene::Read, wide, Lang::EnUs);
+    let measure_read = |rt: &Runtime<State>| {
+        let elements = rt.elements();
+        element_rect(&elements, "heading-0")
+    };
+    let comfortable = measure_read(&rt);
+    rt.update(|s, _| s.set_density(Density::Compact));
+    for _ in 0..24 {
+        rt.frame(1.0 / 60.0);
+    }
+    let compact = measure_read(&rt);
+    let gutter_shrink = comfortable[0] - compact[0];
+    let top_shrink = comfortable[1] - compact[1];
+    let expected_gutter = 52.0 - Density::Compact.spacing(52.0);
+    let expected_top = 36.0 - Density::Compact.spacing(36.0);
+    assert!(
+        (gutter_shrink - expected_gutter).abs() <= 0.6 && gutter_shrink >= 15.0,
+        "Read gutter did not shrink by the Compact padding: {gutter_shrink} vs {expected_gutter}"
+    );
+    assert!(
+        (top_shrink - expected_top).abs() <= 0.6 && top_shrink >= 10.0,
+        "Read top padding did not shrink by the Compact padding: {top_shrink} vs {expected_top}"
+    );
+}
+
 /// The same clips, at the 200% system text scale the OS accessibility setting
 /// reaches. `scale_type` scales every named role, so any call site that
 /// re-applied a literal line height would keep the 100% value and squeeze the
