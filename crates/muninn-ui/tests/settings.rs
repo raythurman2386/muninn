@@ -1139,7 +1139,7 @@ fn density_defaults_to_comfortable_and_comfortable_is_exactly_todays_spacing() {
     ] {
         assert_eq!(Density::Comfortable.spacing(base), base);
     }
-    assert_eq!(Density::Compact.spacing(10.0), 8.5);
+    assert_eq!(Density::Compact.spacing(10.0), 6.5);
     assert_eq!(Density::Spacious.spacing(10.0), 12.0);
 }
 
