@@ -85,3 +85,66 @@ fn a_store_switch_rekeys_recovery_and_lock_state_to_the_new_vault() {
     drop(s);
     let _ = fs::remove_dir_all(&home);
 }
+
+/// #498: a store-backed switch must register the new vault's store for the
+/// document-read seam. Without it boards list through the vault store but their
+/// summaries and opens fall back to `std::fs` on a synthetic SAF root and report
+/// `Could not read: No such file or directory`.
+#[cfg(feature = "native")]
+#[test]
+fn a_store_switch_reads_boards_and_notes_through_the_new_store() {
+    let vault_a = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
+    let home = vault_a.path().with_extension("state");
+    let _ = fs::remove_dir_all(&home);
+    let mut s = State::with_state_home(vault_a.path().to_path_buf(), home.clone());
+
+    // A root that is not a local folder, like an Android SAF tree identity.
+    let root_b = vault_a.path().with_extension("vault-b");
+    let store = Arc::new(MemoryStore::new(&root_b));
+    store.put_file("Beta.md", b"# Beta\n");
+    store.put_file(
+        "Board.excalidraw",
+        br#"{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}"#,
+    );
+    assert!(
+        s.switch_vault_with_store(Arc::clone(&store) as Arc<dyn VaultStore>),
+        "the switch was refused: {:?}",
+        s.error
+    );
+
+    assert_eq!(s.boards.len(), 1, "the board is listed through the store");
+    let summary = &s.boards[0];
+    assert_eq!(summary.file.rel, "Board.excalidraw");
+    assert!(
+        summary.counts.is_ok(),
+        "board counts were read from disk instead of the store: {:?}",
+        summary.counts
+    );
+    assert!(
+        !summary.detail().starts_with("Could not read"),
+        "detail: {}",
+        summary.detail()
+    );
+    let path = summary.file.path.clone();
+    s.open_board_at(path);
+    let open = s.board_open.as_ref().expect("the board opens");
+    assert_eq!(
+        open.scene.as_ref().err(),
+        None,
+        "scene failed to build: {:?}",
+        open.scene.as_ref().err()
+    );
+
+    // Notes still load and save through the same store.
+    assert_eq!(s.vault.resolve("Beta"), Some(0), "Beta is the open vault");
+    assert_eq!(s.editor.text, "# Beta\n");
+    s.editor.text.push_str("\nSaved through the store.\n");
+    assert!(s.save_now(), "note save failed: {:?}", s.error);
+    let saved = store
+        .read_to_string(&root_b.join("Beta.md"))
+        .expect("the note is in the store");
+    assert!(saved.contains("Saved through the store."));
+
+    drop(s);
+    let _ = fs::remove_dir_all(&home);
+}
