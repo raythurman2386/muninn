@@ -5143,6 +5143,23 @@ fn palette_layer(s: &State, k: &Kit) -> El {
     if s.palette.is_none() {
         return el();
     }
+    // The palette is a modal at the window root, so its layer owns the same
+    // safe rect as the lock prompt and phone drawer: clear the status bar,
+    // cutouts, gesture bar and the software keyboard. A small margin keeps the
+    // card off those edges. The results viewport carries the height cap so the
+    // fixed search row and footer stay visible in a short landscape window.
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
+    let margin = 8.0;
+    let v_margin = 4.0;
+    let available_h = (s.window_height.get() - safe[0] - bottom - v_margin * 2.0).max(0.0);
+    // Search row (52) + divider (1) + footer (34). In a short landscape window
+    // with the IME open, keep at least one result row visible and drop the
+    // footer so the card never clips the result list away.
+    let footer_h = 34.0;
+    let show_footer = available_h >= 52.0 + 1.0 + footer_h + 48.0;
+    let palette_chrome_h = 52.0 + 1.0 + if show_footer { footer_h } else { 0.0 };
+    let results_max_h = (available_h - palette_chrome_h).clamp(0.0, 360.0);
     let items = s.palette_items();
     let selected = s.palette_selected();
     let mut rows = col()
@@ -5178,6 +5195,8 @@ fn palette_layer(s: &State, k: &Kit) -> El {
         .key("palette")
         .w_full()
         .max_w(560.0)
+        .max_h(available_h)
+        .min_h(0.0)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
@@ -5243,7 +5262,8 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .w_full()
                 .min_w(0.0)
                 .min_h(0.0)
-                .max_h(360.0)
+                .max_h(results_max_h)
+                .shrink()
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
@@ -5255,11 +5275,11 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 })
                 .child(rows),
         )
-        .child(
+        .child(if show_footer {
             row()
                 .key("palette-footer")
                 .w_full()
-                .h(34.0)
+                .h(footer_h)
                 .px(s.spaced(14.0))
                 .gap(s.spaced(10.0))
                 .center_y()
@@ -5274,21 +5294,36 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                     text(t(TextKey::PaletteFooter))
                         .font(caption(k))
                         .color(k.c.text_faint),
-                ),
-        );
+                )
+        } else {
+            el()
+        });
     // Slice 16: the palette is a modal. When it closes onto the Kanban page
     // (an item that opens a kanban, or Escape while the page is up) the page
     // takes the keyboard, rather than the field the palette was opened from;
     // Rune restores that field when a modal goes, so the hint is always set
     // and only resolves when `kanban-page` is in the new tree.
     card = card.focus_return("kanban-page");
+    // Keep the scrim full-window for outside presses while the card sits
+    // inside the safe rect, matching `lock_prompt_layer`.
     el().key("palette-layer")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .fill(k.c.scrim)
-        .center()
-        .child(card)
+        .child(
+            col()
+                .key("palette-safe")
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .pl(safe[3] + margin)
+                .pr(safe[1] + margin)
+                .pt(safe[0] + v_margin)
+                .pb(bottom + v_margin)
+                .center()
+                .child(card),
+        )
 }
 
 fn palette_section(k: &Kit, title: &str) -> El {

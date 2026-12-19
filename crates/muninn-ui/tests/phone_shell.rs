@@ -1256,3 +1256,135 @@ fn every_density_keeps_phone_targets_and_insets_and_the_desktop_shell() {
         }
     }
 }
+
+#[test]
+fn palette_fits_the_safe_area_above_the_keyboard_on_phone_and_landscape() {
+    for size in [(390.0, 780.0), (780.0, 360.0)] {
+        let (_vault, mut rt) = runtime(size);
+        rt.set_safe_area([24.0, 16.0, 24.0, 16.0]);
+        rt.set_keyboard_inset(220.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|s, _| s.open_palette());
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+
+        let card = rt.presented("palette").expect("palette card").0;
+        let safe_left = 16.0;
+        let safe_right = size.0 - 16.0;
+        let safe_top = 24.0;
+        let keyboard_top = size.1 - 220.0;
+        assert!(
+            card[0] >= safe_left - 0.5 && card[0] + card[2] <= safe_right + 0.5,
+            "palette stays inside the safe left/right at {size:?}: {card:?}"
+        );
+        assert!(
+            card[1] >= safe_top - 0.5 && card[1] + card[3] <= keyboard_top + 0.5,
+            "palette stays below the status bar and above the keyboard at {size:?}: {card:?}"
+        );
+
+        let search = rt.presented("palette-search").expect("search row").0;
+        let input = rt.presented("palette-input").expect("search input").0;
+        let scroll = rt.presented("palette-scroll").expect("results").0;
+        let footer = rt.presented("palette-footer").map(|p| p.0);
+        for (key, rect) in [
+            ("palette-search", Some(search)),
+            ("palette-input", Some(input)),
+            ("palette-scroll", Some(scroll)),
+            ("palette-footer", footer),
+        ] {
+            let Some(rect) = rect else { continue };
+            assert!(
+                rect[0] >= card[0] - 0.5
+                    && rect[0] + rect[2] <= card[0] + card[2] + 0.5
+                    && rect[1] >= card[1] - 0.5
+                    && rect[1] + rect[3] <= card[1] + card[3] + 0.5,
+                "{key} stays inside the palette card at {size:?}: {rect:?} in {card:?}"
+            );
+        }
+        assert!(
+            search[1] + search[3] <= scroll[1] + 0.5
+                && footer.is_none_or(|f| scroll[1] + scroll[3] <= f[1] + 0.5),
+            "search, results and footer keep their order at {size:?}: \
+             search {search:?} scroll {scroll:?} footer {footer:?}"
+        );
+        if let Some(footer) = footer {
+            assert!(
+                footer[1] + footer[3] <= keyboard_top + 0.5,
+                "the palette footer stays above the keyboard at {size:?}: {footer:?}"
+            );
+        }
+        assert!(
+            scroll[3] > 0.0,
+            "the results viewport gets the remaining height at {size:?}: {scroll:?}"
+        );
+
+        let mut visible_rows = 0;
+        for element in rt.elements() {
+            if element.exiting
+                || !element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("palette-item-"))
+            {
+                continue;
+            }
+            let visible = element.visible;
+            if visible[2] <= 0.01 || visible[3] <= 0.01 {
+                continue;
+            }
+            visible_rows += 1;
+            assert!(
+                visible[0] >= card[0] - 0.5
+                    && visible[0] + visible[2] <= card[0] + card[2] + 0.5
+                    && visible[1] >= card[1] - 0.5
+                    && visible[1] + visible[3] <= card[1] + card[3] + 0.5,
+                "a result row draws outside the palette card at {size:?}: \
+                 visible {visible:?} in {card:?}"
+            );
+        }
+        assert!(
+            visible_rows > 0,
+            "the palette still shows a result row at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn palette_keeps_its_desktop_centering_and_outside_dismissal() {
+    let (_vault, mut rt) = runtime((1180.0, 780.0));
+    rt.update(|s, _| s.open_palette());
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let card = rt.presented("palette").expect("palette card").0;
+    assert!(
+        (card[2] - 560.0).abs() <= 0.5,
+        "desktop palette keeps its 560 pt max width: {card:?}"
+    );
+    assert!(
+        ((card[0] + card[2] / 2.0) - 590.0).abs() <= 0.5
+            && ((card[1] + card[3] / 2.0) - 390.0).abs() <= 1.0,
+        "desktop palette stays centered in the window: {card:?}"
+    );
+    assert!(
+        card[1] >= -0.5
+            && card[1] + card[3] <= 780.5
+            && card[0] >= -0.5
+            && card[0] + card[2] <= 1180.5,
+        "desktop palette stays inside the window: {card:?}"
+    );
+
+    // A press on the full-window scrim outside the card still dismisses it.
+    rt.pointer_down(8.0, 8.0);
+    rt.pointer_up(8.0, 8.0);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        !rt.state.palette_open(),
+        "an outside press closes the palette"
+    );
+}
