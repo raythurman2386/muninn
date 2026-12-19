@@ -865,23 +865,6 @@ impl State {
         {
             return false;
         }
-        // Phone Board is view-only: keyboard nudges, Delete, tool letters and
-        // undo must not write the .excalidraw. Only camera keys survive.
-        if self.compact() {
-            match &e.key {
-                rune::Key::Left => self.pan_board(KEY_PAN, 0.0),
-                rune::Key::Right => self.pan_board(-KEY_PAN, 0.0),
-                rune::Key::Up => self.pan_board(0.0, KEY_PAN),
-                rune::Key::Down => self.pan_board(0.0, -KEY_PAN),
-                rune::Key::Text(t) if matches!(t.as_str(), "+" | "=") => self.zoom_board(KEY_ZOOM),
-                rune::Key::Text(t) if matches!(t.as_str(), "-" | "_") => {
-                    self.zoom_board(1.0 / KEY_ZOOM)
-                }
-                rune::Key::Text(t) if matches!(t.as_str(), "0" | "f" | "F") => self.fit_board(),
-                _ => return false,
-            }
-            return true;
-        }
         // Arrows move the selection (Shift: a bigger step); with nothing
         // selected they pan.
         let step = if e.mods.shift {
@@ -1354,7 +1337,8 @@ fn surface(s: &State, k: &Kit) -> El {
     };
     let heading = board_heading(s, k, title, detail, status);
     let heading = match s.board_open.as_ref().and_then(|open| open.conflict) {
-        Some(conflict) if !s.compact() => heading.child(conflict_bar(
+        Some(conflict) => heading.child(conflict_bar(
+            s,
             k,
             "board",
             conflict,
@@ -1364,7 +1348,6 @@ fn surface(s: &State, k: &Kit) -> El {
                 State::board_discard,
             ],
         )),
-        Some(_) => heading,
         None => heading,
     };
     let body = match s.board_open.as_ref() {
@@ -1618,13 +1601,6 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
         })
         .pointer_buttons([PointerButton::Primary])
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            // Phone Board is view-only: one-finger drag pans, and no drawing,
-            // moving, marquee or inline text edit can write the .excalidraw.
-            if s.compact() {
-                s.drag_board(d);
-                tx.live_only();
-                return;
-            }
             // #40 recheck B1: what this press changes (an edit, an editor
             // opened) reaches the recovery copy without more input.
             tx.wake_after(crate::board_safety::BOARD_EDIT_WAKE);
@@ -1654,10 +1630,6 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             }
         })
         .on_double_press_tx(|s: &mut State, tx: &mut Tx| {
-            if s.compact() {
-                s.fit_board();
-                return;
-            }
             // A double click while drawing is two clicks, and one on an
             // element selects it; only one on empty canvas fits.
             if s.board_tool.is_none() && s.board_selection().is_empty() {
@@ -1670,9 +1642,7 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             }
         })
         .child(world);
-    if !s.compact()
-        && let Some(editor) = crate::board_text::editor(s, open.cam.view())
-    {
+    if let Some(editor) = crate::board_text::editor(s, open.cam.view()) {
         canvas_el = canvas_el.child(editor);
     }
     if scene.bounds.is_none() {
@@ -1698,29 +1668,29 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
     if let Some(layer) = board_tools::preview(open, s.new_board_ink()) {
         canvas_el = canvas_el.child(layer);
     }
-    if !s.compact()
-        && let Some(layer) = crate::board_edit::overlay(open)
-    {
+    if let Some(layer) = crate::board_edit::overlay(open, s.touch_chrome()) {
         canvas_el = canvas_el.child(layer);
     }
-    if let Some(status) = board_link_status(s, k) {
-        canvas_el = canvas_el.child(status);
-    }
-    if !s.compact()
-        && let Some(prompt) = crate::board_note_link::prompt(s, k)
-    {
+    if let Some(prompt) = crate::board_note_link::prompt(s, k) {
         canvas_el = canvas_el.child(prompt);
     }
-    let canvas_el = if s.touch_chrome() && !s.compact() {
-        // A tablet wraps the touch-sized toolbar and palette as one column,
-        // so a wrapped toolbar pushes the palette down instead of under it.
+    let touch = s.touch_chrome();
+    if touch {
+        // Long press (Rune's touch secondary press) selects with finger slop.
+        canvas_el = canvas_el.on_secondary_press_local(|s: &mut State, p, _tx| {
+            s.board_long_press(p.x, p.y);
+        });
+    }
+    let canvas_el = if touch {
+        // A phone or tablet wraps the touch-sized toolbar and palette as one
+        // overlay column, so a wrapped toolbar pushes the palette down.
         let mut chrome = col()
             .key("board-chrome")
             .pin(Some(12.0), Some(12.0), None, None)
             .min_w(0.0)
             .max_w(canvas_chrome_width(s))
             .items_start()
-            .gap(s.spaced(6.0))
+            .gap(s.spaced(if s.compact() { 4.0 } else { 6.0 }))
             .child(board_tools::toolbar(s, k));
         if s.board_palette {
             chrome = chrome.child(crate::board_palette::panel(s, k));
@@ -1730,15 +1700,118 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
         canvas_el
             .child(board_tools::toolbar(s, k))
             // #69: the palette opens under the toolbar's colour button.
-            .child(if s.compact() {
-                el()
-            } else {
-                crate::board_palette::panel(s, k)
-            })
+            .child(crate::board_palette::panel(s, k))
     };
-    canvas_el
-        .child(board_controls(s, k))
-        .child(board_hint(s, k))
+    if touch {
+        let inset = if s.compact() { 8.0 } else { 12.0 };
+        let mut stack = col()
+            .key("board-bottom")
+            .pin(Some(inset), None, Some(inset), Some(12.0))
+            .min_w(0.0)
+            .gap(s.spaced(6.0));
+        if !s.board_palette
+            && let Some(status) = board_link_status(s, k)
+        {
+            stack = stack.child(status);
+        }
+        if let Some(done) = crate::board_text::done_button(s, k) {
+            stack = stack.child(row().w_full().min_w(0.0).justify_end().child(done));
+        } else if s.board_palette {
+            // The open palette owns the space above the controls; the hint
+            // and selection bar return as soon as it closes.
+        } else if let Some(actions) = selection_actions(s, k) {
+            stack = stack.child(actions);
+        } else {
+            stack = stack.child(board_hint(s, k));
+        }
+        stack = stack.child(board_controls(s, k));
+        canvas_el.child(stack)
+    } else {
+        let mut canvas_el = canvas_el;
+        if let Some(status) = board_link_status(s, k) {
+            canvas_el = canvas_el.child(status);
+        }
+        canvas_el
+            .child(board_controls(s, k))
+            .child(board_hint(s, k))
+    }
+}
+
+/// Height of the bottom controls bar: 48 pt controls plus padding on touch,
+/// the unchanged 30 pt desktop bar otherwise.
+pub(crate) fn controls_height(s: &State) -> f32 {
+    if s.touch_chrome() {
+        let pad = if s.compact() {
+            s.spaced(1.0)
+        } else {
+            s.spaced(3.0)
+        };
+        48.0 + 2.0 * pad
+    } else {
+        30.0
+    }
+}
+
+/// Touch selection actions: Edit text, Link note and Delete, each a 48 dp
+/// icon button named for assistive technology. Shown while something is
+/// selected on touch.
+fn selection_actions(s: &State, k: &Kit) -> Option<El> {
+    if !s.touch_chrome() || s.board_selection().is_empty() {
+        return None;
+    }
+    Some(
+        row()
+            .key("board-selection-actions")
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(6.0))
+            .radius(7.0)
+            .child(
+                control(
+                    k,
+                    &ic::EDIT,
+                    "board-selection-edit-text",
+                    TextKey::BoardEditText,
+                    48.0,
+                    0.0,
+                    |s, tx| {
+                        s.edit_selected_board_text();
+                        tx.blur();
+                    },
+                )
+                .fill(k.c.layer_01),
+            )
+            .child(
+                control(
+                    k,
+                    &ic::LINK,
+                    "board-selection-link-note",
+                    TextKey::BoardLinkTitle,
+                    48.0,
+                    0.0,
+                    |s, tx| {
+                        s.begin_board_note_link();
+                        tx.blur();
+                    },
+                )
+                .fill(k.c.layer_01),
+            )
+            .child(
+                control(
+                    k,
+                    &ic::TRASH,
+                    "board-selection-delete",
+                    TextKey::CommonDelete,
+                    48.0,
+                    0.0,
+                    |s, tx| {
+                        s.delete_board_selection();
+                        tx.blur();
+                    },
+                )
+                .fill(k.c.layer_01),
+            ),
+    )
 }
 
 fn board_controls(s: &State, k: &Kit) -> El {
@@ -1748,33 +1821,61 @@ fn board_controls(s: &State, k: &Kit) -> El {
     let target = if touch { 48.0 } else { 24.0 };
     let mut bar = row()
         .key("board-controls")
-        .pin(None, None, Some(12.0), Some(12.0))
-        .h(if compact {
-            52.0
-        } else if touch {
-            56.0
-        } else {
-            30.0
-        })
-        .padding(s.spaced(3.0))
-        .gap(s.spaced(if compact {
-            8.0
-        } else if touch {
-            6.0
-        } else {
-            2.0
-        }))
         .radius(7.0)
         .center_y()
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base);
+    if touch {
+        // The touch bottom bar lives in the canvas's bottom stack, so it
+        // pushes the hint and selection actions up rather than overlapping
+        // them; its five 48 pt controls fit a 320 dp phone.
+        bar = bar
+            .w_full()
+            .min_w(0.0)
+            .h(controls_height(s))
+            .padding(s.spaced(if compact { 1.0 } else { 3.0 }))
+            .gap(s.spaced(if compact { 1.0 } else { 6.0 }))
+            .flex_wrap()
+            .justify_end();
+        bar = bar
+            .child(control(
+                k,
+                &ic::RESET,
+                "board-undo",
+                TextKey::BoardUndo,
+                target,
+                0.0,
+                |s: &mut State, _| {
+                    s.undo_board();
+                },
+            ))
+            .child(control(
+                k,
+                &ic::RESET,
+                "board-redo",
+                TextKey::BoardRedo,
+                target,
+                std::f32::consts::PI,
+                |s: &mut State, _| {
+                    s.redo_board();
+                },
+            ));
+    } else {
+        // Desktop keeps its pinned 24 pt control shelf unchanged.
+        bar = bar
+            .pin(None, None, Some(12.0), Some(12.0))
+            .h(30.0)
+            .padding(s.spaced(3.0))
+            .gap(s.spaced(2.0));
+    }
     bar = bar.child(control(
         k,
         &ic::MINUS,
         "board-zoom-out",
         TextKey::BoardZoomOut,
         target,
-        |s: &mut State| {
+        0.0,
+        |s: &mut State, _| {
             s.zoom_board(1.0 / KEY_ZOOM);
         },
     ));
@@ -1793,23 +1894,22 @@ fn board_controls(s: &State, k: &Kit) -> El {
         "board-zoom-in",
         TextKey::BoardZoomIn,
         target,
-        |s: &mut State| {
+        0.0,
+        |s: &mut State, _| {
             s.zoom_board(KEY_ZOOM);
         },
     ));
-    if !compact {
-        // On a phone the labelled 48 pt Fit button in the tool shelf owns
-        // this action; a second `board-fit` key would be ambiguous to AT.
-        bar = bar.child(control(
-            k,
-            &ic::EXPAND,
-            "board-fit",
-            TextKey::HelpBoardFitTheDrawing,
-            target,
-            |s: &mut State| s.fit_board(),
-        ));
-    }
-    bar
+    // A second `board-fit` key would be ambiguous to AT: this is the one Fit
+    // control on touch and the desktop control shelf alike.
+    bar.child(control(
+        k,
+        &ic::EXPAND,
+        "board-fit",
+        TextKey::HelpBoardFitTheDrawing,
+        target,
+        0.0,
+        |s: &mut State, _| s.fit_board(),
+    ))
 }
 
 fn control(
@@ -1818,7 +1918,8 @@ fn control(
     key: &str,
     label: TextKey,
     target: f32,
-    press: impl Fn(&mut State) + 'static,
+    turn: f32,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     row()
         .key(key)
@@ -1834,23 +1935,27 @@ fn control(
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.text_accent)
         .press_on_return()
-        .on_press(press)
-        .child(icon(glyph, if target >= 44.0 { 18.0 } else { 12.0 }).color(k.c.icon_muted))
+        .on_press_tx(press)
+        .child(
+            icon(glyph, if target >= 44.0 { 18.0 } else { 12.0 })
+                .color(k.c.icon_muted)
+                .icon_rotation(turn),
+        )
 }
 
-/// #73: with a linked element selected, the hint above the canvas names the
-/// note and how to open it. It sits above `board_hint` and leaves when the
-/// selection has no note link.
+/// #73: with a linked element selected, the hint names the note and how to
+/// open it. On touch it sits in the bottom stack; on desktop it stays pinned
+/// above the canvas hint.
 fn board_link_status(s: &State, k: &Kit) -> Option<El> {
     let label = s.board_selected_note_label()?;
     let status = text(linked_note_hint(&label))
         .key("board-link-status")
         .font(crate::view::caption(k))
         .color(k.c.text_accent);
-    if s.compact() {
+    if s.touch_chrome() {
         return Some(
             col()
-                .pin(Some(12.0), None, Some(12.0), Some(44.0))
+                .w_full()
                 .min_w(0.0)
                 .px(s.spaced(9.0))
                 .py(s.spaced(4.0))
@@ -1861,12 +1966,7 @@ fn board_link_status(s: &State, k: &Kit) -> Option<El> {
     }
     Some(
         row()
-            .pin(
-                Some(12.0),
-                None,
-                None,
-                Some(if s.touch_chrome() { 106.0 } else { 44.0 }),
-            )
+            .pin(Some(12.0), None, None, Some(44.0))
             .h(26.0)
             .px(s.spaced(9.0))
             .radius(6.0)
@@ -1883,37 +1983,34 @@ fn board_hint(s: &State, k: &Kit) -> El {
     // Keyed, as the toolbar is: a selection outline or a drawing preview
     // added before it in the canvas would otherwise give it a new place in
     // the tree, and it slid in again from the corner (Raymond's report).
-    if s.compact() {
-        // The full shortcut strip is far wider than a phone, so compact gets
-        // one sentence. It sits above the zoom bar, not under it (both were
-        // pinned to the same bottom corner and the chip painted over the
-        // controls).
-        let compact_hint = text(t(TextKey::BoardPageHintCompact))
-            .font(crate::view::caption(k))
-            .color(k.c.text_faint);
-        return col()
-            .key("board-hint")
-            .pin(Some(12.0), None, Some(12.0), Some(72.0))
-            .min_w(0.0)
-            .px(s.spaced(9.0))
-            .py(s.spaced(4.0))
-            .radius(6.0)
-            .fill(k.alpha(k.c.bg_deep, 0.78))
-            .child(compact_hint.wrap_anywhere().w_full().min_w(0.0));
-    }
     if s.touch_chrome() {
-        // A touch tablet keeps the full shortcut sentence but wraps it above
-        // the 56 pt zoom bar instead of clipping past the canvas edge.
-        return col()
-            .key("board-hint")
-            .pin(Some(12.0), None, None, Some(76.0))
-            .max_w(canvas_chrome_width(s))
-            .min_w(0.0)
-            .px(s.spaced(9.0))
-            .py(s.spaced(4.0))
-            .radius(6.0)
-            .fill(k.alpha(k.c.bg_deep, 0.78))
-            .child(hint.wrap().w_full().min_w(0.0));
+        // The full shortcut strip is far wider than a phone, so compact gets
+        // one sentence; touch tablets keep the full strip wrapped. The bottom
+        // stack places it above the controls, never under them.
+        return if s.compact() {
+            let compact_hint = text(t(TextKey::BoardPageHintCompact))
+                .font(crate::view::caption(k))
+                .color(k.c.text_faint);
+            col()
+                .key("board-hint")
+                .w_full()
+                .min_w(0.0)
+                .px(s.spaced(9.0))
+                .py(s.spaced(4.0))
+                .radius(6.0)
+                .fill(k.alpha(k.c.bg_deep, 0.78))
+                .child(compact_hint.wrap_anywhere().w_full().min_w(0.0))
+        } else {
+            col()
+                .key("board-hint")
+                .w_full()
+                .min_w(0.0)
+                .px(s.spaced(9.0))
+                .py(s.spaced(4.0))
+                .radius(6.0)
+                .fill(k.alpha(k.c.bg_deep, 0.78))
+                .child(hint.wrap().w_full().min_w(0.0))
+        };
     }
     row()
         .key("board-hint")

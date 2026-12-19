@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
+use muninn_i18n::{Key as TextKey, t};
 use muninn_ui::{Mode, Settings, State, on_key, poll, view};
 use rune::{Env, Runtime};
 
@@ -204,10 +205,11 @@ fn board_heading_and_canvas_hint_wrap_instead_of_truncating() {
             s.open_board_at(path);
         });
         settle(&mut rt);
+        let compact_hint = t(TextKey::BoardPageHintCompact);
         let hint = rt
             .elements()
             .into_iter()
-            .find(|e| e.text.as_deref().is_some_and(|t| t.contains("Drag to pan")))
+            .find(|e| e.text.as_deref().is_some_and(|text| text == compact_hint))
             .unwrap_or_else(|| panic!("missing the canvas hint at {size:?}"));
         assert!(
             hint.rect[0] >= -1.0 && right(hint.rect) <= VIEWPORT + 1.0,

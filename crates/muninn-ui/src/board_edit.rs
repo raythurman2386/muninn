@@ -55,6 +55,14 @@ pub(crate) const CLICK_TRAVEL: f32 = 2.0;
 const OUTLINE_GAP: f32 = 4.0;
 /// Handle side, in screen points.
 const HANDLE: f32 = 8.0;
+/// Finger-sized handle side on touch chrome.
+const TOUCH_HANDLE: f32 = 24.0;
+/// Long-press hit slop, in screen points: generous enough for a finger.
+const LONG_PRESS_SLOP: f32 = 24.0;
+
+fn handle_size(touch: bool) -> f32 {
+    if touch { TOUCH_HANDLE } else { HANDLE }
+}
 
 /// A pointer gesture on the canvas with no drawing tool.
 #[derive(Clone, Debug)]
@@ -248,10 +256,40 @@ impl State {
         true
     }
 
+    /// A long press (touch secondary press) on the canvas: select the element
+    /// under the press point with a finger-sized slop, or clear the selection
+    /// on empty canvas. The picked tool or hand is dropped so the selection
+    /// and its action bar own the next gesture.
+    pub fn board_long_press(&mut self, x: f32, y: f32) -> bool {
+        let Some(open) = &self.board_open else {
+            return false;
+        };
+        let Some(model) = &open.model else {
+            return false;
+        };
+        let view = open.cam.view();
+        let at = scene_at(view, x, y);
+        let tol = f64::from(LONG_PRESS_SLOP / view.zoom.max(f32::MIN_POSITIVE));
+        let group = model
+            .hit_test(at, tol)
+            .map(|s| model.with_groups(std::slice::from_ref(&s.id)))
+            .unwrap_or_default();
+        self.board_tool = None;
+        self.board_hand = false;
+        self.board_palette = false;
+        if let Some(open) = &mut self.board_open {
+            open.draft = None;
+            open.edit.gesture = None;
+            open.edit.selection = group;
+        }
+        true
+    }
+
     /// One phase of a drag on the canvas with no drawing tool: select,
     /// move or marquee. With `command` held (⌘ / Ctrl), a press on a linked
     /// element opens its note instead (#73); a press without it only selects.
     pub(crate) fn edit_board(&mut self, d: &Drag, shift: bool, command: bool) {
+        let touch = self.touch_chrome();
         let Some(open) = &mut self.board_open else {
             return;
         };
@@ -324,7 +362,7 @@ impl State {
                     });
                 if !shift
                     && !on_selected
-                    && on_handle(model, &open.edit.selection, view, [d.x, d.y])
+                    && on_handle(model, &open.edit.selection, view, [d.x, d.y], touch)
                 {
                     open.edit.gesture = None;
                     return;
@@ -459,6 +497,7 @@ fn on_handle(
     sel: &[String],
     view: crate::BoardView,
     p: [f32; 2],
+    touch: bool,
 ) -> bool {
     if sel.is_empty() {
         return false;
@@ -466,7 +505,7 @@ fn on_handle(
     let Some(r) = selection_box(model, sel, view) else {
         return false;
     };
-    let reach = HANDLE / 2.0 + 2.0;
+    let reach = handle_size(touch) / 2.0 + 2.0;
     handle_centres(r)
         .iter()
         .any(|h| (p[0] - h[0]).abs() <= reach && (p[1] - h[1]).abs() <= reach)
@@ -474,10 +513,11 @@ fn on_handle(
 
 /// The selection outlines, handles and marquee over the canvas, in canvas
 /// points; `None` when there is nothing to draw.
-pub(crate) fn overlay(open: &OpenBoard) -> Option<rune::El> {
+pub(crate) fn overlay(open: &OpenBoard, touch: bool) -> Option<rune::El> {
     let model = open.model.as_ref()?;
     let view = open.cam.view();
     let ink = rune::color::hex(SELECTION).unwrap_or(Color::TRANSPARENT);
+    let handle = handle_size(touch);
     let mut shape = Shape::new();
     let screen = |b: [f64; 4]| -> [f32; 4] {
         let a = view.screen([b[0] as f32, b[1] as f32]);
@@ -509,7 +549,7 @@ pub(crate) fn overlay(open: &OpenBoard) -> Option<rune::El> {
             shape = boxed(shape, r, 1.0);
         }
         for [hx, hy] in handle_centres(r) {
-            let h = HANDLE / 2.0;
+            let h = handle / 2.0;
             let sq = vec![
                 [hx - h, hy - h],
                 [hx + h, hy - h],
@@ -561,10 +601,6 @@ pub(crate) fn board_command(s: &mut State, e: &rune::KeyEvent) -> bool {
     // #73: ⌘Enter opens the selected element's linked note.
     if e.key == rune::Key::Enter {
         return s.open_board_note_link();
-    }
-    // Phone Board is view-only: the editing chords must not be reachable.
-    if s.compact() {
-        return false;
     }
     let rune::Key::Command(c) = &e.key else {
         return false;

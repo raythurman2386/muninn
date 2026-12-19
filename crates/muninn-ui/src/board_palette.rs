@@ -249,11 +249,13 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
         return rune::el();
     }
     let touch = s.touch_chrome();
-    let overlay = touch && !s.compact();
+    let overlay = touch;
+    let compact = s.compact();
+    let panel_pad = s.spaced(if compact { 1.0 } else { 4.0 });
     let mut panel = col()
         .key("board-palette")
-        .padding(s.spaced(4.0))
-        .gap(s.spaced(3.0))
+        .padding(panel_pad)
+        .gap(s.spaced(if compact { 1.0 } else { 3.0 }))
         .radius(8.0)
         // Opaque on purpose (#72): at 98% a white or near-black board paper
         // tints the panel enough to drop the faint labels under 4.5:1, and
@@ -272,10 +274,10 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
             42.0 * scale
         };
         let gap = s.spaced(4.0);
-        let pad = s.spaced(4.0);
+        let pad = panel_pad;
         let natural = 2.0 * pad + label_w + 8.0 * 48.0 + 8.0 * gap;
         let width = crate::board_view::canvas_chrome_width(s).min(natural);
-        panel = panel.w(width).max_w(width);
+        panel = panel.w(width).max_w(width).min_w(0.0);
     } else {
         panel = panel.pin(
             Some(12.0),
@@ -298,8 +300,38 @@ fn swatch_row(s: &State, k: &Kit, kind: Kind) -> El {
     } else {
         42.0 * scale
     };
+    // On a phone the label sits above the swatches and the row wraps its 48
+    // pt swatches across the panel width instead of holding a label column.
+    if s.compact() {
+        let mut swatches = row().w_full().min_w(0.0).gap(s.spaced(1.0)).flex_wrap();
+        for swatch in kind.swatches() {
+            swatches = swatches.child(swatch_button(
+                s,
+                k,
+                kind,
+                *swatch,
+                kind.chosen(s) == swatch.hex,
+            ));
+        }
+        return col()
+            .key(format!("board-{}-row", kind.key()))
+            .w_full()
+            .min_w(0.0)
+            .gap(0.0)
+            .child(
+                text(kind.label())
+                    .font(crate::view::caption(k))
+                    .color(k.c.text_faint)
+                    .wrap_anywhere()
+                    .w_full()
+                    .min_w(0.0),
+            )
+            .child(swatches);
+    }
     let mut line = row()
         .key(format!("board-{}-row", kind.key()))
+        .w_full()
+        .min_w(0.0)
         .gap(s.spaced(if touch { 4.0 } else { 3.0 }))
         .center_y()
         .flex_wrap()

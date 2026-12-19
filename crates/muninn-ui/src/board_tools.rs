@@ -42,7 +42,7 @@ use std::path::Path;
 
 use muninn_core::{Board, IdSource, Ink, ShapeKind, VaultStore};
 use muninn_i18n::{Key as TextKey, t};
-use rune::{Color, Cursor, Drag, El, Icon, Phase, Shape, Tx, canvas, icon, row, text};
+use rune::{Color, Cursor, Drag, El, Icon, Phase, Shape, Tx, canvas, icon, row};
 use rune_kit::Kit;
 
 use crate::board_scene::paint_item;
@@ -496,12 +496,10 @@ pub(crate) fn draft_shape(draft: &Draft, view: BoardView, ink: Ink<'_>, paper: C
 }
 
 /// How tall the top-left toolbar is this frame: one fixed 36 pt row on
-/// desktop, the compact shelf on a phone, and wrapped 48 pt rows on a touch
-/// tablet. Other pinned canvas chrome uses it to sit below the toolbar.
+/// desktop, or the wrapped 48 pt rows the touch toolbar takes across the
+/// phone and tablet widths. Other pinned canvas chrome uses it to sit below
+/// the toolbar.
 pub(crate) fn toolbar_height(s: &State) -> f32 {
-    if s.compact() {
-        return 56.0;
-    }
     if !s.touch_chrome() {
         // The desktop toolbar keeps its 36 pt floor, but its 3 pt inner
         // padding follows density, so Spacious is 38 pt overall. Pinned
@@ -519,55 +517,7 @@ pub(crate) fn toolbar_height(s: &State) -> f32 {
 
 /// The toolbar pinned in the canvas's top-left corner.
 pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
-    // Phone Board is view-only. A short shelf of large pan/fit controls
-    // replaces the ten small editing tools; the canvas itself ignores edit
-    // gestures at this width, so no .excalidraw write can start here.
-    if s.compact() {
-        return row()
-            .key("board-toolbar")
-            .role("toolbar")
-            .label(t(TextKey::BoardToolToolbar))
-            .pin(Some(12.0), Some(12.0), None, None)
-            .h(56.0)
-            .padding(s.spaced(4.0))
-            .gap(s.spaced(8.0))
-            .radius(8.0)
-            .center_y()
-            .fill(k.alpha(k.c.layer_02, 0.96))
-            .border(1.0, k.c.border_base)
-            .child(tool_button(k, true, &HAND, "hand", None, 48.0).on_press_tx(
-                |s: &mut State, tx: &mut Tx| {
-                    s.board_hand = true;
-                    tx.blur();
-                },
-            ))
-            .child(
-                row()
-                    .key("board-fit")
-                    .size(48.0, 48.0)
-                    .center()
-                    .radius(8.0)
-                    .fill(k.c.layer_01)
-                    .press(k.c.pressed)
-                    .role("button")
-                    .label(t(TextKey::GraphActionFit))
-                    .help(t(TextKey::GraphActionFit))
-                    .focusable(true)
-                    .focus_ring(2.0, 1.0, k.c.text_accent)
-                    .press_on_return()
-                    .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                        s.fit_board();
-                        tx.blur();
-                    })
-                    .child(
-                        text(t(TextKey::GraphActionFit))
-                            .font(k.ty.small_medium)
-                            .color(k.c.text_base),
-                    ),
-            );
-    }
     let touch = s.touch_chrome();
-    let overlay = touch && !s.compact();
     let target = if touch { 48.0 } else { 30.0 };
     let mut bar = row()
         .key("board-toolbar")
@@ -582,9 +532,9 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
         .center_y()
         .fill(k.alpha(k.c.layer_02, 0.96))
         .border(1.0, k.c.border_base);
-    if overlay {
-        // Tablets wrap the eleven 48 pt tools onto rows instead of painting
-        // past a narrow main column; the overlay column positions the pill.
+    if touch {
+        // Phones and tablets wrap the eleven 48 pt tools onto rows instead of
+        // painting past the canvas; the overlay column positions the pill.
         let width = crate::board_view::canvas_chrome_width(s).min(542.0);
         bar = bar.w(width).max_w(width).flex_wrap();
     } else {
