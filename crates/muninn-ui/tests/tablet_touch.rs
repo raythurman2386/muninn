@@ -452,6 +452,8 @@ fn touch_tablet_board_tools_swatches_and_zoom_are_touch_sized() {
             "board-tool-freedraw",
             "board-tool-text",
             "board-palette-toggle",
+            "board-undo",
+            "board-redo",
             "board-zoom-out",
             "board-zoom-in",
             "board-fit",
@@ -484,6 +486,37 @@ fn touch_tablet_board_tools_swatches_and_zoom_are_touch_sized() {
         ] {
             assert_touch(&rt, key);
         }
+    }
+}
+
+#[test]
+fn touch_tablet_board_selection_actions_and_text_done_are_touch_sized() {
+    for size in TABLETS {
+        let (vault, mut rt) = runtime(size, true, "board-actions");
+        open_board(&mut rt, &vault);
+        rt.update(|s, _| {
+            s.set_board_selection(vec!["text-ink".to_owned()]);
+        });
+        frames(&mut rt, 4);
+        assert!(rt.find("board-selection-actions").is_some());
+        for key in [
+            "board-selection-edit-text",
+            "board-selection-link-note",
+            "board-selection-delete",
+        ] {
+            assert_touch(&rt, key);
+            assert_in_window(&rt, key, size);
+        }
+        touch_tap(&mut rt, "board-selection-edit-text");
+        frames(&mut rt, 4);
+        assert!(rt.find("board-text-editor").is_some());
+        assert_touch(&rt, "board-text-done");
+        assert_in_window(&rt, "board-text-done", size);
+        rt.update(|s, _| {
+            s.commit_board_text();
+        });
+        frames(&mut rt, 2);
+        assert!(rt.find("board-text-done").is_none());
     }
 }
 
@@ -696,9 +729,39 @@ fn phone_compact_shell_stays_unchanged_with_touch_controls() {
         open_board(&mut rt, &vault);
         assert!(rt.find("board-tool-hand").is_some());
         assert!(
-            rt.find("board-tool-rectangle").is_none(),
-            "the phone Board stays view-only"
+            rt.find("board-tool-rectangle").is_some(),
+            "the phone Board is touch-editable"
         );
+        for key in [
+            "board-tool-hand",
+            "board-tool-select",
+            "board-tool-link-note",
+            "board-tool-rectangle",
+            "board-tool-diamond",
+            "board-tool-ellipse",
+            "board-tool-arrow",
+            "board-tool-line",
+            "board-tool-freedraw",
+            "board-tool-text",
+            "board-palette-toggle",
+            "board-undo",
+            "board-redo",
+            "board-zoom-out",
+            "board-zoom-in",
+            "board-fit",
+        ] {
+            assert_touch(&rt, key);
+        }
+        touch_tap(&mut rt, "board-palette-toggle");
+        assert!(rt.find("board-palette").is_some());
+        for key in [
+            "board-stroke-black",
+            "board-stroke-purple",
+            "board-fill-transparent",
+            "board-fill-blue",
+        ] {
+            assert_touch(&rt, key);
+        }
     }
 }
 

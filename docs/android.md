@@ -8,12 +8,13 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
 
 ## What is in this slice
 
-- The shared UI at a 360 dp floor: compact navigation, view-only Board, and
-  Rune's safe-area/keyboard insets. Touch tablets (600 dp and wider and at
-  least 480 dp tall) keep the desktop sidebar and topbar, but take 48 dp touch
-  chrome: a visible 48 dp command-palette entry in the topbar, 48 dp palette
-  rows reaching Insert date and time and Vault index, and touch-sized topbar,
-  mode switch, Board, Graph, Kanban, vault index and Settings controls. Narrow,
+- The shared UI at a 360 dp floor: compact navigation, touch-first Board
+  editing, and Rune's safe-area/keyboard insets. Touch tablets (600 dp and
+  wider and at least 480 dp tall) keep the desktop sidebar and topbar, but take
+  48 dp touch chrome: a visible 48 dp command-palette entry in the topbar,
+  48 dp palette rows reaching Insert date and time and Vault index, and
+  touch-sized topbar, mode switch, Board, Graph, Kanban, vault index and
+  Settings controls. Narrow,
   200 percent text and sidebar-open touch layouts wrap instead of clipping,
   and keyboard focus and Enter activation work on the active-vault control,
   vault picker rows, Back/Forward and Board/Kanban controls. Short touch
@@ -54,6 +55,28 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   against `SHA256SUMS`. `--bundle` builds both ABIs into one signed `.aab`;
   the Play listing requires the persistent upload key, while APKs and CI
   bundles signed with an ephemeral key remain internal-only paths.
+
+## Board on phones and touch tablets
+
+The shared Board editor is touch-first at phone and tablet widths without
+changing desktop keyboard/mouse controls. On touch chrome:
+
+- The canvas toolbar wraps all eleven 48 dp tools (hand, select, link note, the
+  seven shape/freehand/text tools and the palette toggle) across the canvas
+  width. The palette opens under it in the same overlay column with 48 dp
+  swatches that wrap to the available width.
+- Bottom controls offer Undo, Redo, zoom out, zoom in and Fit at 48 dp; the
+  compact hint sits above them. A selection shows an action bar with Edit text,
+  Link note and Delete, also 48 dp, without overlapping the controls or hint.
+- Text placement and editing mount the in-canvas editor on phones with a 48 dp
+  Done button above the bottom controls that commits the text and drops the
+  keyboard; the editor keeps its existing Escape and click-away commits.
+- Selection handles are finger-sized (24 pt on touch, 8 pt on desktop), and a
+  long press (Rune's secondary press) selects the element under the finger with
+  a generous slop. Touching empty canvas, Escape or another tool clears it.
+- Every edit marks the board unsaved through the existing record/history path,
+  so recovery copies, autosave, the disk guards and explicit save behave as on
+  desktop. Boards that are empty or could not be read still refuse edits.
 
 ## Vaults on Android
 
@@ -877,7 +900,8 @@ fail-closed path.
   sync, OneDrive is import/export), and cross-app locking. Biometrics and
   background sync remain deferred, and export/import still use the single-file
   SAF pickers.
-- The app-private vault and the view-only phone Board are unchanged.
+- The app-private vault is unchanged; the phone Board now edits through the
+  shared touch controls (see **Board on phones and touch tablets**).
 
 ## Vault choice on Android (decision, 2026-12-13)
 

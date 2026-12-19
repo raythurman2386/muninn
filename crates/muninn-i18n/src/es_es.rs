@@ -645,9 +645,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardPageHint => {
             "Clic/arrastrar seleccionar · Del eliminar · ⌘Z deshacer · R D O A L P dibujar · H desplazar · ⌘L vincular nota · ⌘S guardar · 0 ajustar"
         }
-        Key::BoardPageHintCompact => "Arrastra para desplazar · doble toque para ajustar",
+        Key::BoardPageHintCompact => {
+            "Elige una herramienta para dibujar · arrastra para seleccionar o mover · mano desplaza la vista · doble toque para ajustar"
+        }
         Key::BoardZoomIn => "Acercar",
         Key::BoardZoomOut => "Alejar",
+        Key::BoardUndo => "Deshacer",
+        Key::BoardRedo => "Rehacer",
+        Key::BoardEditText => "Editar texto",
+        Key::BoardDone => "Listo",
         Key::BoardPagePickerLabel => "Elegir un tablero",
         Key::BoardPagePickerHelp => "Abrir la lista de tableros",
         Key::BoardPagePickerMenu => "Tableros",

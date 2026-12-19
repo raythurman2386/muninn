@@ -2,6 +2,8 @@
 
 **Status:** the staged work has landed through 0.17.2: the Rune pin, installable PWA, native Android host, Drive sync and AAB release are done. Remaining parity gates are tracked in `06-parity-status.md` and issue #358. Compiled **2026-12-03** from the four research docs in this directory (`01`–`04`) and a ripwire task/seam map of the workspace. This document is kept for decision provenance, not as a current task list.
 
+**Superseded on one point (2026-12-19, #481):** the view-only phone Board exception in this plan was replaced by touch-first Board editing using the shared touch chrome (wrapped toolbar, palette, selection actions, text Done, finger-size handles and long press). The plan below is kept as decision provenance.
+
 **Interpretation of "full parity unless otherwise noted":** all five core surfaces on phone (Board view-only per the explicit exception), all 16 comfort criteria in `04` as launch gates — including TalkBack and the 360 dp floor — Android only, no iOS. Sync provider priority: Drive required, Tailscale desirable, GitHub optional; Drive-only is the fallback if the other two blow the scope. Correct this reading if it is wrong.
 
 ## Decisions applied

@@ -10,7 +10,7 @@ needs a device or a further slice. It is a status document, not a promise.
 | #359 | `mobile/00-research` | Five research docs and the staged plan |
 | #360 | `mobile/01-rune-upgrade` | Rune `f3e914e`, re-vendored patches, three upgrade regressions fixed |
 | #361 | `mobile/02-phone-shell` | Compact shell below 600 pt: drawer, bottom bar, responsive padding |
-| #362 | `mobile/03-touch-targets` | Phone Board is view-only; large pan/fit controls; no file writes |
+| #362 | `mobile/03-touch-targets` | Phone Board was view-only; large pan/fit controls; no file writes (superseded by #481) |
 | #363 | `mobile/04-visible-actions` | Note/folder overflow buttons; safe-area and keyboard insets |
 | #364 | `mobile/05-pwa` | Installable offline PWA; app-shell service worker; eviction notice |
 | #365 | `mobile/06-android-host` | Native `cdylib` host, app-private vault, Kotlin host, APK build script |
@@ -28,7 +28,7 @@ keeps the original branch numbers so the individual slices remain traceable.
 | ID | Criterion | Status |
 |---|---|---|
 | C1 | One-handed reach of destinations | Bottom bar landed; needs thumb-reach review on device |
-| C2 | ≥48 dp targets | 48 dp targets cover the bottom bar, drawer, topbar, mode switch, command-palette entry and rows, active-vault control, vault index, Board, Graph, Kanban and Settings controls on phones and touch tablets (600 dp and wider, at least 480 dp tall), with headless tests for those lists; not every remaining page control has an automated 48 dp assertion and the on-device Accessibility Scanner pass is still pending. Non-touch desktop pointer chrome is unchanged |
+| C2 | ≥48 dp targets | 48 dp targets cover the bottom bar, drawer, topbar, mode switch, command-palette entry and rows, active-vault control, vault index, Board (toolbar, palette swatches, bottom controls, selection action bar and text Done), Graph, Kanban and Settings controls on phones and touch tablets (600 dp and wider, at least 480 dp tall), with headless tests for those lists; not every remaining page control has an automated 48 dp assertion and the on-device Accessibility Scanner pass is still pending. Non-touch desktop pointer chrome is unchanged |
 | C3 | No hover-only actions | Note/folder menus reachable by overflow; graph/kanban hover states still need a tap equivalent |
 | C4 | IME never covers focused field | Insets wired into root/main; needs device verification with a real soft keyboard |
 | C5 | No horizontal scrolling | Editor/reader padding and completion/palette widths landed; Kanban lanes still scroll horizontally by design |
@@ -98,8 +98,9 @@ Remaining manual prerequisites:
 
 The real-account walkthrough is now verified end to end: Connect returned a
 token through Play services and Sync now brought the local vault's files into
-the phone's app-private vault through Drive appdata. The app-private vault and
-view-only phone Board are unchanged; this closes the sync gap.
+the phone's app-private vault through Drive appdata. The app-private vault is
+unchanged; this closes the sync gap. (The phone Board's old view-only
+restriction was later replaced by #481 below.)
 
 ## Android App Bundle (2026-12-08)
 
@@ -124,6 +125,20 @@ generated split APKs with the arm64 native library stored uncompressed and
 16 KB aligned (`android:extractNativeLibs="false"`). The Play Console upload
 itself is not exercised here; the upload key's first-use lock-in is a manual
 step.
+
+## Board touch editing (2026-12-19, #481)
+
+Phone Board is no longer view-only; phones and touch tablets share the wrapped
+48 dp toolbar (hand, select, link note, all seven drawing tools, palette
+toggle), palette panel under it with 48 dp wrapping swatches, and bottom
+controls for Undo, Redo, zoom out, zoom in and Fit. A selection shows Edit text,
+Link note and Delete actions, the in-canvas text editor has a 48 dp Done button
+above the bottom controls, selection handles grow to 24 pt on touch, and long
+press selects with finger slop. Edits go through the existing record, autosave,
+recovery and disk-guard paths. Headless coverage lives in
+`crates/muninn-ui/tests/phone_board.rs` and `tablet_touch.rs`; desktop
+keyboard/mouse controls are unchanged. On-device TalkBack/IME verification
+remains part of the mobile checklist.
 
 ## Verification commands
 

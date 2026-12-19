@@ -567,9 +567,15 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardPageHint => {
             "Click/drag select · Del delete · ⌘Z undo · R D O A L P draw · H pan · ⌘L link note · ⌘S save · 0 fit"
         }
-        Key::BoardPageHintCompact => "Drag to pan · double-tap to fit",
+        Key::BoardPageHintCompact => {
+            "Pick a tool to draw · drag to select or move · hand tool pans · double-tap to fit"
+        }
         Key::BoardZoomIn => "Zoom in",
         Key::BoardZoomOut => "Zoom out",
+        Key::BoardUndo => "Undo",
+        Key::BoardRedo => "Redo",
+        Key::BoardEditText => "Edit text",
+        Key::BoardDone => "Done",
         Key::BoardPagePickerLabel => "Choose a board",
         Key::BoardPagePickerHelp => "Open the board list",
         Key::BoardPagePickerMenu => "Boards",

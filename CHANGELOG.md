@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Touch Board editing on phones and tablets:** phones now mount the same wrapped 48 dp Board toolbar as touch tablets (hand, select, link note, seven shape/freehand/text tools and palette), the palette panel under it with wrapping 48 dp swatches, and 48 dp Undo, Redo, zoom and Fit controls. Selecting an element shows Edit text, Link note and Delete actions; the in-canvas text editor gains a 48 dp Done button that commits and drops the keyboard; touch selection handles are 24 pt and long press selects with finger slop. Edits use the existing record, autosave, recovery and save guards; desktop keyboard/mouse chrome is unchanged. New Undo, Redo, Edit text and Done labels plus the compact Board hint are translated in all five locales (#481).
+
 ### Fixed
 
 - **Android SAF folder-vault boards:** switching to or restoring a folder vault registers its store for document reads, so boards list with counts and open instead of reporting `Could not read` (#498).

@@ -247,6 +247,35 @@ fn ids_are_unique_and_dotted() {
     }
 }
 
+/// #481: the touch Board's action labels and compact hint are present in
+/// every shipped language and never use an em dash.
+#[test]
+fn board_touch_action_copy_is_present_in_every_language() {
+    for &lang in Lang::SHIPPED {
+        for key in [
+            Key::BoardUndo,
+            Key::BoardRedo,
+            Key::BoardEditText,
+            Key::BoardDone,
+            Key::BoardPageHintCompact,
+        ] {
+            let text = t_in(lang, key);
+            assert!(
+                !text.trim().is_empty(),
+                "{} has no text in {}",
+                key.id(),
+                lang.tag()
+            );
+            assert!(
+                !text.contains('\u{2014}'),
+                "{} in {} uses an em dash",
+                key.id(),
+                lang.tag()
+            );
+        }
+    }
+}
+
 #[test]
 fn the_help_groups_are_seven_and_distinct() {
     let groups: Vec<&str> = Key::ALL

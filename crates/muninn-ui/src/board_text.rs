@@ -38,7 +38,9 @@
 //!   keeps its `fontSize`, drawn and edited within the s3 clamp.
 
 use muninn_core::{DEFAULT_BACKGROUND, Ink, ShapeKind, TEXT_FONT_SIZE, TEXT_LINE_HEIGHT};
-use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, text_input};
+use muninn_i18n::{Key as TextKey, t};
+use rune::{Cursor, El, Key, KeyEvent, TextEdit, TextStyle, Tx, row, text, text_input};
+use rune_kit::Kit;
 
 use crate::State;
 use crate::board_scene::{MAX_FONT_SIZE, MAX_SCREEN_FONT, MIN_FONT_SIZE};
@@ -248,6 +250,13 @@ impl State {
         true
     }
 
+    /// A touch selection action: edit the selected text element, edit a
+    /// shape's bound label, or give a container shape a new label. A no-op
+    /// (`false`) when the selection cannot be edited as text.
+    pub fn edit_selected_board_text(&mut self) -> bool {
+        self.board_double_press(false)
+    }
+
     /// A double click with one element selected: a text element is edited,
     /// a shape with a bound label (the box, or the label itself, which
     /// selects its box) edits that label, and a shape with none is given one,
@@ -375,12 +384,34 @@ pub(crate) fn editor(s: &State, view: crate::BoardView) -> Option<El> {
         line_height: fs * t.line_height as f32,
         ..TextStyle::new(fs, 400.0)
     };
+    let touch = s.touch_chrome();
+    let mut width = size[0] as f32 * zoom + fs;
+    let mut px = p[0];
+    let mut py = p[1];
+    let mut height = fs * t.line_height as f32;
+    if touch {
+        width = width.max(48.0);
+        height = height.max(48.0);
+        let canvas = s.board_open.as_ref().map_or([0.0, 0.0], |o| o.canvas);
+        if canvas[0] > 24.0 {
+            width = width.min((canvas[0] - 24.0).max(48.0));
+            px = px.clamp(12.0, (canvas[0] - width - 12.0).max(12.0));
+        }
+        if canvas[1] > 24.0 {
+            // Leave the Done row and the bottom controls clear below the field.
+            let reserve =
+                12.0 + crate::board_view::controls_height(s) + s.spaced(6.0) + 48.0 + s.spaced(6.0);
+            let max_y = (canvas[1] - reserve - height).max(12.0);
+            let top = (12.0 + crate::board_tools::toolbar_height(s) + 8.0).min(max_y);
+            py = py.clamp(top, max_y);
+        }
+    }
     Some(
         text_input(&s.board_text_field, style)
             .key("board-text-editor")
-            .pin(Some(p[0]), Some(p[1]), None, None)
-            .w(size[0] as f32 * zoom + fs)
-            .min_h(fs * t.line_height as f32)
+            .pin(Some(px), Some(py), None, None)
+            .w(width)
+            .min_h(height)
             .color(ink)
             .caret(
                 ink,
@@ -399,5 +430,39 @@ pub(crate) fn editor(s: &State, view: crate::BoardView) -> Option<El> {
                 }
                 false
             }),
+    )
+}
+
+/// The touch keyboard's way out of the in-canvas editor: commit the text
+/// and drop the keyboard. `None` on desktop or when no editor is open.
+pub(crate) fn done_button(s: &State, k: &Kit) -> Option<El> {
+    if s.board_text.is_none() || !s.touch_chrome() {
+        return None;
+    }
+    let label = t(TextKey::BoardDone);
+    Some(
+        row()
+            .key("board-text-done")
+            .role("button")
+            .label(label)
+            .help(label)
+            .h(48.0)
+            .min_w(48.0)
+            .px(s.spaced(12.0))
+            .radius(8.0)
+            .center()
+            .fill(k.c.layer_02)
+            .border(1.0, k.c.border_base)
+            .hover(k.c.hover)
+            .press(k.c.pressed)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.text_accent)
+            .press_on_return()
+            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                s.commit_board_text();
+                tx.blur();
+            })
+            .child(text(label).font(k.ty.ui_compact).color(k.c.text_base)),
     )
 }

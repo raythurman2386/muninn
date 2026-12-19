@@ -325,6 +325,7 @@ pub(crate) fn quit_rule(
 /// `{page}-conflict-text`, `{page}-keep-mine`, `{page}-save-copy` and
 /// `{page}-load-theirs`.
 pub(crate) fn conflict_bar(
+    s: &State,
     k: &Kit,
     page: &str,
     conflict: DocConflict,
@@ -335,8 +336,11 @@ pub(crate) fn conflict_bar(
         DocConflict::Changed => t(TextKey::ConflictLoadTheirs),
         DocConflict::Missing => t(TextKey::ConflictDiscard),
     };
+    let touch = s.touch_chrome();
     row()
         .key(format!("{page}-conflict"))
+        .min_w(0.0)
+        .flex_wrap()
         .gap(spaced_frame(6.0))
         .center_y()
         // Slice 16: a conflict is an alert dialog (its choices are the way
@@ -353,37 +357,43 @@ pub(crate) fn conflict_bar(
                 .key(format!("{page}-conflict-text"))
                 .role("alert")
                 .font(crate::view::caption(k))
-                .color(k.c.danger.fg),
+                .color(k.c.danger.fg)
+                .wrap()
+                .min_w(0.0),
         )
         .child(choice(
             k,
+            touch,
             t(TextKey::ConflictKeepMine),
             format!("{page}-keep-mine"),
             keep,
         ))
         .child(choice(
             k,
+            touch,
             t(TextKey::ConflictSaveCopy),
             format!("{page}-save-copy"),
             copy,
         ))
         .child(choice(
             k,
+            touch,
             theirs_label,
             format!("{page}-load-theirs"),
             theirs,
         ))
 }
 
-fn choice(k: &Kit, label: &str, key: String, action: fn(&mut State) -> bool) -> El {
+fn choice(k: &Kit, touch: bool, label: &str, key: String, action: fn(&mut State) -> bool) -> El {
     el().key(key)
         .radius(6.0)
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
-        .px(spaced_frame(8.0))
-        .py(spaced_frame(4.0))
-        .min_h(24.0)
+        .px(spaced_frame(if touch { 10.0 } else { 8.0 }))
+        .py(spaced_frame(if touch { 8.0 } else { 4.0 }))
+        .min_h(if touch { 48.0 } else { 24.0 })
+        .min_w(if touch { 48.0 } else { 0.0 })
         .center_y()
         .role("button")
         .label(label.to_owned())

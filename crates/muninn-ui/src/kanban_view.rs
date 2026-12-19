@@ -898,6 +898,7 @@ fn header(s: &State, k: &Kit) -> El {
                 State::show_kanban_conflict,
             ),
             Some(conflict) => conflict_bar(
+                s,
                 k,
                 "kanban",
                 conflict,
