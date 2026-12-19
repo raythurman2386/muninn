@@ -9,6 +9,7 @@ All notable changes to Muninn are documented here. The format is based on
 ### Fixed
 
 - **Android SAF folder-vault boards:** switching to or restoring a folder vault registers its store for document reads, so boards list with counts and open instead of reporting `Could not read` (#498).
+- **Command palette on Android:** the palette card now sits inside the safe area above the software keyboard and caps its height in short landscape windows, keeping the search row and footer visible while the results list scrolls.
 
 ### Changed
 
