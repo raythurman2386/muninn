@@ -1,106 +1,106 @@
 {
-  "tag": "v0.19.0",
-  "name": "v0.19.0",
-  "htmlUrl": "https://github.com/raythurman2386/muninn/releases/tag/v0.19.0",
-  "publishedAt": "2026-12-17T15:52:35Z",
-  "body": "## What's Changed\n* chore: post-tag 0.18.0 (site snapshot, AUR) by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/479\n* fix(ui): make density work across all pages by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/485\n* fix(ui): finish density coverage and mark the active vault by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/486\n* feat(ui): show the active vault persistently across pages by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/487\n* fix(android): keep SAF board file names exact by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/489\n* fix(ci): support persistent Android upload key signing (#466) by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/490\n* feat(ui): touch-aware Android tablet chrome (#482) by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/491\n* fix: address next-release review findings by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/492\n* fix(ci): pull pinned base images from public ECR mirror by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/496\n* fix(android): avoid PowerVR SPIR-V WGSL source language crash by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/493\n* fix(ui): wrap editor date and time settings help on phones by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/494\n* fix(ui): apply density and touch aesthetics project wide by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/495\n\n\n**Full Changelog**: https://github.com/raythurman2386/muninn/compare/v0.18.0...v0.19.0",
+  "tag": "v0.20.0",
+  "name": "v0.20.0",
+  "htmlUrl": "https://github.com/raythurman2386/muninn/releases/tag/v0.20.0",
+  "publishedAt": "2026-12-20T17:36:48Z",
+  "body": "## What's Changed\n* chore: post-tag 0.19.0 (site snapshot, AUR) by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/497\n* fix(android): register switched vault store for board reads by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/501\n* feat(ui): make compact density materially denser by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/502\n* fix(ui): fit command palette inside safe area and above keyboard by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/503\n* feat(ui): touch Board editing on phones and tablets (#481) by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/506\n* fix: post-0.19 release follow-ups by @raythurman2386 in https://github.com/raythurman2386/muninn/pull/510\n\n\n**Full Changelog**: https://github.com/raythurman2386/muninn/compare/v0.19.0...v0.20.0",
   "assets": [
     {
       "name": "checksums.txt",
       "size": 965,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/checksums.txt",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/checksums.txt",
       "contentType": "text/plain; charset=utf-8",
-      "digest": "sha256:4e46003ac7645e653d922143f134e9485ed2e29ea90b8139f32eee8ba363eb54",
-      "sha256": "4e46003ac7645e653d922143f134e9485ed2e29ea90b8139f32eee8ba363eb54"
+      "digest": "sha256:9235a67f19776754af7fb050bf567c5b125e189429b61fa5728d42327a6f65e7",
+      "sha256": "9235a67f19776754af7fb050bf567c5b125e189429b61fa5728d42327a6f65e7"
     },
     {
       "name": "checksums.txt.sigstore.json",
-      "size": 10116,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/checksums.txt.sigstore.json",
+      "size": 10072,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/checksums.txt.sigstore.json",
       "contentType": "application/json",
-      "digest": "sha256:26dd371f5ac666c552f5a2935510ae3403a3a37897d31c180ded8346c6be7e5e",
-      "sha256": "26dd371f5ac666c552f5a2935510ae3403a3a37897d31c180ded8346c6be7e5e"
+      "digest": "sha256:716c8201ec3d620e4ef656b91a0557cdc5bd1c468f42aa870db085079c8b56a7",
+      "sha256": "716c8201ec3d620e4ef656b91a0557cdc5bd1c468f42aa870db085079c8b56a7"
     },
     {
       "name": "install.sh",
-      "size": 14987,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/install.sh",
+      "size": 15233,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/install.sh",
       "contentType": "application/x-shellscript",
-      "digest": "sha256:3d668888b9174cb4c1d0aadbe2c87f4a7eb6740c0a39b90e044ded85b4faf248",
-      "sha256": "3d668888b9174cb4c1d0aadbe2c87f4a7eb6740c0a39b90e044ded85b4faf248"
+      "digest": "sha256:bd7963284cd6d943b74c5e409cf1a7565cb83caf0e79eb4ab275d8be5f0fab9d",
+      "sha256": "bd7963284cd6d943b74c5e409cf1a7565cb83caf0e79eb4ab275d8be5f0fab9d"
     },
     {
-      "name": "Muninn-0.19.0-aarch64.AppImage",
-      "size": 26819080,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/Muninn-0.19.0-aarch64.AppImage",
+      "name": "Muninn-0.20.0-aarch64.AppImage",
+      "size": 26896904,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/Muninn-0.20.0-aarch64.AppImage",
       "contentType": "application/vnd.appimage",
-      "digest": "sha256:2ecf7298db3eeab6c3c1ba7c45aca8d9c76af625398056f6e078a056097d7204",
-      "sha256": "2ecf7298db3eeab6c3c1ba7c45aca8d9c76af625398056f6e078a056097d7204"
+      "digest": "sha256:fb778a9d778176cd361d1ad1944430763e0d0d070ab3fb44b3caf3bdba526b96",
+      "sha256": "fb778a9d778176cd361d1ad1944430763e0d0d070ab3fb44b3caf3bdba526b96"
     },
     {
-      "name": "Muninn-0.19.0-x86_64.AppImage",
-      "size": 28432888,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/Muninn-0.19.0-x86_64.AppImage",
+      "name": "Muninn-0.20.0-x86_64.AppImage",
+      "size": 28449272,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/Muninn-0.20.0-x86_64.AppImage",
       "contentType": "application/vnd.appimage",
-      "digest": "sha256:8f0d2d5958da128bf0c296b730cc3c7f66364f628163581c050d8d267e010938",
-      "sha256": "8f0d2d5958da128bf0c296b730cc3c7f66364f628163581c050d8d267e010938"
+      "digest": "sha256:29b659bc714c068934bc035eac7c996b5398ab4b29b6bbcb2682434e2aebe372",
+      "sha256": "29b659bc714c068934bc035eac7c996b5398ab4b29b6bbcb2682434e2aebe372"
     },
     {
-      "name": "Muninn-0.19.0.0-x64-unsigned-store.msix",
-      "size": 25449148,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/Muninn-0.19.0.0-x64-unsigned-store.msix",
+      "name": "Muninn-0.20.0.0-x64-unsigned-store.msix",
+      "size": 25464744,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/Muninn-0.20.0.0-x64-unsigned-store.msix",
       "contentType": "application/msix",
-      "digest": "sha256:fc5587fe3b508df23b39e68e8ef531ac9c93f632e36248f9fea95ed170e6171e",
-      "sha256": "fc5587fe3b508df23b39e68e8ef531ac9c93f632e36248f9fea95ed170e6171e"
+      "digest": "sha256:58d961f772829d6a1b74d65377c93e71882353f38e1782434bc153d747c1924f",
+      "sha256": "58d961f772829d6a1b74d65377c93e71882353f38e1782434bc153d747c1924f"
     },
     {
-      "name": "muninn_0.19.0-1_amd64.deb",
-      "size": 21131272,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_0.19.0-1_amd64.deb",
+      "name": "muninn_0.20.0-1_amd64.deb",
+      "size": 21138412,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/muninn_0.20.0-1_amd64.deb",
       "contentType": "application/x-debian-package",
-      "digest": "sha256:a7f7cfe01e0b07af777cc80879c7c5e269960e06e5bbe7ec022148d2b85c2b71",
-      "sha256": "a7f7cfe01e0b07af777cc80879c7c5e269960e06e5bbe7ec022148d2b85c2b71"
+      "digest": "sha256:567cd3d9e262c615bb9632040a3814431aa1add001be2169b2d13066b1bfb829",
+      "sha256": "567cd3d9e262c615bb9632040a3814431aa1add001be2169b2d13066b1bfb829"
     },
     {
-      "name": "muninn_0.19.0-1_arm64.deb",
-      "size": 18762972,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_0.19.0-1_arm64.deb",
+      "name": "muninn_0.20.0-1_arm64.deb",
+      "size": 18771224,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/muninn_0.20.0-1_arm64.deb",
       "contentType": "application/x-debian-package",
-      "digest": "sha256:6c4c73ef1c93af637abaf58df0c63c7ba55ced3364f1a927b0c3e4b7c843bf0c",
-      "sha256": "6c4c73ef1c93af637abaf58df0c63c7ba55ced3364f1a927b0c3e4b7c843bf0c"
+      "digest": "sha256:ab0cda0792c840bdfc1cb621642fa5b30aa0f94e65a0bf1393e411ea11d91698",
+      "sha256": "ab0cda0792c840bdfc1cb621642fa5b30aa0f94e65a0bf1393e411ea11d91698"
     },
     {
-      "name": "muninn_v0.19.0_linux_aarch64.tar.gz",
-      "size": 28977642,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_linux_aarch64.tar.gz",
+      "name": "muninn_v0.20.0_linux_aarch64.tar.gz",
+      "size": 28993989,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/muninn_v0.20.0_linux_aarch64.tar.gz",
       "contentType": "application/x-gtar",
-      "digest": "sha256:965a187ebb71422c7b94195ca19a648686c46ebb7764ff9b4aa1f28ad5568930",
-      "sha256": "965a187ebb71422c7b94195ca19a648686c46ebb7764ff9b4aa1f28ad5568930"
+      "digest": "sha256:407d6cf6c5e4a3ae74ff3e3e93e45b238de99db248c5114d16cc9863afa4240c",
+      "sha256": "407d6cf6c5e4a3ae74ff3e3e93e45b238de99db248c5114d16cc9863afa4240c"
     },
     {
-      "name": "muninn_v0.19.0_linux_x86_64.tar.gz",
-      "size": 30605226,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_linux_x86_64.tar.gz",
+      "name": "muninn_v0.20.0_linux_x86_64.tar.gz",
+      "size": 30619139,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/muninn_v0.20.0_linux_x86_64.tar.gz",
       "contentType": "application/x-gtar",
-      "digest": "sha256:10257f117f6c7a67b04bab96b419ffed3fb8e7232ded9a8b633235c04270b140",
-      "sha256": "10257f117f6c7a67b04bab96b419ffed3fb8e7232ded9a8b633235c04270b140"
+      "digest": "sha256:10b7610ef69964d65c99f7d7be0ba46b543482377c4a5d37220bf9911cd53b1e",
+      "sha256": "10b7610ef69964d65c99f7d7be0ba46b543482377c4a5d37220bf9911cd53b1e"
     },
     {
-      "name": "muninn_v0.19.0_macos_aarch64.tar.gz",
-      "size": 25443604,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_macos_aarch64.tar.gz",
+      "name": "muninn_v0.20.0_macos_aarch64.tar.gz",
+      "size": 25459421,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/muninn_v0.20.0_macos_aarch64.tar.gz",
       "contentType": "application/x-gtar",
-      "digest": "sha256:be127bde98bd77acd0dc7cc6800075257e97c278ad0d583e020be1438326808d",
-      "sha256": "be127bde98bd77acd0dc7cc6800075257e97c278ad0d583e020be1438326808d"
+      "digest": "sha256:3cdcb252912fad773dfab6c438a1cc567595bd9264b0ffac9aec69f0c98ec75c",
+      "sha256": "3cdcb252912fad773dfab6c438a1cc567595bd9264b0ffac9aec69f0c98ec75c"
     },
     {
-      "name": "muninn_v0.19.0_windows_x86_64.zip",
-      "size": 24046283,
-      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_windows_x86_64.zip",
+      "name": "muninn_v0.20.0_windows_x86_64.zip",
+      "size": 24059756,
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.20.0/muninn_v0.20.0_windows_x86_64.zip",
       "contentType": "application/zip",
-      "digest": "sha256:623f06a1fc7048e7fb6c3ea2796c5ab1d9df136c3740688cc759ef6888e7433d",
-      "sha256": "623f06a1fc7048e7fb6c3ea2796c5ab1d9df136c3740688cc759ef6888e7433d"
+      "digest": "sha256:cead861e319acf4c851ad86e754fc7ddcaad0bd46ebbf395beb1a066e3af684f",
+      "sha256": "cead861e319acf4c851ad86e754fc7ddcaad0bd46ebbf395beb1a066e3af684f"
     }
   ],
-  "checksumsTxt": "965a187ebb71422c7b94195ca19a648686c46ebb7764ff9b4aa1f28ad5568930  muninn_v0.19.0_linux_aarch64.tar.gz\n10257f117f6c7a67b04bab96b419ffed3fb8e7232ded9a8b633235c04270b140  muninn_v0.19.0_linux_x86_64.tar.gz\nbe127bde98bd77acd0dc7cc6800075257e97c278ad0d583e020be1438326808d  muninn_v0.19.0_macos_aarch64.tar.gz\n623f06a1fc7048e7fb6c3ea2796c5ab1d9df136c3740688cc759ef6888e7433d  muninn_v0.19.0_windows_x86_64.zip\na7f7cfe01e0b07af777cc80879c7c5e269960e06e5bbe7ec022148d2b85c2b71  muninn_0.19.0-1_amd64.deb\n6c4c73ef1c93af637abaf58df0c63c7ba55ced3364f1a927b0c3e4b7c843bf0c  muninn_0.19.0-1_arm64.deb\n2ecf7298db3eeab6c3c1ba7c45aca8d9c76af625398056f6e078a056097d7204  Muninn-0.19.0-aarch64.AppImage\n8f0d2d5958da128bf0c296b730cc3c7f66364f628163581c050d8d267e010938  Muninn-0.19.0-x86_64.AppImage\nfc5587fe3b508df23b39e68e8ef531ac9c93f632e36248f9fea95ed170e6171e  Muninn-0.19.0.0-x64-unsigned-store.msix\n3d668888b9174cb4c1d0aadbe2c87f4a7eb6740c0a39b90e044ded85b4faf248  install.sh\n"
+  "checksumsTxt": "407d6cf6c5e4a3ae74ff3e3e93e45b238de99db248c5114d16cc9863afa4240c  muninn_v0.20.0_linux_aarch64.tar.gz\n10b7610ef69964d65c99f7d7be0ba46b543482377c4a5d37220bf9911cd53b1e  muninn_v0.20.0_linux_x86_64.tar.gz\n3cdcb252912fad773dfab6c438a1cc567595bd9264b0ffac9aec69f0c98ec75c  muninn_v0.20.0_macos_aarch64.tar.gz\ncead861e319acf4c851ad86e754fc7ddcaad0bd46ebbf395beb1a066e3af684f  muninn_v0.20.0_windows_x86_64.zip\n567cd3d9e262c615bb9632040a3814431aa1add001be2169b2d13066b1bfb829  muninn_0.20.0-1_amd64.deb\nab0cda0792c840bdfc1cb621642fa5b30aa0f94e65a0bf1393e411ea11d91698  muninn_0.20.0-1_arm64.deb\nfb778a9d778176cd361d1ad1944430763e0d0d070ab3fb44b3caf3bdba526b96  Muninn-0.20.0-aarch64.AppImage\n29b659bc714c068934bc035eac7c996b5398ab4b29b6bbcb2682434e2aebe372  Muninn-0.20.0-x86_64.AppImage\n58d961f772829d6a1b74d65377c93e71882353f38e1782434bc153d747c1924f  Muninn-0.20.0.0-x64-unsigned-store.msix\nbd7963284cd6d943b74c5e409cf1a7565cb83caf0e79eb4ab275d8be5f0fab9d  install.sh\n"
 }
