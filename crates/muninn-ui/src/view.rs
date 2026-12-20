@@ -4236,7 +4236,7 @@ fn main(s: &State, k: &Kit) -> El {
     // switcher and the history buttons) so the note is the page.
     if !focus {
         page = page.child(topbar(s, k)).child(divider_h(k));
-        if s.compact() {
+        if active_vault_strip_visible(s) {
             page = page.child(active_vault_strip(s, k));
         }
     }
@@ -4265,6 +4265,12 @@ fn main(s: &State, k: &Kit) -> El {
         page = page.child(focus_exit(k, s.touch_chrome()));
     }
     page
+}
+
+/// The compact active-vault strip, hidden only on a short landscape Board so
+/// the canvas gets the height back. It returns in portrait and on other pages.
+fn active_vault_strip_visible(s: &State) -> bool {
+    s.compact() && !(s.mode == Mode::Board && s.short_landscape())
 }
 
 /// Phone navigation: one thumb-reachable row for the five modes and the

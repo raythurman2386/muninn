@@ -925,6 +925,7 @@ impl State {
 }
 
 pub fn board(s: &State, k: &Kit) -> El {
+    let short = s.short_landscape();
     let mut page = col()
         .key("board-page")
         .w_full()
@@ -937,8 +938,8 @@ pub fn board(s: &State, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(s.spaced(28.0))
-                .pb(s.spaced(24.0))
+                .px(s.spaced(if short { 12.0 } else { 28.0 }))
+                .pb(s.spaced(if short { 4.0 } else { 24.0 }))
                 .child(surface(s, k)),
         );
     // #188: the board list floats under its header button; the surface takes
@@ -952,7 +953,10 @@ pub fn board(s: &State, k: &Kit) -> El {
 /// Room a pinned Board overlay has inside the canvas: the main column after
 /// the permanent sidebar, body gutters and the 12 pt inset on both sides.
 pub(crate) fn canvas_chrome_width(s: &State) -> f32 {
-    (crate::view::main_width(s) - s.spaced(28.0) * 2.0 - 24.0).max(120.0)
+    let short = s.short_landscape();
+    let body_px = if short { 12.0 } else { 28.0 };
+    let inset = if short { 4.0 } else { 12.0 };
+    (crate::view::main_width(s) - s.spaced(body_px) * 2.0 - inset * 2.0).max(120.0)
 }
 
 fn header(s: &State, k: &Kit) -> El {
@@ -1335,20 +1339,28 @@ fn surface(s: &State, k: &Kit) -> El {
             t(TextKey::BoardPageNoSelectionDetail).to_owned(),
         ),
     };
+    let short = s.short_landscape();
+    let conflict = s
+        .board_open
+        .as_ref()
+        .and_then(|open| open.conflict)
+        .map(|conflict| {
+            conflict_bar(
+                s,
+                k,
+                "board",
+                conflict,
+                [
+                    State::board_keep_mine,
+                    State::board_save_copy,
+                    State::board_discard,
+                ],
+            )
+        });
     let heading = board_heading(s, k, title, detail, status);
-    let heading = match s.board_open.as_ref().and_then(|open| open.conflict) {
-        Some(conflict) => heading.child(conflict_bar(
-            s,
-            k,
-            "board",
-            conflict,
-            [
-                State::board_keep_mine,
-                State::board_save_copy,
-                State::board_discard,
-            ],
-        )),
-        None => heading,
+    let (heading, conflict) = match (conflict, short) {
+        (Some(bar), false) => (heading.child(bar), None),
+        (bar, _) => (heading, bar),
     };
     let body = match s.board_open.as_ref() {
         Some(open) => match &open.scene {
@@ -1392,8 +1404,14 @@ fn surface(s: &State, k: &Kit) -> El {
         .h_full()
         .gap(s.spaced(6.0));
     // #188: with no boards at all, the placeholder is the whole story; the
-    // heading would say "No boards yet" a second time.
-    if !(s.board_open.is_none() && s.boards.is_empty()) {
+    // heading would say "No boards yet" a second time. Short landscape hides
+    // the heading to keep the canvas usable, but a disk conflict still needs
+    // its resolution bar on screen.
+    if short {
+        if let Some(bar) = conflict {
+            panel = panel.child(bar);
+        }
+    } else if !(s.board_open.is_none() && s.boards.is_empty()) {
         panel = panel.child(heading);
     }
     panel.child(body)
@@ -1681,21 +1699,8 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             s.board_long_press(p.x, p.y);
         });
     }
-    let canvas_el = if touch {
-        // A phone or tablet wraps the touch-sized toolbar and palette as one
-        // overlay column, so a wrapped toolbar pushes the palette down.
-        let mut chrome = col()
-            .key("board-chrome")
-            .pin(Some(12.0), Some(12.0), None, None)
-            .min_w(0.0)
-            .max_w(canvas_chrome_width(s))
-            .items_start()
-            .gap(s.spaced(if s.compact() { 4.0 } else { 6.0 }))
-            .child(board_tools::toolbar(s, k));
-        if s.board_palette {
-            chrome = chrome.child(crate::board_palette::panel(s, k));
-        }
-        canvas_el.child(chrome)
+    let mut canvas_el = if touch {
+        canvas_el.child(touch_chrome_layer(s, k))
     } else {
         canvas_el
             .child(board_tools::toolbar(s, k))
@@ -1703,37 +1708,88 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
             .child(crate::board_palette::panel(s, k))
     };
     if touch {
-        let inset = if s.compact() { 8.0 } else { 12.0 };
-        let mut stack = col()
-            .key("board-bottom")
-            .pin(Some(inset), None, Some(inset), Some(12.0))
-            .min_w(0.0)
-            .gap(s.spaced(6.0));
-        if !s.board_palette
-            && let Some(status) = board_link_status(s, k)
-        {
-            stack = stack.child(status);
-        }
-        if let Some(done) = crate::board_text::done_button(s, k) {
-            stack = stack.child(row().w_full().min_w(0.0).justify_end().child(done));
-        } else if s.board_palette {
-            // The open palette owns the space above the controls; the hint
-            // and selection bar return as soon as it closes.
-        } else if let Some(actions) = selection_actions(s, k) {
-            stack = stack.child(actions);
-        } else {
-            stack = stack.child(board_hint(s, k));
-        }
-        stack = stack.child(board_controls(s, k));
-        canvas_el.child(stack)
+        canvas_el = canvas_el.child(touch_bottom_layer(s, k));
     } else {
-        let mut canvas_el = canvas_el;
         if let Some(status) = board_link_status(s, k) {
             canvas_el = canvas_el.child(status);
         }
-        canvas_el
+        canvas_el = canvas_el
             .child(board_controls(s, k))
-            .child(board_hint(s, k))
+            .child(board_hint(s, k));
+    }
+    canvas_el
+}
+
+/// The touch Board's top overlay column: the wrapped (or, in short
+/// landscape, horizontally scrollable) toolbar and the palette beneath it.
+fn touch_chrome_layer(s: &State, k: &Kit) -> El {
+    let short = s.short_landscape();
+    let inset = if short { 4.0 } else { 12.0 };
+    let mut chrome = col()
+        .key("board-chrome")
+        .pin(Some(inset), Some(inset), None, None)
+        .min_w(0.0)
+        .max_w(canvas_chrome_width(s))
+        .items_start()
+        .gap(s.spaced(if s.compact() { 4.0 } else { 6.0 }))
+        .child(board_tools::toolbar(s, k));
+    if s.board_palette {
+        chrome = chrome.child(crate::board_palette::panel(s, k));
+    }
+    chrome
+}
+
+/// The touch Board's bottom overlay stack. Portrait stacks the hint or
+/// selection actions above the controls; short landscape merges them into
+/// one row, or hides the stack while the palette owns the space.
+fn touch_bottom_layer(s: &State, k: &Kit) -> El {
+    if s.short_landscape() {
+        return if s.board_palette {
+            el()
+        } else {
+            short_touch_bottom(s, k)
+        };
+    }
+    let inset = if s.compact() { 8.0 } else { 12.0 };
+    let mut stack = col()
+        .key("board-bottom")
+        .pin(Some(inset), None, Some(inset), Some(12.0))
+        .min_w(0.0)
+        .gap(s.spaced(6.0));
+    if !s.board_palette
+        && let Some(status) = board_link_status(s, k)
+    {
+        stack = stack.child(status);
+    }
+    if let Some(done) = crate::board_text::done_button(s, k) {
+        stack = stack.child(row().w_full().min_w(0.0).justify_end().child(done));
+    } else if s.board_palette {
+        // The open palette owns the space above the controls; the hint and
+        // selection bar return as soon as it closes.
+    } else if let Some(actions) = selection_actions(s, k) {
+        stack = stack.child(actions);
+    } else {
+        stack = stack.child(board_hint(s, k));
+    }
+    stack.child(board_controls(s, k))
+}
+
+fn short_touch_bottom(s: &State, k: &Kit) -> El {
+    let mut stack = col()
+        .key("board-bottom")
+        .pin(Some(4.0), None, Some(4.0), Some(4.0))
+        .min_w(0.0)
+        .gap(s.spaced(2.0));
+    if let Some(status) = board_link_status(s, k) {
+        stack = stack.child(status);
+    }
+    let controls = board_controls(s, k);
+    let leading = crate::board_text::done_button(s, k).or_else(|| selection_actions(s, k));
+    let row = row().w_full().min_w(0.0).center_y().gap(s.spaced(4.0));
+    if let Some(leading) = leading {
+        stack.child(row.child(leading).child(spacer()).child(controls))
+    } else {
+        stack.child(row.justify_end().child(controls))
     }
 }
 
@@ -1759,59 +1815,61 @@ fn selection_actions(s: &State, k: &Kit) -> Option<El> {
     if !s.touch_chrome() || s.board_selection().is_empty() {
         return None;
     }
+    let mut bar = row()
+        .key("board-selection-actions")
+        .min_w(0.0)
+        .gap(s.spaced(6.0))
+        .radius(7.0);
+    if !s.short_landscape() {
+        bar = bar.w_full();
+    }
+    // Edit text only acts on one text-capable element (a text element or a
+    // shape's editable label/label slot); lines, freehand and multi-selection
+    // keep the bar without a dead button.
+    if s.can_edit_selected_board_text() {
+        bar = bar.child(selection_action(
+            k,
+            &ic::EDIT,
+            "board-selection-edit-text",
+            TextKey::BoardEditText,
+            |s, tx| {
+                s.edit_selected_board_text();
+                tx.blur();
+            },
+        ));
+    }
     Some(
-        row()
-            .key("board-selection-actions")
-            .w_full()
-            .min_w(0.0)
-            .gap(s.spaced(6.0))
-            .radius(7.0)
-            .child(
-                control(
-                    k,
-                    &ic::EDIT,
-                    "board-selection-edit-text",
-                    TextKey::BoardEditText,
-                    48.0,
-                    0.0,
-                    |s, tx| {
-                        s.edit_selected_board_text();
-                        tx.blur();
-                    },
-                )
-                .fill(k.c.layer_01),
-            )
-            .child(
-                control(
-                    k,
-                    &ic::LINK,
-                    "board-selection-link-note",
-                    TextKey::BoardLinkTitle,
-                    48.0,
-                    0.0,
-                    |s, tx| {
-                        s.begin_board_note_link();
-                        tx.blur();
-                    },
-                )
-                .fill(k.c.layer_01),
-            )
-            .child(
-                control(
-                    k,
-                    &ic::TRASH,
-                    "board-selection-delete",
-                    TextKey::CommonDelete,
-                    48.0,
-                    0.0,
-                    |s, tx| {
-                        s.delete_board_selection();
-                        tx.blur();
-                    },
-                )
-                .fill(k.c.layer_01),
-            ),
+        bar.child(selection_action(
+            k,
+            &ic::LINK,
+            "board-selection-link-note",
+            TextKey::BoardLinkTitle,
+            |s, tx| {
+                s.begin_board_note_link();
+                tx.blur();
+            },
+        ))
+        .child(selection_action(
+            k,
+            &ic::TRASH,
+            "board-selection-delete",
+            TextKey::CommonDelete,
+            |s, tx| {
+                s.delete_board_selection();
+                tx.blur();
+            },
+        )),
     )
+}
+
+fn selection_action(
+    k: &Kit,
+    glyph: &'static rune::Icon,
+    key: &str,
+    label: TextKey,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    control(k, glyph, key, label, 48.0, 0.0, press).fill(k.c.layer_01)
 }
 
 fn board_controls(s: &State, k: &Kit) -> El {
@@ -1830,13 +1888,13 @@ fn board_controls(s: &State, k: &Kit) -> El {
         // pushes the hint and selection actions up rather than overlapping
         // them; its five 48 pt controls fit a 320 dp phone.
         bar = bar
-            .w_full()
             .min_w(0.0)
             .h(controls_height(s))
             .padding(s.spaced(if compact { 1.0 } else { 3.0 }))
-            .gap(s.spaced(if compact { 1.0 } else { 6.0 }))
-            .flex_wrap()
-            .justify_end();
+            .gap(s.spaced(if compact { 1.0 } else { 6.0 }));
+        if !s.short_landscape() {
+            bar = bar.w_full().flex_wrap().justify_end();
+        }
         bar = bar
             .child(control(
                 k,

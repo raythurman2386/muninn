@@ -195,6 +195,14 @@ impl State {
         self.compact() || self.touch.get()
     }
 
+    /// A touch window too short for the desktop shell (landscape phone or
+    /// short tablet window). The Board page uses this to reclaim vertical
+    /// space and keep the canvas usable with its touch chrome.
+    #[must_use]
+    pub(crate) fn short_landscape(&self) -> bool {
+        self.compact() && self.window_height.get() > 0.0 && self.window_height.get() < 480.0
+    }
+
     /// Open or close the phone's notes drawer. Closing it drops the sidebar's
     /// fields for the same reason hiding the desktop sidebar does: a prompt or
     /// search field behind a closed drawer must not keep the keyboard.

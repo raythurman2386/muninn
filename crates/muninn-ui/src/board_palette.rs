@@ -19,7 +19,7 @@
 
 use muninn_core::Ink;
 use muninn_i18n::{Key as TextKey, t};
-use rune::{Color, Cursor, El, Icon, Key, KeyEvent, Mods, Tx, col, icon, row, text};
+use rune::{Color, Cursor, El, Icon, Key, KeyEvent, Mods, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::Kit;
 
 use crate::State;
@@ -249,6 +249,7 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
         return rune::el();
     }
     let touch = s.touch_chrome();
+    let short = s.short_landscape();
     let overlay = touch;
     let compact = s.compact();
     let panel_pad = s.spaced(if compact { 1.0 } else { 4.0 });
@@ -278,6 +279,18 @@ pub(crate) fn panel(s: &State, k: &Kit) -> El {
         let natural = 2.0 * pad + label_w + 8.0 * 48.0 + 8.0 * gap;
         let width = crate::board_view::canvas_chrome_width(s).min(natural);
         panel = panel.w(width).max_w(width).min_w(0.0);
+        if short {
+            // In a short landscape canvas the palette must scroll inside the
+            // room between the toolbar and the bottom edge, not cover the
+            // canvas or the controls.
+            let canvas_h = s.board_open.as_ref().map_or(0.0, |o| o.canvas[1]);
+            let top = 4.0 + crate::board_tools::toolbar_height(s) + s.spaced(4.0);
+            let bottom = 4.0;
+            let max_h = (canvas_h - top - bottom).max(48.0);
+            panel = panel.min_h(0.0).max_h(max_h).scroll(ScrollSpec {
+                stick_bottom: false,
+            });
+        }
     } else {
         panel = panel.pin(
             Some(12.0),

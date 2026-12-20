@@ -1,4 +1,4 @@
-# Mobile parity status — 2026-12-07
+# Mobile parity status — 2026-12-20
 
 This records what the stacked mobile PRs have actually landed and what still
 needs a device or a further slice. It is a status document, not a promise.
@@ -134,7 +134,10 @@ toggle), palette panel under it with 48 dp wrapping swatches, and bottom
 controls for Undo, Redo, zoom out, zoom in and Fit. A selection shows Edit text,
 Link note and Delete actions, the in-canvas text editor has a 48 dp Done button
 above the bottom controls, selection handles grow to 24 pt on touch, and long
-press selects with finger slop. Edits go through the existing record, autosave,
+press selects with finger slop. Short landscape keeps one scrollable toolbar
+row, caps/scrolls the palette and shares the bottom row with Done/selection
+actions. The touch text editor measures multi-line content and Edit text is
+only offered when it can act. Edits go through the existing record, autosave,
 recovery and disk-guard paths. Headless coverage lives in
 `crates/muninn-ui/tests/phone_board.rs` and `tablet_touch.rs`; desktop
 keyboard/mouse controls are unchanged. On-device TalkBack/IME verification

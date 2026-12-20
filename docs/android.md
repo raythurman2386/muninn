@@ -66,11 +66,21 @@ changing desktop keyboard/mouse controls. On touch chrome:
   width. The palette opens under it in the same overlay column with 48 dp
   swatches that wrap to the available width.
 - Bottom controls offer Undo, Redo, zoom out, zoom in and Fit at 48 dp; the
-  compact hint sits above them. A selection shows an action bar with Edit text,
-  Link note and Delete, also 48 dp, without overlapping the controls or hint.
+  compact hint sits above them when nothing is selected. A selection shows an
+  action bar with Link note, Delete and — when the selection can be edited as
+  text — Edit text, also 48 dp. The action bar replaces the compact hint and
+  never overlaps the controls. Edit text accepts one text element or an
+  editable shape label; lines, freehand strokes and multi-selections keep the
+  bar without a dead button.
+- In a short landscape/short-touch canvas the board heading and active-vault
+  strip step aside, the toolbar becomes one horizontally scrollable 48 dp row,
+  and the palette opens in the remaining space and scrolls inside it. Done or
+  the selection actions share the bottom row with the controls.
 - Text placement and editing mount the in-canvas editor on phones with a 48 dp
-  Done button above the bottom controls that commits the text and drops the
-  keyboard; the editor keeps its existing Escape and click-away commits.
+  Done button above the bottom controls (beside them in short landscape) that
+  commits the text and drops the keyboard; the editor keeps its existing Escape
+  and click-away commits. Its touch height follows the measured multi-line
+  content and stays inside the canvas above Done and the controls.
 - Selection handles are finger-sized (24 pt on touch, 8 pt on desktop), and a
   long press (Rune's secondary press) selects the element under the finger with
   a generous slop. Touching empty canvas, Escape or another tool clears it.
