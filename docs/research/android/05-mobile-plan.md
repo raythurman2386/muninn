@@ -4,7 +4,7 @@
 
 **Superseded on one point (2026-12-19, #481):** the view-only phone Board exception in this plan was replaced by touch-first Board editing using the shared touch chrome (wrapped toolbar, palette, selection actions, text Done, finger-size handles and long press). The plan below is kept as decision provenance.
 
-**Interpretation of "full parity unless otherwise noted":** all five core surfaces on phone (Board view-only per the explicit exception), all 16 comfort criteria in `04` as launch gates — including TalkBack and the 360 dp floor — Android only, no iOS. Sync provider priority: Drive required, Tailscale desirable, GitHub optional; Drive-only is the fallback if the other two blow the scope. Correct this reading if it is wrong.
+**Interpretation of "full parity unless otherwise noted":** all five core surfaces on phone (Board view-only per the explicit exception, superseded by #481: touch-first Board editing shipped), all 16 comfort criteria in `04` as launch gates — including TalkBack and the 360 dp floor — Android only, no iOS. Sync provider priority: Drive required, Tailscale desirable, GitHub optional; Drive-only is the fallback if the other two blow the scope. Correct this reading if it is wrong.
 
 ## Decisions applied
 
@@ -12,7 +12,7 @@
 |---|---|---|
 | 1 | Native Android **and** PWA if the latter is not much more of a stretch | PWA is the cheap second door: it reuses `muninn-ui`, its vault/sync seams have already landed, and it validates phone UI without an APK. Do it after the shared UI work, before native packaging. |
 | 2 | App-private default **plus a user-chosen local SAF tree vault** (revised 2026-12-13) | Tester feedback: desktop-style "open a folder you own" is wanted on Android. Keep the app-private vault and its POSIX guarantees as the default; add export/import first, then a local-only `ACTION_OPEN_DOCUMENT_TREE` vault as an opt-in. Existing Drive sync remains the cloud answer — no cloud SAF vault, no `MANAGE_EXTERNAL_STORAGE` in the Play build. See the umbrella issue for stages and gates. |
-| 3 | Board comfortably viewable, read-only | Board ships with pan/zoom, shape/label inspection and note-link opening; no drawing, editing, handles or palette on phone. Kanban stays fully editable. |
+| 3 | Board comfortably viewable, read-only | **Superseded 2026-12-19 by #481:** phones and touch tablets now share touch-first Board editing (wrapped toolbar, palette, selection actions, text Done, finger-size handles and long press). The historical decision was pan/zoom, shape/label inspection and note-link opening; no drawing, editing, handles or palette on phone. Kanban stays fully editable. |
 | 4 | Drive sync on mobile; Tailscale and GitHub if scope allows | Drive client is already shared `any(native, web)` (`docs/web.md:322-330`); the PWA has Drive sync today through GIS. Native Android needs a credential backend and an auth entry point. Tailscale's host role stays a desktop door (`docs/web.md:400-414`). |
 | 5 | Full parity unless noted | TalkBack is a launch gate; 360 dp is the floor; 200%-scale reflow, IME-safe caret, no-loss backgrounding and offline writes are acceptance criteria (`04`, C1–C16). |
 | 6 | Android only | No iOS host work; keep Rune changes upstream-compatible so iOS can follow later. |
@@ -41,12 +41,12 @@ Each stage ends with a gate. A failed gate stops the next stage; nothing is impl
 
 ### Stage 1 — Shared phone UI (benefits both targets; largest UI workstream)
 
-**Goal:** satisfy C1–C11 and C16 in `muninn-ui`, with Board in view-only mode on phone.
+**Goal:** satisfy C1–C11 and C16 in `muninn-ui`, with Board in view-only mode on phone (superseded by #481: touch Board editing landed).
 
 - Shell: replace the `840×560` floor (`crates/muninn-app/src/main.rs:153-160`, `crates/muninn-ui/src/state.rs:1242-1243`) with a target-aware floor; add a compact breakpoint producing 3–5 bottom-nav destinations, a note list screen, a sheet for links/backlinks and an overflow menu. Existing desktop breakpoint logic lives at `view.rs:32-33,377-385,4911-4995,5121-5198`; extend it, do not fork a second UI (`02`).
 - Touch targets and commands: raise Board tool buttons (30pt), palette swatches (24pt), Kanban and graph handles (8–30pt); add visible equivalents for chords and right-click actions (`keys.rs:16-201`, `view.rs:3333-3448`, `board_edit.rs:31-57`). Use Rune's post-upgrade long-press/secondary-press path where available; never make a gesture the only route.
 - Input/IME: gate `[[` completion, list continuation and Tab handling around composition (`view.rs:5303-5331`, `state.rs:3002-3110`); consume `Cx::safe_area()` / `Cx::keyboard_inset()` on Android and keep caret + completion + toolbar visible (`01`, §new APIs). Board text commits via a Done button, not an in-canvas field (`board_text.rs:363-402`).
-- Board read-only: hide editing tools and palette on phone; keep pan/zoom (reuse `on_magnify` at `board_view.rs:1485-1497`), tap-to-inspect, and note-link opening. Preserve file bytes: a phone session must never write `.excalidraw`.
+- Board read-only: hide editing tools and palette on phone; keep pan/zoom (reuse `on_magnify` at `board_view.rs:1485-1497`), tap-to-inspect, and note-link opening. Preserve file bytes: a phone session must never write `.excalidraw`. **(Superseded by #481: phone Board edits through the shared touch controls and writes through the existing save/recovery guards.)**
 - TalkBack: named controls for every interactive element; custom actions for drag-only flows (C9); verify with the existing a11y checklist harness extended by a speech column (`docs/a11y-checklist.md`, `04` C9).
 - Seams to test explicitly (ripwire reports these cross-directory edges as untested): `muninn-ui` ↔ `muninn-core` (288 untested edges), `muninn-ui` ↔ `i18n` (354), `muninn-ui` ↔ `sync` (172). New mobile seams must land with tests at the boundary, especially around `State::new`/`with_settings` (`state.rs:1017,1058`) where native sync and paths are configured.
 - **Gate:** geometry harness at 360/390/430 px in both orientations (`crates/muninn-ui/tests/text_geometry.rs:1-10,36`), smoke harness extended with touch/sheet/tree assertions (`scripts/ui-smoke/harness.py`), TalkBack walkthrough, 200% text-scale pass, and desktop regression suite. C1–C11 + C16 all pass.

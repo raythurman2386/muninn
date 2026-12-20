@@ -8,16 +8,18 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Added
 
-- **Touch Board editing on phones and tablets:** phones now mount the same wrapped 48 dp Board toolbar as touch tablets (hand, select, link note, seven shape/freehand/text tools and palette), the palette panel under it with wrapping 48 dp swatches, and 48 dp Undo, Redo, zoom and Fit controls. Selecting an element shows Edit text, Link note and Delete actions; the in-canvas text editor gains a 48 dp Done button that commits and drops the keyboard; touch selection handles are 24 pt and long press selects with finger slop. Edits use the existing record, autosave, recovery and save guards; desktop keyboard/mouse chrome is unchanged. New Undo, Redo, Edit text and Done labels plus the compact Board hint are translated in all five locales (#481).
+- **Touch Board editing on phones and tablets:** phones now mount the same wrapped 48 dp Board toolbar as touch tablets (hand, select, link note, seven shape/freehand/text tools and palette), the palette panel under it with wrapping 48 dp swatches, and 48 dp Undo, Redo, zoom and Fit controls. Selecting an element shows Link note and Delete actions, plus Edit text only when the selection can be edited as text (a text element or an editable shape label). The in-canvas text editor gains a 48 dp Done button that commits and drops the keyboard; touch selection handles are 24 pt and long press selects with finger slop. Edits use the existing record, autosave, recovery and save guards; desktop keyboard/mouse chrome is unchanged. New Undo, Redo, Edit text and Done labels plus the compact Board hint are translated in all five locales (#481).
 
 ### Fixed
 
 - **Android SAF folder-vault boards:** switching to or restoring a folder vault registers its store for document reads, so boards list with counts and open instead of reporting `Could not read` (#498).
-- **Command palette on Android:** the palette card now sits inside the safe area above the software keyboard and caps its height in short landscape windows, keeping the search row and footer visible while the results list scrolls.
+- **Command palette on Android:** the palette card now sits inside the safe area above the software keyboard and caps its height in short landscape windows, keeping the search row and at least one result row visible while the results list scrolls; the footer is shown when space allows (#500, #503).
+- **Touch Board short landscape and multi-line text:** short touch windows keep the canvas usable by hiding the board heading and vault strip, using one horizontally scrollable toolbar row, capping/scrolling the palette, and sharing the bottom row between Done or selection actions and the controls. The touch text editor reserves its measured multi-line height instead of one line; with the software keyboard up the toolbar, heading and vault strip yield so the editor, Done and controls stay inside the canvas; and Edit text is omitted when the selection cannot be edited (#508).
+- **Linux installer desktop entry:** `install.sh` now replaces every `Exec=` line in place, so `[Desktop Entry]` and its Write/Graph actions all launch the installed binary instead of losing the main `Exec=` field (#509).
 
 ### Changed
 
-- **Compact density:** Compact now uses noticeably tighter spacing in the note editor, Read page and Notes list, while fixed reading widths, touch targets and shell geometry stay unchanged (#499).
+- **Compact density:** Compact now uses noticeably tighter density-scaled spacing across pages, with the note editor, Read page and Notes list especially affected, while fixed reading widths, touch targets and shell geometry stay unchanged (#499).
 
 ## [0.19.0] - 2026-12-17
 

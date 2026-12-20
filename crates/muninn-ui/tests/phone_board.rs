@@ -103,16 +103,23 @@ fn assert_touch_in(rt: &Runtime<State>, key: &str, outer: [f32; 4]) {
 }
 
 fn tap(rt: &mut Runtime<State>, key: &str) {
+    let touch = rt.state.touch.get();
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_down(x, y);
+    if touch {
+        rt.set_touch_controls(true);
+    }
     rt.pointer_up(x, y);
+    if touch {
+        rt.set_touch_controls(true);
+    }
     frames(rt, 2);
 }
 
 fn click_point(rt: &mut Runtime<State>, x: f32, y: f32) {
-    rt.pointer_down(x, y);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
     rt.frame(1.0 / 60.0);
-    rt.pointer_up(x, y);
+    rt.touch(1, TouchPhase::Ended, x, y, 0.0);
     frames(rt, 2);
 }
 
@@ -488,6 +495,18 @@ fn touch_edit_text_action_commits_with_done_and_survives_ime_inset() {
         done[1] + done[3] <= controls[1] + 1.0,
         "Done overlaps controls: done {done:?} controls {controls:?}"
     );
+    assert!(
+        editor[1] + editor[3] <= done[1] + 1.0,
+        "editor overlaps Done with the IME up: editor {editor:?} done {done:?}"
+    );
+    assert!(
+        rt.find("board-toolbar").is_none(),
+        "the toolbar yields to the editor and keyboard"
+    );
+    assert!(
+        rt.find("board-surface-title").is_none(),
+        "the board heading yields to the editor and keyboard"
+    );
 
     for ch in "!".chars() {
         rt.key(KeyEvent {
@@ -753,4 +772,220 @@ fn density_changes_board_toolbar_spacing_and_keeps_phone_targets() {
     assert_ne!(pads[1], pads[2], "comfortable vs spacious toolbar padding");
     assert_ne!(gaps[0], gaps[1], "compact vs comfortable toolbar gap");
     assert_ne!(gaps[1], gaps[2], "comfortable vs spacious toolbar gap");
+}
+
+#[test]
+fn short_landscape_touch_board_keeps_chrome_inside_the_canvas() {
+    for (w, h) in [(568.0, 320.0), (780.0, 360.0), (640.0, 360.0)] {
+        let (_vault, mut rt, _path) = runtime_with((w, h), Density::Comfortable, true);
+        assert!(rt.state.compact(), "{w}x{h} uses the phone shell");
+        assert!(
+            rt.find("board-surface-title").is_none(),
+            "short landscape hides the board heading at {w}x{h}"
+        );
+        assert!(
+            rt.find("board-hint").is_none(),
+            "short landscape drops the hint at {w}x{h}"
+        );
+        let canvas = canvas_rect(&rt);
+        assert!(
+            canvas[3] >= 120.0,
+            "short landscape canvas is too short at {w}x{h}: {canvas:?}"
+        );
+        let toolbar = rect(&rt, "board-toolbar");
+        let controls = rect(&rt, "board-controls");
+        assert!(
+            inside(canvas, "board-toolbar", toolbar),
+            "toolbar leaves canvas at {w}x{h}: {toolbar:?} in {canvas:?}"
+        );
+        assert!(
+            inside(canvas, "board-controls", controls),
+            "controls leave canvas at {w}x{h}: {controls:?} in {canvas:?}"
+        );
+        assert!(
+            toolbar[1] + toolbar[3] <= controls[1] + 1.0,
+            "toolbar overlaps controls at {w}x{h}: toolbar {toolbar:?} controls {controls:?}"
+        );
+        for key in [
+            "board-tool-hand",
+            "board-tool-select",
+            "board-tool-rectangle",
+            "board-palette-toggle",
+            "board-undo",
+            "board-redo",
+            "board-zoom-out",
+            "board-zoom-in",
+            "board-fit",
+        ] {
+            assert!(
+                inside(canvas, key, rect(&rt, key)),
+                "{key} leaves canvas at {w}x{h}"
+            );
+        }
+
+        // The palette opens between the toolbar and the bottom edge and
+        // scrolls inside that space instead of covering the canvas.
+        tap(&mut rt, "board-palette-toggle");
+        frames(&mut rt, 4);
+        let palette = rect(&rt, "board-palette");
+        assert!(
+            palette[1] >= toolbar[1] + toolbar[3] - 0.5,
+            "palette overlaps toolbar at {w}x{h}: toolbar {toolbar:?} palette {palette:?}"
+        );
+        assert!(
+            inside(canvas, "board-palette", palette),
+            "palette leaves canvas at {w}x{h}: {palette:?} in {canvas:?}"
+        );
+        assert!(
+            palette[1] + palette[3] <= canvas[1] + canvas[3] + 1.0,
+            "palette runs past the canvas bottom at {w}x{h}: {palette:?} in {canvas:?}"
+        );
+        assert!(
+            rt.find("board-controls").is_none(),
+            "the short-landscape palette owns the space above the bottom edge at {w}x{h}"
+        );
+        tap(&mut rt, "board-stroke-red");
+        frames(&mut rt, 4);
+        assert!(
+            rt.find("board-palette").is_none(),
+            "picking a swatch closes the palette at {w}x{h}"
+        );
+        assert!(
+            rt.find("board-controls").is_some(),
+            "controls return after the palette closes at {w}x{h}"
+        );
+
+        // Selection actions share the bottom row with the controls.
+        select(&mut rt, "ellipse-blue");
+        let actions = rect(&rt, "board-selection-actions");
+        let controls = rect(&rt, "board-controls");
+        assert!(
+            inside(canvas, "board-selection-actions", actions),
+            "selection actions leave canvas at {w}x{h}: {actions:?}"
+        );
+        assert!(
+            actions[0] + actions[2] <= controls[0] + 0.5,
+            "selection actions overlap controls at {w}x{h}: actions {actions:?} controls {controls:?}"
+        );
+        for key in [
+            "board-selection-edit-text",
+            "board-selection-link-note",
+            "board-selection-delete",
+        ] {
+            assert_touch_in(&rt, key, canvas);
+        }
+
+        // Done shares that row while the text editor sits above it.
+        select(&mut rt, "text-ink");
+        tap(&mut rt, "board-selection-edit-text");
+        frames(&mut rt, 4);
+        let editor = rect(&rt, "board-text-editor");
+        let done = rect(&rt, "board-text-done");
+        let controls = rect(&rt, "board-controls");
+        assert!(
+            inside(canvas, "board-text-editor", editor),
+            "text editor leaves canvas at {w}x{h}: {editor:?} in {canvas:?}"
+        );
+        assert_touch_in(&rt, "board-text-done", canvas);
+        assert!(
+            done[0] + done[2] <= controls[0] + 0.5,
+            "Done overlaps controls at {w}x{h}: done {done:?} controls {controls:?}"
+        );
+        assert!(
+            editor[1] + editor[3] <= done[1] + 1.0,
+            "editor overlaps Done at {w}x{h}: editor {editor:?} done {done:?}"
+        );
+    }
+}
+
+#[test]
+fn touch_edit_text_is_only_offered_when_it_can_act() {
+    let (_vault, mut rt, _path) = runtime(360.0);
+    for id in ["line-green", "freedraw-orange"] {
+        select(&mut rt, id);
+        assert!(
+            rt.find("board-selection-edit-text").is_none(),
+            "Edit text must be hidden for {id}"
+        );
+        assert!(rt.find("board-selection-link-note").is_some());
+        assert!(rt.find("board-selection-delete").is_some());
+    }
+    rt.update(|s, _| {
+        s.set_board_selection(vec!["rect-red".to_owned(), "ellipse-blue".to_owned()]);
+    });
+    frames(&mut rt, 2);
+    assert!(
+        rt.find("board-selection-edit-text").is_none(),
+        "Edit text must be hidden for a multi-selection"
+    );
+    rt.update(|s, _| s.set_board_selection(vec!["ellipse-blue".to_owned()]));
+    frames(&mut rt, 2);
+    assert!(
+        rt.find("board-selection-edit-text").is_some(),
+        "a container shape can be given a label"
+    );
+    select(&mut rt, "text-ink");
+    assert!(
+        rt.find("board-selection-edit-text").is_some(),
+        "a text element can be edited"
+    );
+}
+
+#[test]
+fn touch_multiline_text_editor_grows_and_stays_above_done() {
+    let (_vault, mut rt, _path) = runtime(360.0);
+    for _ in 0..3 {
+        tap(&mut rt, "board-zoom-in");
+    }
+    select(&mut rt, "text-ink");
+    tap(&mut rt, "board-selection-edit-text");
+    frames(&mut rt, 4);
+    let one_line = rect(&rt, "board-text-editor");
+    for line in ["second", "third", "fourth"] {
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        for ch in line.chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    frames(&mut rt, 4);
+    assert!(
+        rt.state.board_text_field.text.contains('\n'),
+        "Enter added a newline: {:?}",
+        rt.state.board_text_field.text
+    );
+    let editor = rect(&rt, "board-text-editor");
+    let canvas = canvas_rect(&rt);
+    let done = rect(&rt, "board-text-done");
+    let controls = rect(&rt, "board-controls");
+    assert!(
+        editor[3] >= one_line[3] + 8.0,
+        "multi-line editor grew: one line {one_line:?} multi {editor:?}"
+    );
+    assert!(
+        inside(canvas, "board-text-editor", editor),
+        "multi-line editor leaves canvas: {editor:?} in {canvas:?}"
+    );
+    assert!(
+        editor[1] + editor[3] <= done[1] + 1.0,
+        "multi-line editor overlaps Done: editor {editor:?} done {done:?}"
+    );
+    assert!(
+        done[1] + done[3] <= controls[1] + 1.0,
+        "Done overlaps controls: done {done:?} controls {controls:?}"
+    );
+    tap(&mut rt, "board-text-done");
+    frames(&mut rt, 4);
+    let body = shape(&rt, "text-ink").text.expect("text body");
+    assert!(
+        body.text.contains('\n'),
+        "newline committed: {:?}",
+        body.text
+    );
 }

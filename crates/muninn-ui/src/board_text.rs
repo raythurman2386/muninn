@@ -257,6 +257,29 @@ impl State {
         self.board_double_press(false)
     }
 
+    /// Whether [`Self::edit_selected_board_text`] can act on the current
+    /// selection. Used to omit the Edit text button when it would be a no-op
+    /// (multi-selection, a line, a freehand stroke, a locked element).
+    #[must_use]
+    pub fn can_edit_selected_board_text(&self) -> bool {
+        let [id] = self.board_selection() else {
+            return false;
+        };
+        let Some(model) = self.board_open.as_ref().and_then(|o| o.model.as_ref()) else {
+            return false;
+        };
+        if let Some(label) = model.bound_label(id) {
+            return label.kind == ShapeKind::Text && !label.is_deleted && !label.is_locked();
+        }
+        let Some(shape) = model.shape(id) else {
+            return false;
+        };
+        if shape.is_deleted || shape.is_locked() {
+            return false;
+        }
+        holds_label(shape.kind) || shape.kind == ShapeKind::Text
+    }
+
     /// A double click with one element selected: a text element is edited,
     /// a shape with a bound label (the box, or the label itself, which
     /// selects its box) edits that label, and a shape with none is given one,
@@ -384,34 +407,23 @@ pub(crate) fn editor(s: &State, view: crate::BoardView) -> Option<El> {
         line_height: fs * t.line_height as f32,
         ..TextStyle::new(fs, 400.0)
     };
-    let touch = s.touch_chrome();
-    let mut width = size[0] as f32 * zoom + fs;
-    let mut px = p[0];
-    let mut py = p[1];
-    let mut height = fs * t.line_height as f32;
-    if touch {
-        width = width.max(48.0);
-        height = height.max(48.0);
-        let canvas = s.board_open.as_ref().map_or([0.0, 0.0], |o| o.canvas);
-        if canvas[0] > 24.0 {
-            width = width.min((canvas[0] - 24.0).max(48.0));
-            px = px.clamp(12.0, (canvas[0] - width - 12.0).max(12.0));
-        }
-        if canvas[1] > 24.0 {
-            // Leave the Done row and the bottom controls clear below the field.
-            let reserve =
-                12.0 + crate::board_view::controls_height(s) + s.spaced(6.0) + 48.0 + s.spaced(6.0);
-            let max_y = (canvas[1] - reserve - height).max(12.0);
-            let top = (12.0 + crate::board_tools::toolbar_height(s) + 8.0).min(max_y);
-            py = py.clamp(top, max_y);
-        }
-    }
+    // Reserve the measured content height, not one line: the editor accepts
+    // newlines and wrapped lines, and a one-line height let multi-line edits
+    // run over the Done row and bottom controls.
+    let width = size[0] as f32 * zoom + fs;
+    let height = (size[1] as f32 * zoom).max(fs * t.line_height as f32);
+    let (width, px, py, height) = if s.touch_chrome() {
+        touch_editor_box(s, width, height, p)
+    } else {
+        (width, p[0], p[1], height)
+    };
     Some(
         text_input(&s.board_text_field, style)
             .key("board-text-editor")
             .pin(Some(px), Some(py), None, None)
             .w(width)
             .min_h(height)
+            .max_h(height)
             .color(ink)
             .caret(
                 ink,
@@ -431,6 +443,50 @@ pub(crate) fn editor(s: &State, view: crate::BoardView) -> Option<El> {
                 false
             }),
     )
+}
+
+/// Clamp the touch in-canvas editor to the canvas, reserving the toolbar,
+/// bottom controls (or shared Done/controls row) and the measured text height.
+fn touch_editor_box(s: &State, width: f32, height: f32, p: [f32; 2]) -> (f32, f32, f32, f32) {
+    let short = s.short_landscape();
+    let tight = crate::board_view::compact_text_editor(s);
+    let mut width = width.max(48.0);
+    let canvas = s.board_open.as_ref().map_or([0.0, 0.0], |o| o.canvas);
+    let mut px = p[0];
+    if canvas[0] > 24.0 {
+        width = width.min((canvas[0] - 24.0).max(48.0));
+        px = px.clamp(12.0, (canvas[0] - width - 12.0).max(12.0));
+    }
+    let mut height = height.max(48.0);
+    let mut py = p[1];
+    if canvas[1] > 24.0 {
+        let gap = s.spaced(if short { 4.0 } else { 6.0 });
+        let toolbar = if tight {
+            0.0
+        } else {
+            crate::board_tools::toolbar_height(s)
+        };
+        let controls = crate::board_view::controls_height(s);
+        let reserve = if short {
+            4.0 + controls + gap
+        } else {
+            12.0 + controls + s.spaced(6.0) + 48.0 + s.spaced(6.0)
+        };
+        let top = if short {
+            4.0 + toolbar + gap
+        } else if tight {
+            12.0
+        } else {
+            12.0 + toolbar + 8.0
+        };
+        let available = (canvas[1] - reserve - top).max(24.0);
+        // Keep the editor inside the canvas even when the IME leaves very
+        // little room; the field itself clips/scrolls its text.
+        height = height.min(available).max(24.0_f32.min(available));
+        let max_y = (canvas[1] - reserve - height).max(top);
+        py = py.clamp(top.min(max_y), max_y);
+    }
+    (width, px, py, height)
 }
 
 /// The touch keyboard's way out of the in-canvas editor: commit the text

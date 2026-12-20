@@ -46,6 +46,9 @@ jobs:
       - name: classifyAsset (old and new AppImage names)
         run: npm run test:classify
         working-directory: site
+      - name: Release snapshot asset URLs
+        run: npm run test:snapshot
+        working-directory: site
 
       - name: Build
         env:

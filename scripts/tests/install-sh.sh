@@ -34,7 +34,7 @@ cat > "$STAGE/muninn" <<'EOF'
 printf 'muninn 0.0.0\n'
 EOF
 chmod 755 "$STAGE/muninn"
-printf '[Desktop Entry]\nName=Muninn\nExec=muninn\n' > "$STAGE/assets/muninn.desktop"
+printf '[Desktop Entry]\nName=Muninn\nExec=muninn\n\n[Desktop Action Write]\nName=Write\nExec=muninn\n\n[Desktop Action Graph]\nName=Graph\nExec=muninn\n' > "$STAGE/assets/muninn.desktop"
 printf 'fake png payload\n' > "$STAGE/assets/logo.png"
 printf '<svg/>\n' > "$STAGE/assets/logo.svg"
 
@@ -83,6 +83,13 @@ case "$(uname -s)" in
     [ -f "$PREFIX/share/applications/muninn.desktop" ] || fail "desktop file missing"
     grep -Fq "Exec=\"$PREFIX/bin/muninn\"" "$PREFIX/share/applications/muninn.desktop" ||
       fail "desktop entry does not launch the absolute installed binary"
+    awk '/^\[Desktop Entry\]$/{inmain=1; next} /^\[/{inmain=0} inmain && /^Exec="/{found=1} END{exit !found}' \
+      "$PREFIX/share/applications/muninn.desktop" ||
+      fail "desktop entry has no Exec line in [Desktop Entry]"
+    [ "$(grep -Fc "Exec=\"$PREFIX/bin/muninn\"" "$PREFIX/share/applications/muninn.desktop")" -eq 3 ] ||
+      fail "every Exec line (main entry and desktop actions) should use the installed binary"
+    ! grep -Fq "Exec=muninn" "$PREFIX/share/applications/muninn.desktop" ||
+      fail "desktop file still contains a bare Exec=muninn"
     [ -f "$PREFIX/share/icons/hicolor/512x512/apps/muninn.png" ] || fail "PNG icon missing"
     [ -f "$PREFIX/share/icons/hicolor/scalable/apps/muninn.svg" ] || fail "SVG icon missing"
     ;;

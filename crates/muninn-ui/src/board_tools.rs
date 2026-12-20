@@ -511,7 +511,13 @@ pub(crate) fn toolbar_height(s: &State) -> f32 {
     let width = crate::board_view::canvas_chrome_width(s).min(542.0);
     let inner = (width - 2.0 * pad).max(1.0);
     let per_row = (((inner + gap) / (48.0 + gap)).floor() as usize).max(1);
-    let rows = 11usize.div_ceil(per_row);
+    // Short landscape (see `State::short_landscape`) keeps one horizontally
+    // scrollable row so the wrapped toolbar cannot swallow the tiny canvas.
+    let rows = if s.short_landscape() {
+        1
+    } else {
+        11usize.div_ceil(per_row)
+    };
     rows as f32 * 48.0 + rows.saturating_sub(1) as f32 * gap + 2.0 * pad
 }
 
@@ -535,8 +541,15 @@ pub(crate) fn toolbar(s: &State, k: &Kit) -> El {
     if touch {
         // Phones and tablets wrap the eleven 48 pt tools onto rows instead of
         // painting past the canvas; the overlay column positions the pill.
+        // Short landscape uses one horizontally scrollable row to preserve
+        // canvas height.
         let width = crate::board_view::canvas_chrome_width(s).min(542.0);
-        bar = bar.w(width).max_w(width).flex_wrap();
+        bar = bar.w(width).max_w(width).min_w(0.0);
+        if s.short_landscape() {
+            bar = bar.h(toolbar_height(s)).scroll_x();
+        } else {
+            bar = bar.flex_wrap();
+        }
     } else {
         bar = bar.pin(Some(12.0), Some(12.0), None, None);
     }

@@ -8,7 +8,7 @@
     {
       "name": "checksums.txt",
       "size": 965,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565668",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/checksums.txt",
       "contentType": "text/plain; charset=utf-8",
       "digest": "sha256:4e46003ac7645e653d922143f134e9485ed2e29ea90b8139f32eee8ba363eb54",
       "sha256": "4e46003ac7645e653d922143f134e9485ed2e29ea90b8139f32eee8ba363eb54"
@@ -16,7 +16,7 @@
     {
       "name": "checksums.txt.sigstore.json",
       "size": 10116,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565683",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/checksums.txt.sigstore.json",
       "contentType": "application/json",
       "digest": "sha256:26dd371f5ac666c552f5a2935510ae3403a3a37897d31c180ded8346c6be7e5e",
       "sha256": "26dd371f5ac666c552f5a2935510ae3403a3a37897d31c180ded8346c6be7e5e"
@@ -24,7 +24,7 @@
     {
       "name": "install.sh",
       "size": 14987,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565598",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/install.sh",
       "contentType": "application/x-shellscript",
       "digest": "sha256:3d668888b9174cb4c1d0aadbe2c87f4a7eb6740c0a39b90e044ded85b4faf248",
       "sha256": "3d668888b9174cb4c1d0aadbe2c87f4a7eb6740c0a39b90e044ded85b4faf248"
@@ -32,7 +32,7 @@
     {
       "name": "Muninn-0.19.0-aarch64.AppImage",
       "size": 26819080,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565581",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/Muninn-0.19.0-aarch64.AppImage",
       "contentType": "application/vnd.appimage",
       "digest": "sha256:2ecf7298db3eeab6c3c1ba7c45aca8d9c76af625398056f6e078a056097d7204",
       "sha256": "2ecf7298db3eeab6c3c1ba7c45aca8d9c76af625398056f6e078a056097d7204"
@@ -40,7 +40,7 @@
     {
       "name": "Muninn-0.19.0-x86_64.AppImage",
       "size": 28432888,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565588",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/Muninn-0.19.0-x86_64.AppImage",
       "contentType": "application/vnd.appimage",
       "digest": "sha256:8f0d2d5958da128bf0c296b730cc3c7f66364f628163581c050d8d267e010938",
       "sha256": "8f0d2d5958da128bf0c296b730cc3c7f66364f628163581c050d8d267e010938"
@@ -48,7 +48,7 @@
     {
       "name": "Muninn-0.19.0.0-x64-unsigned-store.msix",
       "size": 25449148,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565591",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/Muninn-0.19.0.0-x64-unsigned-store.msix",
       "contentType": "application/msix",
       "digest": "sha256:fc5587fe3b508df23b39e68e8ef531ac9c93f632e36248f9fea95ed170e6171e",
       "sha256": "fc5587fe3b508df23b39e68e8ef531ac9c93f632e36248f9fea95ed170e6171e"
@@ -56,7 +56,7 @@
     {
       "name": "muninn_0.19.0-1_amd64.deb",
       "size": 21131272,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565356",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_0.19.0-1_amd64.deb",
       "contentType": "application/x-debian-package",
       "digest": "sha256:a7f7cfe01e0b07af777cc80879c7c5e269960e06e5bbe7ec022148d2b85c2b71",
       "sha256": "a7f7cfe01e0b07af777cc80879c7c5e269960e06e5bbe7ec022148d2b85c2b71"
@@ -64,7 +64,7 @@
     {
       "name": "muninn_0.19.0-1_arm64.deb",
       "size": 18762972,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565576",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_0.19.0-1_arm64.deb",
       "contentType": "application/x-debian-package",
       "digest": "sha256:6c4c73ef1c93af637abaf58df0c63c7ba55ced3364f1a927b0c3e4b7c843bf0c",
       "sha256": "6c4c73ef1c93af637abaf58df0c63c7ba55ced3364f1a927b0c3e4b7c843bf0c"
@@ -72,7 +72,7 @@
     {
       "name": "muninn_v0.19.0_linux_aarch64.tar.gz",
       "size": 28977642,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565362",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_linux_aarch64.tar.gz",
       "contentType": "application/x-gtar",
       "digest": "sha256:965a187ebb71422c7b94195ca19a648686c46ebb7764ff9b4aa1f28ad5568930",
       "sha256": "965a187ebb71422c7b94195ca19a648686c46ebb7764ff9b4aa1f28ad5568930"
@@ -80,7 +80,7 @@
     {
       "name": "muninn_v0.19.0_linux_x86_64.tar.gz",
       "size": 30605226,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565361",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_linux_x86_64.tar.gz",
       "contentType": "application/x-gtar",
       "digest": "sha256:10257f117f6c7a67b04bab96b419ffed3fb8e7232ded9a8b633235c04270b140",
       "sha256": "10257f117f6c7a67b04bab96b419ffed3fb8e7232ded9a8b633235c04270b140"
@@ -88,7 +88,7 @@
     {
       "name": "muninn_v0.19.0_macos_aarch64.tar.gz",
       "size": 25443604,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565355",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_macos_aarch64.tar.gz",
       "contentType": "application/x-gtar",
       "digest": "sha256:be127bde98bd77acd0dc7cc6800075257e97c278ad0d583e020be1438326808d",
       "sha256": "be127bde98bd77acd0dc7cc6800075257e97c278ad0d583e020be1438326808d"
@@ -96,7 +96,7 @@
     {
       "name": "muninn_v0.19.0_windows_x86_64.zip",
       "size": 24046283,
-      "url": "https://api.github.com/repos/raythurman2386/muninn/releases/assets/896565359",
+      "url": "https://github.com/raythurman2386/muninn/releases/download/v0.19.0/muninn_v0.19.0_windows_x86_64.zip",
       "contentType": "application/zip",
       "digest": "sha256:623f06a1fc7048e7fb6c3ea2796c5ab1d9df136c3740688cc759ef6888e7433d",
       "sha256": "623f06a1fc7048e7fb6c3ea2796c5ab1d9df136c3740688cc759ef6888e7433d"
