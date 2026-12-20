@@ -495,6 +495,18 @@ fn touch_edit_text_action_commits_with_done_and_survives_ime_inset() {
         done[1] + done[3] <= controls[1] + 1.0,
         "Done overlaps controls: done {done:?} controls {controls:?}"
     );
+    assert!(
+        editor[1] + editor[3] <= done[1] + 1.0,
+        "editor overlaps Done with the IME up: editor {editor:?} done {done:?}"
+    );
+    assert!(
+        rt.find("board-toolbar").is_none(),
+        "the toolbar yields to the editor and keyboard"
+    );
+    assert!(
+        rt.find("board-surface-title").is_none(),
+        "the board heading yields to the editor and keyboard"
+    );
 
     for ch in "!".chars() {
         rt.key(KeyEvent {

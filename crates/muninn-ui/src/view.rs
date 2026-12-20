@@ -4270,7 +4270,9 @@ fn main(s: &State, k: &Kit) -> El {
 /// The compact active-vault strip, hidden only on a short landscape Board so
 /// the canvas gets the height back. It returns in portrait and on other pages.
 fn active_vault_strip_visible(s: &State) -> bool {
-    s.compact() && !(s.mode == Mode::Board && s.short_landscape())
+    s.compact()
+        && !(s.mode == Mode::Board
+            && (s.short_landscape() || crate::board_view::compact_text_editor(s)))
 }
 
 /// Phone navigation: one thumb-reachable row for the five modes and the

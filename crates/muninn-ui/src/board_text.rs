@@ -449,6 +449,7 @@ pub(crate) fn editor(s: &State, view: crate::BoardView) -> Option<El> {
 /// bottom controls (or shared Done/controls row) and the measured text height.
 fn touch_editor_box(s: &State, width: f32, height: f32, p: [f32; 2]) -> (f32, f32, f32, f32) {
     let short = s.short_landscape();
+    let tight = crate::board_view::compact_text_editor(s);
     let mut width = width.max(48.0);
     let canvas = s.board_open.as_ref().map_or([0.0, 0.0], |o| o.canvas);
     let mut px = p[0];
@@ -460,7 +461,11 @@ fn touch_editor_box(s: &State, width: f32, height: f32, p: [f32; 2]) -> (f32, f3
     let mut py = p[1];
     if canvas[1] > 24.0 {
         let gap = s.spaced(if short { 4.0 } else { 6.0 });
-        let toolbar = crate::board_tools::toolbar_height(s);
+        let toolbar = if tight {
+            0.0
+        } else {
+            crate::board_tools::toolbar_height(s)
+        };
         let controls = crate::board_view::controls_height(s);
         let reserve = if short {
             4.0 + controls + gap
@@ -469,6 +474,8 @@ fn touch_editor_box(s: &State, width: f32, height: f32, p: [f32; 2]) -> (f32, f3
         };
         let top = if short {
             4.0 + toolbar + gap
+        } else if tight {
+            12.0
         } else {
             12.0 + toolbar + 8.0
         };

@@ -80,7 +80,9 @@ changing desktop keyboard/mouse controls. On touch chrome:
   Done button above the bottom controls (beside them in short landscape) that
   commits the text and drops the keyboard; the editor keeps its existing Escape
   and click-away commits. Its touch height follows the measured multi-line
-  content and stays inside the canvas above Done and the controls.
+  content and stays inside the canvas above Done and the controls; while the
+  software keyboard is up, the toolbar, heading and vault strip yield that
+  space to the editor and Done.
 - Selection handles are finger-sized (24 pt on touch, 8 pt on desktop), and a
   long press (Rune's secondary press) selects the element under the finger with
   a generous slop. Touching empty canvas, Escape or another tool clears it.

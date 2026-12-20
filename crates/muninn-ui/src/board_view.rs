@@ -1339,7 +1339,7 @@ fn surface(s: &State, k: &Kit) -> El {
             t(TextKey::BoardPageNoSelectionDetail).to_owned(),
         ),
     };
-    let short = s.short_landscape();
+    let hide_heading = s.short_landscape() || compact_text_editor(s);
     let conflict = s
         .board_open
         .as_ref()
@@ -1358,7 +1358,7 @@ fn surface(s: &State, k: &Kit) -> El {
             )
         });
     let heading = board_heading(s, k, title, detail, status);
-    let (heading, conflict) = match (conflict, short) {
+    let (heading, conflict) = match (conflict, hide_heading) {
         (Some(bar), false) => (heading.child(bar), None),
         (bar, _) => (heading, bar),
     };
@@ -1407,7 +1407,7 @@ fn surface(s: &State, k: &Kit) -> El {
     // heading would say "No boards yet" a second time. Short landscape hides
     // the heading to keep the canvas usable, but a disk conflict still needs
     // its resolution bar on screen.
-    if short {
+    if hide_heading {
         if let Some(bar) = conflict {
             panel = panel.child(bar);
         }
@@ -1723,6 +1723,9 @@ fn board_canvas(s: &State, k: &Kit, open: &OpenBoard, scene: &BoardScene) -> El 
 /// The touch Board's top overlay column: the wrapped (or, in short
 /// landscape, horizontally scrollable) toolbar and the palette beneath it.
 fn touch_chrome_layer(s: &State, k: &Kit) -> El {
+    if compact_text_editor(s) && !s.board_palette {
+        return el();
+    }
     let short = s.short_landscape();
     let inset = if short { 4.0 } else { 12.0 };
     let mut chrome = col()
@@ -1806,6 +1809,15 @@ pub(crate) fn controls_height(s: &State) -> f32 {
     } else {
         30.0
     }
+}
+
+/// True while the touch text editor is open with the software keyboard up
+/// (or in short landscape), when the Board toolbar, heading and vault strip
+/// step aside so the editor, Done and controls fit inside the canvas.
+pub(crate) fn compact_text_editor(s: &State) -> bool {
+    s.board_text.is_some()
+        && s.touch_chrome()
+        && (s.short_landscape() || s.keyboard_inset.get() > 0.0)
 }
 
 /// Touch selection actions: Edit text, Link note and Delete, each a 48 dp
