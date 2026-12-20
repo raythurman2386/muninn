@@ -30,10 +30,10 @@ keeps the original branch numbers so the individual slices remain traceable.
 | C1 | One-handed reach of destinations | Bottom bar landed; needs thumb-reach review on device |
 | C2 | ≥48 dp targets | 48 dp targets cover the bottom bar, drawer, topbar, mode switch, command-palette entry and rows, active-vault control, vault index, Board (toolbar, palette swatches, bottom controls, selection action bar and text Done), Graph, Kanban and Settings controls on phones and touch tablets (600 dp and wider, at least 480 dp tall), with headless tests for those lists; not every remaining page control has an automated 48 dp assertion and the on-device Accessibility Scanner pass is still pending. Non-touch desktop pointer chrome is unchanged |
 | C3 | No hover-only actions | Note/folder menus reachable by overflow; graph/kanban hover states still need a tap equivalent |
-| C4 | IME never covers focused field | Insets wired into root/main; needs device verification with a real soft keyboard |
+| C4 | IME never covers focused field | Insets wired into root/main; on Pixel 10/Android 17 the command palette sits above the keyboard and the touch Board editor/Done/controls stay inside the canvas with the IME up (2026-12-20). A full field-by-field soft-keyboard sweep still needs device verification |
 | C5 | No horizontal scrolling | Editor/reader padding and completion/palette widths landed; Kanban lanes still scroll horizontally by design |
 | C6 | 200 % text scaling | The shared view consumes `system_text_scale()` and clamps it to 1.0-2.0, covered by desktop and web 200 percent tests. The pinned Rune Android host does not forward `Configuration.fontScale`, so Android currently reports 1.0; forwarding it needs a Rune host change, then on-device verification remains |
-| C7 | Orientation/resize survives | Rune host handles resize; Muninn state restore not device-tested |
+| C7 | Orientation/resize survives | Fails on Pixel 10/Android 17: Rune refuses the new Surface size after rotation (`Surface::configure` GPU-idle wait) and leaves a blank window; tracked in #514. Headless resize/layout tests pass; portrait cold relaunch recovers |
 | C8 | Safe areas / gesture insets | `Cx::safe_area()` / `keyboard_inset()` wired; gesture-nav conflict not device-tested |
 | C9 | TalkBack core flows | Named controls landed; no speech pass yet |
 | C10 | Dark mode / system theme | Existing theme system; phone-specific contrast not re-tested |
@@ -140,8 +140,32 @@ actions. The touch text editor measures multi-line content and Edit text is
 only offered when it can act. Edits go through the existing record, autosave,
 recovery and disk-guard paths. Headless coverage lives in
 `crates/muninn-ui/tests/phone_board.rs` and `tablet_touch.rs`; desktop
-keyboard/mouse controls are unchanged. On-device TalkBack/IME verification
-remains part of the mobile checklist.
+keyboard/mouse controls are unchanged. IME layout was verified on a Pixel 10
+(2026-12-20, #511); TalkBack and landscape verification remain open (rotation
+is blocked by #514).
+
+## Device verification (2026-12-20, #511)
+
+Pixel 10, Android 17, 1080×2424 at 420 dpi, release arm64 APK built from the
+0.20.0 branch (debug-signed for installation):
+
+- Cold launch: no fatal/UnsatisfiedLinkError/NoClassDefFoundError in logcat.
+- Touch Board: toolbar, palette toggle/swatches, controls and hint render
+  inside the screen; drawing and autosave work; selecting a shape shows the
+  Edit text / Link note / Delete actions.
+- Touch text editing with the soft keyboard up: toolbar, heading and vault
+  strip yield; a multi-line editor, Done and the controls stay inside the
+  canvas without overlap; Done commits and the text survives recovery.
+- Command palette opens from the Notes/Write view via the topbar magnifier;
+  with the keyboard up the palette stays inside the safe area above the IME.
+- SAF folder vault (`Documents/MuninnSmoke`): picked with Open folder +
+  Allow, marked current; created a board, drew a rectangle, autosaved to the
+  exact `Untitled board.excalidraw` name, and reopened with no `Could not read`.
+- Blocked: rotating to landscape fails in the pinned Rune surface reconfigure
+  (`Surface::configure` GPU-idle wait, #514), leaving the window blank; this
+  blocks the short-landscape Board and landscape+IME palette device gates.
+  Hardware `Ctrl+Shift+P` via adb keycombination was inconclusive; TalkBack
+  and Accessibility Scanner were not run.
 
 ## Verification commands
 
