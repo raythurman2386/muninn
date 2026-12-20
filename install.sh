@@ -456,10 +456,13 @@ if [ "$OS_NAME" = "Linux" ]; then
     # session's PATH, which it usually is not. Point the entry at the real
     # absolute binary; keep the path quoted and escaped for desktop entries.
     exec_path=$(printf '%s' "$PREFIX/bin/muninn" | sed 's/[\\"`$]/\\&/g; s/%/%%/g')
-    {
-      awk '!/^Exec=/' "$desktop_src"
-      printf 'Exec="%s"\n' "$exec_path"
-    } > "$PREFIX/share/applications/muninn.desktop"
+    # Replace each group's Exec= in place (the main entry and every desktop
+    # action), rather than appending one line at EOF where it would belong to
+    # the last action instead of [Desktop Entry].
+    EXEC_LINE="Exec=\"$exec_path\"" awk '
+      /^Exec=/ { print ENVIRON["EXEC_LINE"]; next }
+      { print }
+    ' "$desktop_src" > "$PREFIX/share/applications/muninn.desktop"
     printf '%s\n' "$PREFIX/share/applications/muninn.desktop" >> "$RECEIPT_NEW"
   fi
 
