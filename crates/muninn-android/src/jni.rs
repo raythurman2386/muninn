@@ -1,4 +1,4 @@
-//! The three JNI handshakes this crate needs.
+//! The five JNI handshakes this crate needs.
 //!
 //! 1. Kotlin unwraps the Android Keystore-held data key and hands this process
 //!    the 32 plaintext bytes once. Everything else — the Keystore key, the
@@ -19,6 +19,9 @@
 //! 4. Kotlin's `MuninnTextScale` forwards Android's `Configuration.fontScale`
 //!    to `muninn-ui`'s host override, because the pinned Rune Android host
 //!    does not sample it (#512). The shared view sanitizes and clamps it.
+//! 5. `MuninnLifecycle` sets an atomic flag on `onPause`/`onStop`; the phone's
+//!    `poll` drains it and runs the shared close flush (#513). Only a bool
+//!    crosses; the `State` stays in Rune's host runtime.
 //!
 //! Naming follows the JVM's JNI convention, e.g.
 //! `dev.rune.MuninnKeystore.nativeInstallDataKey(byte[]): Boolean` is
@@ -33,6 +36,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
 use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jlong};
@@ -269,4 +273,34 @@ pub extern "system" fn Java_dev_rune_MuninnTextScale_nativeSetHostTextScale(
             JNI_FALSE
         }
     })
+}
+
+/// Set by Kotlin's `MuninnLifecycle` from `onPause`/`onStop`; drained by the
+/// phone's `poll` on the next synchronous frame (#513).
+static FLUSH_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Ask the phone host to run [`State::flush_before_quit`](muninn_ui::State::flush_before_quit)
+/// on its next poll.
+pub(crate) fn request_flush() {
+    FLUSH_REQUESTED.store(true, Ordering::Release);
+}
+
+/// Take and clear a pending Android lifecycle flush request.
+pub(crate) fn take_flush_request() -> bool {
+    FLUSH_REQUESTED.swap(false, Ordering::AcqRel)
+}
+
+/// `dev.rune.MuninnLifecycle.nativeRequestFlush()`.
+///
+/// # Safety
+///
+/// Called by the JVM with no arguments. The function touches only an atomic
+/// flag and runs inside [`catch_unwind`], so a panic cannot unwind across the
+/// JNI boundary. Nothing is dereferenced or retained.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rune_MuninnLifecycle_nativeRequestFlush(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(request_flush));
 }

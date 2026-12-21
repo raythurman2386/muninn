@@ -1704,6 +1704,106 @@ fn keystore_discard_policy_and_runeview_lifecycle_guards() {
     );
 }
 
+/// #513 (C14): Android `onPause`/`onStop` must reach the shared
+/// `State::flush_before_quit` path through the host's poll before process death,
+/// not `onDestroy`. Pin the Kotlin lifecycle -> JNI flag -> poll flush wiring so
+/// a Rune re-vendor or edit cannot silently drop the save point.
+#[test]
+fn android_lifecycle_flush_is_wired_through_jni_to_poll() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let activity =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
+            .expect("RuneActivity.kt");
+    assert!(activity.contains("runeViewOrNull()?.onPause()"));
+    let on_stop = activity.find("override fun onStop()").expect("onStop");
+    let stop_body = &activity[on_stop..(on_stop + 500).min(activity.len())];
+    assert!(
+        stop_body.contains("runeViewOrNull()?.onStop()"),
+        "the activity's onStop must forward to RuneView"
+    );
+
+    let view = std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneView.kt"))
+        .expect("RuneView.kt");
+    assert!(
+        view.contains("Muninn patch (#513)"),
+        "the RuneView lifecycle patch must be marked as a Muninn patch"
+    );
+    let on_pause = view.find("fun onPause()").expect("RuneView.onPause");
+    let pause_body = &view[on_pause..(on_pause + 600).min(view.len())];
+    let flush = pause_body
+        .find("flushBeforeBackground()")
+        .expect("onPause flushes before pausing");
+    let native_pause = pause_body.find("nativePause()").expect("nativePause call");
+    assert!(
+        flush < native_pause,
+        "the flush frame must run before nativePause cancels frames"
+    );
+    let on_stop = view.find("fun onStop()").expect("RuneView.onStop exists");
+    let stop_body = &view[on_stop..(on_stop + 400).min(view.len())];
+    assert!(
+        stop_body.contains("flushBeforeBackground()"),
+        "RuneView.onStop must use the same flush hook"
+    );
+    let flush_fn = view
+        .find("private fun flushBeforeBackground()")
+        .expect("flushBeforeBackground");
+    let flush_body = &view[flush_fn..(flush_fn + 900).min(view.len())];
+    let finish = flush_body
+        .find("nativeFinishComposingText()")
+        .expect("composition commit");
+    let first_frame = flush_body.find("nativeFrame()").expect("first frame");
+    let request = flush_body
+        .find("MuninnLifecycle.requestFlush()")
+        .expect("JNI flush request");
+    let second_frame = flush_body[request..]
+        .find("nativeFrame()")
+        .map(|offset| request + offset)
+        .expect("second flush frame");
+    assert!(
+        finish < first_frame && first_frame < request && request < second_frame,
+        "composition becomes text before the frame that drains the flush request"
+    );
+
+    let lifecycle =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/MuninnLifecycle.kt"))
+            .expect("MuninnLifecycle.kt");
+    for needle in [
+        "object MuninnLifecycle",
+        "fun requestFlush()",
+        "runCatching { nativeRequestFlush() }",
+        "external fun nativeRequestFlush()",
+    ] {
+        assert!(
+            lifecycle.contains(needle),
+            "MuninnLifecycle.kt is missing {needle}"
+        );
+    }
+
+    let jni = std::fs::read_to_string(crate_root.join("src/jni.rs")).expect("src/jni.rs");
+    for needle in [
+        "Java_dev_rune_MuninnLifecycle_nativeRequestFlush",
+        "static FLUSH_REQUESTED: AtomicBool",
+        "pub(crate) fn request_flush()",
+        "FLUSH_REQUESTED.swap(false, Ordering::AcqRel)",
+    ] {
+        assert!(jni.contains(needle), "src/jni.rs is missing {needle}");
+    }
+
+    let lib = std::fs::read_to_string(crate_root.join("src/lib.rs")).expect("src/lib.rs");
+    let poll = lib.find("fn poll(s: &mut State").expect("poll");
+    let poll_body = &lib[poll..(poll + 1200).min(lib.len())];
+    let take = poll_body
+        .find("jni::take_flush_request()")
+        .expect("poll drains the lifecycle flag");
+    let flush = poll_body
+        .find("s.flush_before_quit()")
+        .expect("poll reuses the shared close flush");
+    assert!(
+        take < flush,
+        "poll must check the lifecycle flag before calling the shared flush"
+    );
+}
+
 /// The NDK/build-tools guards must fail loudly rather than silently skip the
 /// 16 KB checks: an unreadable NDK revision is an error, build-tools older than
 /// 35 cannot `zipalign -P`, and `sort -V` must not promote a preview toolchain.

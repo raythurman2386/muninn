@@ -47,6 +47,9 @@ open class RuneView(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var frameScheduled = false
+    // Muninn patch (#513): true until onResume, so onStop after onPause does not
+    // enqueue a flush frame that cannot run while paused.
+    private var hostPaused = true
     private var surfaceTranslucent = false
     private var imeEnabled = false
     private var imeInputType: Int = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -811,14 +814,45 @@ open class RuneView(
     }
 
     fun onResume() {
+        hostPaused = false
         syncLongPressTimeout()
         nativeResume()
     }
 
     fun onPause() {
+        // Muninn patch (#513): flush dirty note/board/Kanban edits through the
+        // host's shared close path while frames can still run, before Android
+        // stops the scheduler and may later kill the process without
+        // onDestroy.
+        flushBeforeBackground()
+        hostPaused = true
         selectionOverlay.dismissAll()
         cancelFrame()
         nativePause()
+    }
+
+    fun onStop() {
+        // Muninn patch (#513): onStop is Android's documented save point. onPause
+        // already flushed in the normal lifecycle; this covers a stop that did
+        // not pass through onPause, and is a no-op once the host is paused.
+        flushBeforeBackground()
+    }
+
+    /**
+     * Muninn patch (#513): commit any open IME composition into the field, then
+     * run one synchronous host frame so `muninn-android::poll` can drain
+     * [MuninnLifecycle.requestFlush] and call `State::flush_before_quit()`
+     * before backgrounding. A paused host cannot draw, so this is skipped.
+     */
+    private fun flushBeforeBackground() {
+        if (hostPaused) return
+        // `nativeFinishComposingText` only queues the FinishIme action; the
+        // first frame applies it to the field. The second frame polls with the
+        // flush flag set, so composed CJK text is saved too.
+        nativeFinishComposingText()
+        nativeFrame()
+        MuninnLifecycle.requestFlush()
+        nativeFrame()
     }
 
     fun onDarkModeChanged(dark: Boolean) {

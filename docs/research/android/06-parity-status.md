@@ -40,7 +40,7 @@ keeps the original branch numbers so the individual slices remain traceable.
 | C11 | Reduced motion | Existing suite passes on the new Rune pin |
 | C12 | Smooth interaction | Not measured; needs Macrobenchmark/FrameTimeline |
 | C13 | Offline write path | PWA service worker + OPFS landed; airplane-mode check pending |
-| C14 | No data loss on backgrounding | Existing autosave/recovery; Android `onStop` flush not wired |
+| C14 | No data loss on backgrounding | `onPause`/`onStop` route through `MuninnLifecycle` JNI to the shared `flush_before_quit` path; host tests cover dirty note/board/Kanban flush (existing autosave/recovery remains the crash net). Manual force-stop/resume device test still pending |
 | C15 | Battery-neutral background | No background service exists; compliant by construction |
 | C16 | Accessible text input | Rune InputConnection works upstream; composition/CJK not device-tested |
 
