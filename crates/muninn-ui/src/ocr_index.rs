@@ -27,6 +27,30 @@ use crate::recovery::vault_id;
 /// How often `poll` checks an OCR run in flight.
 pub(crate) const OCR_WAKE: Duration = Duration::from_millis(120);
 
+/// Battery percent below which Android background OCR waits, even while charging.
+pub const OCR_LOW_BATTERY: u8 = 20;
+
+/// Whether background OCR may run.
+///
+/// Desktop is unrestricted. Android runs only while charging and at or above
+/// [`OCR_LOW_BATTERY`], unless the person pressed Recognize now.
+#[must_use]
+pub fn ocr_may_run(limited: bool, charging: bool, percent: u8, on_demand: bool) -> bool {
+    if !limited || on_demand {
+        return true;
+    }
+    charging && percent >= OCR_LOW_BATTERY
+}
+
+/// Record the phone's charging state and battery percent.
+///
+/// The Android host calls this from its poll. Desktop never limits OCR this way.
+pub fn set_ocr_power(state: &mut State, limited: bool, charging: bool, percent: u8) {
+    state.ocr_power_limited = limited;
+    state.ocr_charging = charging;
+    state.ocr_battery_percent = percent.min(100);
+}
+
 /// Visible OCR status for settings and the status bar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OcrStatus {
@@ -146,11 +170,21 @@ impl State {
             self.reload_ocr_search();
         }
 
+        let power_ok = ocr_may_run(
+            self.ocr_power_limited,
+            self.ocr_charging,
+            self.ocr_battery_percent,
+            self.ocr_on_demand,
+        );
         if let Some(control) = self.ocr_control.as_ref() {
-            if self.is_typing() {
+            if self.is_typing() || !power_ok {
                 if !control.is_paused() {
                     control.pause();
                     self.ocr_status.paused = true;
+                    if !power_ok {
+                        self.ocr_status.message =
+                            Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
+                    }
                     changed = true;
                 }
             } else if control.is_paused() {
@@ -204,6 +238,7 @@ impl State {
         if finished {
             self.ocr_inbox = None;
             self.ocr_control = None;
+            self.ocr_on_demand = false;
         } else if self.ocr_inbox.is_none() {
             self.start_ocr_if_ready();
         }
@@ -221,8 +256,35 @@ impl State {
         self.ocr_status.paused = false;
     }
 
+    /// Run the current OCR queue even when the phone is on battery.
+    pub fn recognize_ocr_now(&mut self) {
+        self.ocr_on_demand = true;
+        self.start_ocr_if_ready();
+    }
+
+    /// Whether Android power rules are currently holding OCR back.
+    #[must_use]
+    pub fn ocr_waiting_for_power(&self) -> bool {
+        !ocr_may_run(
+            self.ocr_power_limited,
+            self.ocr_charging,
+            self.ocr_battery_percent,
+            self.ocr_on_demand,
+        )
+    }
+
     fn start_ocr_if_ready(&mut self) {
         if !self.settings.recognize_text_in_images || self.ocr_inbox.is_some() || self.loading() {
+            return;
+        }
+        if !ocr_may_run(
+            self.ocr_power_limited,
+            self.ocr_charging,
+            self.ocr_battery_percent,
+            self.ocr_on_demand,
+        ) {
+            self.ocr_status.paused = true;
+            self.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
             return;
         }
         match self.ocr_model_health() {
@@ -349,7 +411,13 @@ impl State {
 }
 
 /// Image attachments that still need OCR, skipping locked-only files.
-pub(crate) fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
+///
+/// Bytes come from the vault store, so a SAF vault uses the same planner.
+pub fn ocr_plan_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
+    plan_vault_jobs(vault, cache)
+}
+
+fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
     let allowed = readable_attachments(vault);
     let hide_unknown = vault
         .notes

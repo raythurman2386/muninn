@@ -1011,6 +1011,8 @@ keys! {
     SettingsOcrCacheCleared => "settings.ocr.cache_cleared",
     SettingsOcrProgress => "settings.ocr.progress",
     SettingsOcrPaused => "settings.ocr.paused",
+    SettingsOcrBatteryPaused => "settings.ocr.battery_paused",
+    SettingsOcrRecognizeNow => "settings.ocr.recognize_now",
     SettingsOcrLicense => "settings.ocr.license",
     SearchFoundInImages => "search.found_in_images",
     ImportNeedsOcrHint => "import.needs_ocr.hint",

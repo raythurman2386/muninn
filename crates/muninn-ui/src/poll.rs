@@ -145,11 +145,11 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // native: OCR indexes image attachments on a worker; drain progress and
     // keep polling while a run or a model download is in flight.
-    #[cfg(feature = "native")]
+    #[cfg(feature = "ocr")]
     if s.poll_ocr() {
         changed = true;
     }
-    #[cfg(feature = "native")]
+    #[cfg(feature = "ocr")]
     if s.ocr_busy() {
         tx.wake_after(crate::ocr_index::OCR_WAKE);
     }

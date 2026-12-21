@@ -431,7 +431,13 @@ fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
             changed = true;
         }
     }
+    if let Some((charging, percent)) = jni::power_report() {
+        muninn_ui::set_ocr_power(s, true, charging, percent);
+    }
     changed |= muninn_ui::poll(s, t, tx);
+    if s.recognize_text_in_images() && s.ocr_waiting_for_power() {
+        tx.wake_after(std::time::Duration::from_secs(2));
+    }
     // Ask for the next poll *before* draining. A worker that finishes between the
     // drain and this check would otherwise leave no wake armed, and a resting
     // window would not show its status line until the next input: the busy check

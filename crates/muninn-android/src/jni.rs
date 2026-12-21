@@ -39,7 +39,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
-use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jlong};
+use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
 use ::jni::{JNIEnv, JavaVM};
 use zeroize::Zeroizing;
 
@@ -288,6 +288,41 @@ pub(crate) fn request_flush() {
 /// Take and clear a pending Android lifecycle flush request.
 pub(crate) fn take_flush_request() -> bool {
     FLUSH_REQUESTED.swap(false, Ordering::AcqRel)
+}
+
+/// Charging flag and battery percent reported by `MuninnPower`.
+static POWER_CHARGING: AtomicBool = AtomicBool::new(false);
+static POWER_PERCENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static POWER_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Latest battery report, if Kotlin has sent one.
+pub(crate) fn power_report() -> Option<(bool, u8)> {
+    POWER_SEEN.load(Ordering::Acquire).then(|| {
+        (
+            POWER_CHARGING.load(Ordering::Acquire),
+            POWER_PERCENT.load(Ordering::Acquire),
+        )
+    })
+}
+
+/// `dev.rune.MuninnPower.nativeReport(boolean, int)`.
+///
+/// # Safety
+///
+/// Called by the JVM with a charging flag and a battery percent. The function
+/// stores those two values in atomics and runs inside [`catch_unwind`].
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rune_MuninnPower_nativeReport(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    charging: jni::sys::jboolean,
+    percent: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        POWER_CHARGING.store(charging != 0, Ordering::Release);
+        POWER_PERCENT.store(percent.clamp(0, 100) as u8, Ordering::Release);
+        POWER_SEEN.store(true, Ordering::Release);
+    }));
 }
 
 /// `dev.rune.MuninnLifecycle.nativeRequestFlush()`.

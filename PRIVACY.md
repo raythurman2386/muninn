@@ -34,7 +34,7 @@ filename (title), folder, file size and modification time.
 
 Recognize text in images is off until you turn it on in Settings. When it is on, Muninn reads printed text from image attachments on your device. The recognized text is stored in the app's local data, not in the vault, and it is not synced.
 
-The OCR models are not included in the app. Muninn downloads them only when you press Download OCR models. That download sends no notes and no vault data. The model weights are licensed CC BY-SA 4.0 by Robert Knight (ocrs).
+The OCR models are not included in the app. Muninn downloads them only when you press Download OCR models. That download sends no notes and no vault data. The model weights are licensed CC BY-SA 4.0 by Robert Knight (ocrs). On Android the models are stored in the app's private storage. Background recognition on Android waits until the phone is charging and the battery is at least 20%, unless you press Recognize now.
 
 ## Optional sync
 

@@ -51,8 +51,10 @@ mod kanban_wrap;
 mod keys;
 mod lock_session;
 mod mode;
-#[cfg(feature = "native")]
+#[cfg(feature = "ocr")]
 mod ocr_index;
+#[cfg(feature = "ocr")]
+pub use ocr_index::{ocr_may_run, ocr_plan_jobs, set_ocr_power};
 mod omarchy;
 mod overlay;
 mod paste;

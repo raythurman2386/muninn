@@ -141,3 +141,38 @@ fn ocr_off_hides_image_hits_and_on_shows_them() {
     let _ = fs::remove_dir_all(config);
     let _ = fs::remove_dir_all(state_home);
 }
+
+#[test]
+fn android_ocr_waits_for_charging_unless_asked_now() {
+    use muninn_ui::ocr_may_run;
+    assert!(ocr_may_run(false, false, 5, false));
+    assert!(!ocr_may_run(true, false, 80, false));
+    assert!(!ocr_may_run(true, true, 19, false));
+    assert!(ocr_may_run(true, true, 20, false));
+    assert!(ocr_may_run(true, false, 5, true));
+}
+
+#[test]
+fn models_download_into_the_app_state_home() {
+    let state_home = unique_dir("models");
+    let dir = muninn_ocr::model_dir(&state_home);
+    assert!(dir.starts_with(&state_home));
+    assert!(dir.ends_with("muninn/models/ocr"));
+    let _ = fs::remove_dir_all(state_home);
+}
+
+#[test]
+fn ocr_reads_image_bytes_through_the_vault_store() {
+    use std::sync::Arc;
+    let store = muninn_core::MemoryStore::new("/saf-vault");
+    store.put_file("Home.md", b"# Home\n\n![[pic.png]]\n");
+    store.put_file("pic.png", b"saf-image-bytes");
+    let vault = muninn_core::Vault::open(Arc::new(store)).expect("vault");
+    let home = unique_dir("saf-cache");
+    let cache = muninn_ocr::DerivedCache::open(&home, "saf", Some(&vault.root)).expect("cache");
+    let jobs = muninn_ui::ocr_plan_jobs(&vault, &cache);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].rel, "pic.png");
+    assert_eq!(jobs[0].bytes, b"saf-image-bytes");
+    let _ = fs::remove_dir_all(home);
+}

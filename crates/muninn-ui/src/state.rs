@@ -1160,33 +1160,46 @@ pub struct State {
     #[cfg(feature = "native")]
     pub(crate) import_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// OCR worker messages, drained in [`crate::poll`].
-    /// native: OCR.
-    #[cfg(feature = "native")]
+    /// ocr: OCR.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_inbox: Option<std::sync::mpsc::Receiver<muninn_ocr::IndexEvent>>,
     /// Pause and cancel flags for the OCR worker.
-    /// native: OCR.
-    #[cfg(feature = "native")]
+    /// ocr: OCR.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_control: Option<muninn_ocr::IndexControl>,
     /// Model download result, drained in [`crate::poll`].
-    /// native: OCR.
-    #[cfg(feature = "native")]
+    /// ocr: OCR.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_download: Option<std::sync::mpsc::Receiver<crate::ocr_index::DownloadMessage>>,
     /// Last OCR progress shown in settings.
-    /// native: OCR.
-    #[cfg(feature = "native")]
+    /// ocr: OCR.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_status: crate::ocr_index::OcrStatus,
     /// Derived attachment text loaded once per vault and refreshed when OCR writes.
-    /// native: OCR search.
-    #[cfg(feature = "native")]
+    /// ocr: OCR search.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_search: Vec<muninn_core::DerivedAttachment>,
     /// Current SHA-256 of each image attachment, loaded with [`Self::ocr_search`].
-    /// native: OCR search.
-    #[cfg(feature = "native")]
+    /// ocr: OCR search.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_hashes: std::collections::BTreeMap<String, String>,
     /// Whether the in-memory OCR search index matches the open vault.
-    /// native: OCR search.
-    #[cfg(feature = "native")]
+    /// ocr: OCR search.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_search_ready: bool,
+    /// Android reports charging and battery here. Desktop leaves this unrestricted.
+    /// ocr: OCR power.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_power_limited: bool,
+    /// Whether the phone is charging. Ignored when [`Self::ocr_power_limited`] is false.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_charging: bool,
+    /// Battery percent, 0-100. Ignored when power is unrestricted.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_battery_percent: u8,
+    /// A Recognize now press runs OCR until the current queue finishes.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_on_demand: bool,
     /// Content-addressed image decoder. The host installs its waker in setup.
     pub(crate) image_cache: std::sync::Arc<rune::ImageCache>,
     /// Bumped when a decode finishes so the reader rebuilds.
@@ -1596,20 +1609,28 @@ impl State {
             import_queue: Vec::new(),
             #[cfg(feature = "native")]
             import_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_inbox: None,
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_control: None,
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_download: None,
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_status: crate::ocr_index::OcrStatus::default(),
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_search: Vec::new(),
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_hashes: std::collections::BTreeMap::new(),
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_search_ready: false,
+            #[cfg(feature = "ocr")]
+            ocr_power_limited: false,
+            #[cfg(feature = "ocr")]
+            ocr_charging: true,
+            #[cfg(feature = "ocr")]
+            ocr_battery_percent: 100,
+            #[cfg(feature = "ocr")]
+            ocr_on_demand: false,
             image_cache: std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
             image_epoch: std::cell::Cell::new(0),
             image_pending: std::cell::RefCell::new(Vec::new()),
@@ -3459,7 +3480,7 @@ impl State {
     /// Image hits for `query`. Empty when OCR is off or the cache is empty.
     #[must_use]
     pub fn search_image_hits_for(&self, query: &str) -> Vec<muninn_core::AttachmentHit> {
-        #[cfg(feature = "native")]
+        #[cfg(feature = "ocr")]
         {
             if !self.settings.recognize_text_in_images || !self.ocr_search_ready {
                 return Vec::new();
@@ -3467,7 +3488,7 @@ impl State {
             self.vault
                 .search_attachments(query, &self.ocr_search, &self.ocr_hashes)
         }
-        #[cfg(not(feature = "native"))]
+        #[cfg(not(feature = "ocr"))]
         {
             let _ = query;
             Vec::new()
@@ -3480,8 +3501,8 @@ impl State {
         self.search_image_hits_for(&self.search.text)
     }
 
-    /// Browser builds have no OCR cache, so an image hit cannot be opened.
-    #[cfg(not(feature = "native"))]
+    /// Builds without OCR have no image cache, so an image hit cannot be opened.
+    #[cfg(not(feature = "ocr"))]
     pub fn open_image_hit(&mut self, _hit: &muninn_core::AttachmentHit) {}
 
     /// Move the search highlight by `delta`, wrapping at both ends. The first
@@ -5457,7 +5478,7 @@ impl State {
         // and snippets see the note again without `Note.source` ever holding
         // it. `forget_unlocked_note` and the idle sweep drop this overlay.
         self.vault.set_unlocked_source(id, text.clone());
-        #[cfg(feature = "native")]
+        #[cfg(feature = "ocr")]
         self.reload_ocr_search();
         Ok(text)
     }
@@ -5734,7 +5755,7 @@ impl State {
         };
         self.lock_sessions.remove(&rel);
         self.purge_unlocked_buffer(id);
-        #[cfg(feature = "native")]
+        #[cfg(feature = "ocr")]
         {
             self.ocr_search_ready = false;
         }
@@ -6623,7 +6644,7 @@ impl State {
         // The chunked path had no note bodies at startup, so this is where a
         // locked note's stale plaintext recovery copy is cleared (#132).
         self.sweep_locked_recovery();
-        #[cfg(feature = "native")]
+        #[cfg(feature = "ocr")]
         {
             self.ocr_search_ready = false;
         }

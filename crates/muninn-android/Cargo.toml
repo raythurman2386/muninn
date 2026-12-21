@@ -45,7 +45,7 @@ zeroize = "1"
 # builds use the native configuration, so host tests exercise the same
 # filesystem settings path the desktop uses.
 [target.'cfg(target_os = "android")'.dependencies]
-muninn-ui = { workspace = true, default-features = false, features = ["android-sync"] }
+muninn-ui = { workspace = true, default-features = false, features = ["android-sync", "ocr"] }
 # The SAF store's JNI bridge (stage 4b). It carries the crate's only audited
 # `unsafe`; this host keeps `deny(unsafe_code)`. The tree picker and Settings
 # entry that call `open_tree` arrive in the next slice, but compiling the bridge

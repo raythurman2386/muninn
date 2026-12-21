@@ -50,9 +50,9 @@ native = [
     "dep:flate2",
     "dep:hex",
     "dep:muninn-import",
-    "dep:muninn-ocr",
     "dep:muninn-sync",
     "dep:reqwest",
+    "ocr",
     "dep:semver",
     "dep:sha2",
     "dep:tar",
@@ -67,6 +67,9 @@ native = [
 # installs runtime hooks; a desktop or web build that unifies this feature
 # compiles the module but never draws or drives it.
 android-sync = ["dep:muninn-sync", "muninn-sync/native"]
+# Local OCR without the desktop-only native surface. Android turns this on so
+# models can download into app storage and image bytes can come from SAF.
+ocr = ["dep:muninn-ocr", "dep:reqwest"]
 
 [dev-dependencies]
 muninn-core = { workspace = true, features = ["test-support"] }

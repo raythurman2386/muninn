@@ -2426,12 +2426,12 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
 
 /// Native OCR controls. The browser build never draws this section.
 fn settings_ocr_section(s: &State, k: &Kit) -> El {
-    #[cfg(not(feature = "native"))]
+    #[cfg(not(feature = "ocr"))]
     {
         let _ = (s, k);
         col().key("settings-ocr-hidden")
     }
-    #[cfg(feature = "native")]
+    #[cfg(feature = "ocr")]
     {
         let enabled = s.recognize_text_in_images();
         let switch = Switch::new(enabled)
@@ -2447,6 +2447,8 @@ fn settings_ocr_section(s: &State, k: &Kit) -> El {
             t(TextKey::SettingsOcrCaption).to_owned()
         } else if health != muninn_ocr::ModelHealth::Ok {
             t(TextKey::SettingsOcrNotSetUp).to_owned()
+        } else if s.ocr_waiting_for_power() {
+            t(TextKey::SettingsOcrBatteryPaused).to_owned()
         } else if s.ocr_status.paused {
             t(TextKey::SettingsOcrPaused).to_owned()
         } else if s.ocr_status.running {
@@ -2472,6 +2474,14 @@ fn settings_ocr_section(s: &State, k: &Kit) -> El {
                 "settings-ocr-license",
                 t(TextKey::SettingsOcrLicense),
             ));
+        if enabled && s.ocr_waiting_for_power() {
+            body = body.child(
+                Button::new(t(TextKey::SettingsOcrRecognizeNow))
+                    .on_press(|s: &mut State| s.recognize_ocr_now())
+                    .build(k)
+                    .key("settings-ocr-now"),
+            );
+        }
         if enabled && health != muninn_ocr::ModelHealth::Ok {
             body = body.child(
                 Button::new(t(TextKey::SettingsOcrDownload))
