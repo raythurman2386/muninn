@@ -11,7 +11,7 @@ use muninn_ui::{
     Density, Mode, Settings, SettingsTab, State, TEXT, ThemeMode, meets, on_key, poll, resolve_kit,
     view,
 };
-use rune::{Env, Key, KeyEvent, Mods, Runtime, TouchPhase};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, TouchPhase};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -159,6 +159,31 @@ fn click(rt: &mut Runtime<State>, key: &str) {
 fn open_drawer(rt: &mut Runtime<State>) {
     click(rt, "phone-notes");
     assert!(rt.find("phone-drawer").is_some(), "drawer is open");
+}
+
+fn is_descendant(elements: &[ElementInfo], index: usize, ancestor: usize) -> bool {
+    let mut parent = elements[index].parent;
+    while let Some(i) = parent {
+        if i == ancestor {
+            return true;
+        }
+        parent = elements[i].parent;
+    }
+    false
+}
+
+fn text_descendants(elements: &[ElementInfo], ancestor: usize) -> Vec<ElementInfo> {
+    elements
+        .iter()
+        .enumerate()
+        .filter(|(index, element)| {
+            !element.exiting
+                && element.role == "text"
+                && element.text.is_some()
+                && is_descendant(elements, *index, ancestor)
+        })
+        .map(|(_, element)| element.clone())
+        .collect()
 }
 
 fn assert_drawer_closed(rt: &Runtime<State>) {
@@ -1255,6 +1280,158 @@ fn every_density_keeps_phone_targets_and_insets_and_the_desktop_shell() {
             }
         }
     }
+}
+
+/// Issue #519: the phone Notes drawer rows themselves respond to density, not
+/// only the header and horizontal insets. Compact is a single-line smaller
+/// title, Comfortable keeps the two-line row, and Spacious grows both the row
+/// height and the typography; every row keeps the 48 pt touch floor.
+#[test]
+fn density_changes_phone_notes_drawer_rows_and_keeps_48pt_targets() {
+    let mut samples = Vec::new();
+    for density in Density::ALL {
+        let (_vault, mut rt) = runtime_with_density((390.0, 780.0), density);
+        open_drawer(&mut rt);
+        let alpha = rt.state.vault.resolve("Alpha").expect("Alpha note");
+        let elements = rt.elements();
+
+        let alpha_key = format!("note-row-{alpha}");
+        let row_index = elements
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(alpha_key.as_str()))
+            .unwrap_or_else(|| panic!("missing Alpha note row under {density:?}"));
+        let row = elements[row_index].rect;
+
+        let mut rows: Vec<[f32; 4]> = elements
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| {
+                e.key
+                    .as_deref()?
+                    .strip_prefix("note-row-")?
+                    .parse::<usize>()
+                    .ok()
+                    .map(|_| e.rect)
+            })
+            .collect();
+        rows.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        assert!(rows.len() >= 2, "need two rows to measure the gap");
+        let row_gap = rows[1][1] - (rows[0][1] + rows[0][3]);
+        for rect in &rows {
+            assert!(
+                rect[3] >= 47.5,
+                "note row lost the 48 pt touch floor under {density:?}: {rect:?}"
+            );
+        }
+
+        let texts = text_descendants(&elements, row_index);
+        assert!(!texts.is_empty(), "note row has no title under {density:?}");
+        let title = &texts[0];
+        let title_size = title
+            .text_style
+            .as_ref()
+            .unwrap_or_else(|| panic!("title style under {density:?}"))
+            .size;
+        let subtitle_size = texts.get(1).map(|e| {
+            e.text_style
+                .as_ref()
+                .unwrap_or_else(|| panic!("subtitle style under {density:?}"))
+                .size
+        });
+        samples.push((
+            density,
+            row[3],
+            title_size,
+            subtitle_size,
+            texts.len(),
+            row_gap,
+        ));
+    }
+
+    let find = |density: Density| {
+        samples
+            .iter()
+            .find(|sample| sample.0 == density)
+            .unwrap_or_else(|| panic!("missing {density:?} sample"))
+    };
+    let compact = find(Density::Compact);
+    let comfortable = find(Density::Comfortable);
+    let spacious = find(Density::Spacious);
+
+    assert_eq!(compact.4, 1, "Compact row is not single-line: {compact:?}");
+    assert_eq!(
+        comfortable.4, 2,
+        "Comfortable row lost its subtitle: {comfortable:?}"
+    );
+    assert_eq!(
+        spacious.4, 2,
+        "Spacious row lost its subtitle: {spacious:?}"
+    );
+    assert_eq!(compact.3, None, "Compact kept the subtitle: {compact:?}");
+    assert!(
+        (compact.2 - 12.0).abs() <= 0.1,
+        "Compact title size: {compact:?}"
+    );
+    assert!(
+        (comfortable.2 - 13.0).abs() <= 0.1,
+        "Comfortable title size: {comfortable:?}"
+    );
+    assert!(
+        (spacious.2 - 14.0).abs() <= 0.1,
+        "Spacious title size: {spacious:?}"
+    );
+    assert!(
+        (comfortable.3.expect("Comfortable subtitle") - 11.0).abs() <= 0.1,
+        "Comfortable subtitle size: {comfortable:?}"
+    );
+    assert!(
+        (spacious.3.expect("Spacious subtitle") - 11.0).abs() <= 0.1,
+        "Spacious subtitle size: {spacious:?}"
+    );
+    assert!(
+        compact.2 < comfortable.2 && comfortable.2 < spacious.2,
+        "title size did not grow across densities: {compact:?} {comfortable:?} {spacious:?}"
+    );
+
+    assert!(
+        (compact.1 - 48.0).abs() <= 0.5,
+        "Compact row height: {}",
+        compact.1
+    );
+    assert!(
+        (comfortable.1 - 48.0).abs() <= 0.5,
+        "Comfortable row height: {}",
+        comfortable.1
+    );
+    assert!(
+        (spacious.1 - Density::Spacious.spacing(48.0)).abs() <= 0.5,
+        "Spacious row height: {}",
+        spacious.1
+    );
+    assert!(
+        compact.1 < spacious.1 && comfortable.1 < spacious.1,
+        "Spacious did not grow the row height: {} {} {}",
+        compact.1,
+        comfortable.1,
+        spacious.1
+    );
+
+    for sample in &samples {
+        assert!(
+            (sample.5 - sample.0.spacing(2.0)).abs() <= 0.25,
+            "row gap under {:?}: {}",
+            sample.0,
+            sample.5
+        );
+    }
+    let pitch = |sample: &(Density, f32, f32, Option<f32>, usize, f32)| sample.1 + sample.5;
+    assert!(
+        pitch(compact) < pitch(comfortable) && pitch(comfortable) < pitch(spacious),
+        "row pitch did not grow: {} {} {}",
+        pitch(compact),
+        pitch(comfortable),
+        pitch(spacious)
+    );
 }
 
 #[test]

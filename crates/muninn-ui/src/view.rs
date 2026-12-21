@@ -916,6 +916,23 @@ fn folder_slug(folder: &str) -> String {
         .to_owned()
 }
 
+/// #519: the phone Notes drawer is the main note list on Android, so density
+/// has to change the rows themselves, not only their insets. Compact becomes a
+/// single-line row with a smaller title (duplicates keep their folder
+/// subtitle), Comfortable keeps the two-line 48 pt row, and Spacious grows
+/// both the type and the row height. Every choice stays at or above the 48 pt
+/// touch floor; the desktop sidebar keeps today's row layout at every density.
+fn note_row_density(s: &State, k: &Kit, duplicate: bool) -> (f32, TextStyle, bool) {
+    if !s.compact() {
+        return (48.0, k.ty.ui_medium, true);
+    }
+    match s.density() {
+        Density::Compact => (48.0, k.ty.text_xsmall_medium, duplicate),
+        Density::Comfortable => (48.0, k.ty.ui_medium, true),
+        Density::Spacious => (s.density().spacing(48.0), k.ty.body_medium, true),
+    }
+}
+
 fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     let note = &s.vault.notes[id];
     let touch = s.touch_chrome();
@@ -934,15 +951,17 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     let links = note_links(note.links.len(), note.backlinks.len());
     // Duplicate titles are only distinguishable by folder, so the subtitle
     // carries the vault-relative folder for those rows.
-    let subtitle = if s.vault.is_duplicate(id) {
+    let duplicate = s.vault.is_duplicate(id);
+    let subtitle = if duplicate {
         note_links_in_folder(note.folder(), note.links.len(), note.backlinks.len())
     } else {
         links
     };
+    let (row_height, title_font, show_subtitle) = note_row_density(s, k, duplicate);
     let mut row = row()
         .key(format!("note-row-{id}"))
         .w_full()
-        .h(48.0)
+        .h(row_height)
         .gap(s.spaced(9.0))
         .radius(7.0)
         .center_y()
@@ -979,19 +998,21 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(s.spaced(2.0))
+                .gap(if show_subtitle { s.spaced(2.0) } else { 0.0 })
                 .child(
                     text(note.title.clone())
-                        .font(k.ty.ui_medium)
+                        .font(title_font)
                         .color(if lit { accent } else { k.c.text_base })
                         .truncate(),
                 )
-                .child(
+                .child(if show_subtitle {
                     text(subtitle)
                         .font(caption(k))
                         .color(k.c.text_faint)
-                        .truncate(),
-                ),
+                        .truncate()
+                } else {
+                    el()
+                }),
         )
         // Kanban slice 3: a kanban note is still a note; the glyph says so.
         .child(if note.is_kanban() && !note.is_locked() {
