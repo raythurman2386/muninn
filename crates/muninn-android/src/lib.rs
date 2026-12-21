@@ -415,7 +415,22 @@ fn setup(s: &mut State, wake: rune::Waker) {
 /// stay host agnostic: the phone is the host with file pickers to drain, and a
 /// picked archive's save guard and re-index need the `State` a poll has.
 fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
-    let mut changed = muninn_ui::poll(s, t, tx);
+    let mut changed = false;
+    // #513: Android onPause/onStop asks for the close-path flush before the
+    // process can be backgrounded or killed without onDestroy. Run the same
+    // State::flush_before_quit as desktop close/tray Quit; a refused flush
+    // (for example a dirty locked note) keeps its error for the next frame and
+    // never blocks backgrounding. The frame is synchronous, so the files are
+    // written before RuneView calls nativePause.
+    if jni::take_flush_request() {
+        let before_error = s.error.clone();
+        let had_unsaved = s.dirty() || s.board_dirty() || s.kanban_dirty();
+        let _ = s.flush_before_quit();
+        if had_unsaved || s.error != before_error {
+            changed = true;
+        }
+    }
+    changed |= muninn_ui::poll(s, t, tx);
     // Ask for the next poll *before* draining. A worker that finishes between the
     // drain and this check would otherwise leave no wake armed, and a resting
     // window would not show its status line until the next input: the busy check
@@ -686,5 +701,185 @@ mod boot_tests {
             "a settings file cannot open an arbitrary folder on the phone"
         );
         assert!(outside.exists(), "the outside folder is left untouched");
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use std::fs;
+
+    use muninn_core::Board;
+    use muninn_core::testing::TempVault;
+    use rune::{Env, Ime, Runtime};
+
+    use super::*;
+
+    const DRAW: &str = include_str!("../../muninn-core/tests/fixtures/board/draw.excalidraw");
+    const BOARD: &str = include_str!("../../muninn-core/tests/fixtures/kanban/edit-board.md");
+
+    /// A headless phone window with this host's poll wrapper installed.
+    struct Phone {
+        rt: Runtime<State>,
+    }
+
+    impl Phone {
+        fn open(tmp: &TempVault, label: &str) -> Self {
+            let config = crate::test_support::temp_dir(&format!("lifecycle-{label}-config"));
+            let state_home = crate::test_support::temp_dir(&format!("lifecycle-{label}-state"));
+            fs::create_dir_all(&config).expect("config root");
+            fs::create_dir_all(&state_home).expect("state root");
+            let state = State::with_settings(
+                tmp.path().to_path_buf(),
+                state_home,
+                config.clone(),
+                Settings::load_from(&config),
+            );
+            let mut rt = Runtime::new(state, view, (360.0, 800.0), Env::new(true, 2.0));
+            rt.poll = Some(crate::poll);
+            rt.frame(0.0);
+            Self { rt }
+        }
+
+        /// What RuneView.flushBeforeBackground asks the host for, followed by
+        /// the synchronous frame `poll` drains it on.
+        fn pause(&mut self) {
+            crate::jni::request_flush();
+            self.rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn clear_flush_request() {
+        let _ = crate::jni::take_flush_request();
+    }
+
+    /// #513 (C14): Android `onPause`/`onStop` set the JNI flush flag and run a
+    /// synchronous frame; the phone's poll must save a dirty note through the
+    /// same close path as the desktop.
+    #[test]
+    fn android_pause_flush_saves_a_dirty_note() {
+        let _phone = crate::test_support::phone_lock();
+        clear_flush_request();
+        let tmp = TempVault::new(&[("Note.md", "# Note\n\noriginal\n")]);
+        let mut phone = Phone::open(&tmp, "note");
+        let id = phone.rt.state.vault.resolve("Note").expect("Note");
+        phone.rt.state.open_note(id);
+        phone
+            .rt
+            .state
+            .editor
+            .replace_text("# Note\n\nedited before home\n");
+        assert!(phone.rt.state.dirty(), "the note starts dirty");
+
+        phone.pause();
+
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("Note.md")).expect("saved note"),
+            "# Note\n\nedited before home\n"
+        );
+        assert!(
+            !phone.rt.state.dirty(),
+            "the flush cleared the dirty buffer"
+        );
+        assert!(
+            !crate::jni::take_flush_request(),
+            "the frame drained the lifecycle request"
+        );
+    }
+
+    /// #513 (C14): an unsaved Board edit is saved by the same lifecycle flush.
+    #[test]
+    fn android_pause_flush_saves_a_dirty_board() {
+        let _phone = crate::test_support::phone_lock();
+        clear_flush_request();
+        let tmp = TempVault::new(&[("Draw.excalidraw", DRAW)]);
+        let mut phone = Phone::open(&tmp, "board");
+        phone
+            .rt
+            .state
+            .open_board_at(tmp.path().join("Draw.excalidraw"));
+        phone
+            .rt
+            .state
+            .set_board_selection(vec!["keep-rect".to_owned()]);
+        assert!(phone.rt.state.nudge_board(25.0, 0.0), "the board moved");
+        assert!(phone.rt.state.board_dirty(), "the board starts dirty");
+
+        phone.pause();
+
+        assert!(!phone.rt.state.board_dirty(), "the flush saved the board");
+        let saved = Board::load(tmp.path().join("Draw.excalidraw")).expect("saved board");
+        let moved = saved
+            .elements
+            .iter()
+            .filter_map(|element| element.shape())
+            .find(|shape| shape.id == "keep-rect")
+            .expect("keep-rect survived the flush");
+        let original = Board::from_json(DRAW).expect("fixture board");
+        let before = original
+            .elements
+            .iter()
+            .filter_map(|element| element.shape())
+            .find(|shape| shape.id == "keep-rect")
+            .expect("fixture keep-rect");
+        assert_eq!(moved.x, before.x + 25.0);
+        assert_eq!(moved.y, before.y);
+    }
+
+    /// #513: RuneView commits an open IME composition before the flush frame, so
+    /// composed text (CJK input) is part of what backgrounding saves.
+    #[test]
+    fn android_pause_flush_commits_ime_composition_before_saving() {
+        let _phone = crate::test_support::phone_lock();
+        clear_flush_request();
+        let tmp = TempVault::new(&[("Note.md", "# Note\n\noriginal\n")]);
+        let mut phone = Phone::open(&tmp, "compose");
+        let id = phone.rt.state.vault.resolve("Note").expect("Note");
+        phone.rt.state.open_note(id);
+        phone.rt.frame(1.0 / 60.0);
+        phone
+            .rt
+            .ime(Ime::Preedit("かな".to_owned(), None, Vec::new()));
+        phone.rt.frame(1.0 / 60.0);
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("Note.md")).expect("original note"),
+            "# Note\n\noriginal\n",
+            "preedit alone must not be written before it is committed"
+        );
+
+        // RuneView.flushBeforeBackground: nativeFinishComposingText queues the
+        // commit, the first synchronous frame applies it, and the second
+        // drains the flush request after the composition is text.
+        phone.rt.finish_composition();
+        phone.rt.frame(1.0 / 60.0);
+        crate::jni::request_flush();
+        phone.rt.frame(1.0 / 60.0);
+
+        let saved = fs::read_to_string(tmp.path().join("Note.md")).expect("saved note");
+        assert!(
+            saved.contains("かな"),
+            "the composed text reached disk: {saved}"
+        );
+    }
+
+    /// #513 (C14): an unsaved Kanban edit is saved by the same lifecycle flush.
+    #[test]
+    fn android_pause_flush_saves_a_dirty_kanban() {
+        let _phone = crate::test_support::phone_lock();
+        clear_flush_request();
+        let tmp = TempVault::new(&[("Board.md", BOARD)]);
+        let mut phone = Phone::open(&tmp, "kanban");
+        let id = phone.rt.state.vault.resolve("Board").expect("Board");
+        phone.rt.state.open_kanban(id);
+        phone.rt.state.toggle_card_done(0, 0);
+        assert!(phone.rt.state.kanban_dirty(), "the kanban starts dirty");
+
+        phone.pause();
+
+        assert!(!phone.rt.state.kanban_dirty(), "the flush saved the kanban");
+        let saved = fs::read_to_string(tmp.path().join("Board.md")).expect("saved kanban");
+        assert!(
+            saved.contains("- [x] Write the release notes\n"),
+            "the checked card reached disk: {saved}"
+        );
     }
 }

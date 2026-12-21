@@ -182,6 +182,14 @@ open class RuneActivity : Activity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        // Muninn patch (#513): Android may kill a stopped process without
+        // calling onDestroy. RuneView runs the same host flush as onPause when
+        // it is still resumed, so both documented save points are covered.
+        runeViewOrNull()?.onStop()
+        super.onStop()
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val dark = MuninnLaunchTheme.isDark(this)

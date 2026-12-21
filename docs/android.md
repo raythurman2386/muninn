@@ -56,6 +56,31 @@ insets, clipboard and TalkBack. Muninn supplies only `State` and the shared
   the Play listing requires the persistent upload key, while APKs and CI
   bundles signed with an ephemeral key remain internal-only paths.
 
+## Backgrounding and process death (C14)
+
+Android can pause, stop and kill a backgrounded process without ever calling
+`onDestroy`, so `RuneActivity` forwards both `onPause` and `onStop` to
+`RuneView` and the app never relies on `onDestroy` to save. Before Rune cancels
+frames, `RuneView.flushBeforeBackground` commits any open IME composition into
+the focused field and runs synchronous host frames: the first applies the
+committed text, and after `MuninnLifecycle.requestFlush` sets a Rust
+`AtomicBool` through JNI (`Java_dev_rune_MuninnLifecycle_nativeRequestFlush`),
+the second drains that flag in `crates/muninn-android/src/lib.rs`'s `poll`.
+The poll calls the same `State::flush_before_quit` used by the desktop close
+hook and tray Quit, saving the open note, board, Kanban and settings; there is
+no duplicated save logic. `onStop` calls the same hook, and is a no-op after
+`onPause` has already paused the host because `onPause` always precedes
+`onStop`.
+
+A refused flush (for example a dirty locked note, or a board that can neither
+be saved nor recovered) leaves its error for the next frame and backgrounding
+still proceeds; it never crashes the activity. The autosave and recovery-copy
+net remains the safety net for edits made while the app is already in the
+background or for a kill between lifecycle callbacks. The host-side tests cover
+a dirty note, board and Kanban flushing through the JNI flag and poll; the
+manual device C14 force-stop/resume test has not been run in this change, so
+on-device verification is still a separate gate.
+
 ## Board on phones and touch tablets
 
 The shared Board editor is touch-first at phone and tablet widths without
@@ -184,10 +209,13 @@ the web build (and in a standard desktop zip tool) and the other way round.
 
 The Kotlin host under `crates/muninn-android/android/java/dev/rune/` is copied
 from Rune `f3e914e863b5` (`crates/rune/android/src/main/java`), with local
-startup-theme and system-text-scale patches. `MuninnLaunchTheme.kt` reads the
-saved theme; `RuneActivity` uses it for the window background and covers the
-still-black GPU surface with a `FrameLayout` foreground until `RuneView`
-reports its first frame. Do not set a SurfaceView background or lock its canvas
+startup-theme, system-text-scale and lifecycle-flush patches plus the
+Muninn-only `MuninnTextScale.kt` and `MuninnLifecycle.kt` bridges.
+`MuninnLaunchTheme.kt` reads the saved theme; `RuneActivity` uses it for the
+window background and covers the still-black GPU surface with a `FrameLayout`
+foreground until `RuneView` reports its first frame.
+`RuneActivity.onPause`/`onStop` and `RuneView.flushBeforeBackground` mark their
+local changes for #513. Do not set a SurfaceView background or lock its canvas
 instead: the former draws over the GPU surface and hides the UI, the latter
 keeps Vulkan from connecting to the native window. `scripts/check_android_so.py`
 is from the same revision. Keep the upstream files in step with the Rune pin;
