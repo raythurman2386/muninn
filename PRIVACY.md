@@ -30,6 +30,12 @@ derived key in memory, for 15 idle minutes after the note is last used, and hold
 or recovery key. Losing the password loses the note. Some metadata stays visible by design: the
 filename (title), folder, file size and modification time.
 
+## Optional image text recognition
+
+Recognize text in images is off until you turn it on in Settings. When it is on, Muninn reads printed text from image attachments on your device. The recognized text is stored in the app's local data, not in the vault, and it is not synced.
+
+The OCR models are not included in the app. Muninn downloads them only when you press Download OCR models. That download sends no notes and no vault data. The model weights are licensed CC BY-SA 4.0 by Robert Knight (ocrs).
+
 ## Optional sync
 
 Sync is off until you connect it. You choose whether to sync, and you can disconnect at any time.

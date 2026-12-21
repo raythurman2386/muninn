@@ -2378,6 +2378,80 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
             Some(t(TextKey::SettingsEditorInsertCaption)),
             insert_dates_section(s, k),
         ))
+        .child(settings_ocr_section(s, k))
+}
+
+/// Native OCR controls. The browser build never draws this section.
+fn settings_ocr_section(s: &State, k: &Kit) -> El {
+    #[cfg(not(feature = "native"))]
+    {
+        let _ = (s, k);
+        col().key("settings-ocr-hidden")
+    }
+    #[cfg(feature = "native")]
+    {
+        let enabled = s.recognize_text_in_images();
+        let switch = Switch::new(enabled)
+            .label(t(TextKey::SettingsOcrToggle))
+            .on_toggle(|s: &mut State| {
+                let on = !s.recognize_text_in_images();
+                s.set_recognize_text_in_images(on);
+            })
+            .build(k)
+            .key("settings-ocr-toggle");
+        let health = s.ocr_model_health();
+        let status = if !enabled {
+            t(TextKey::SettingsOcrCaption).to_owned()
+        } else if health != muninn_ocr::ModelHealth::Ok {
+            t(TextKey::SettingsOcrNotSetUp).to_owned()
+        } else if s.ocr_status.paused {
+            t(TextKey::SettingsOcrPaused).to_owned()
+        } else if s.ocr_status.running {
+            format!(
+                "{} {}/{}",
+                t(TextKey::SettingsOcrProgress),
+                s.ocr_status.done,
+                s.ocr_status.total
+            )
+        } else {
+            s.ocr_status
+                .message
+                .clone()
+                .unwrap_or_else(|| t(TextKey::SettingsOcrCaption).to_owned())
+        };
+        let mut body = col()
+            .w_full()
+            .gap(spaced_frame(8.0))
+            .child(switch)
+            .child(settings_caption(k, "settings-ocr-status", &status))
+            .child(settings_caption(
+                k,
+                "settings-ocr-license",
+                t(TextKey::SettingsOcrLicense),
+            ));
+        if enabled && health != muninn_ocr::ModelHealth::Ok {
+            body = body.child(
+                Button::new(t(TextKey::SettingsOcrDownload))
+                    .on_press(|s: &mut State| s.download_ocr_models())
+                    .build(k)
+                    .key("settings-ocr-download"),
+            );
+        }
+        body = body.child(
+            Button::new(t(TextKey::SettingsOcrClear))
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.clear_ocr_cache())
+                .build(k)
+                .key("settings-ocr-clear"),
+        );
+        settings_section(
+            s,
+            k,
+            t(TextKey::SettingsOcrTitle),
+            Some(t(TextKey::SettingsOcrCaption)),
+            body,
+        )
+    }
 }
 
 /// #433: the Insert date/time formats and name lists. Each field persists as

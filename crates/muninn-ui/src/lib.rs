@@ -50,6 +50,8 @@ mod kanban_wrap;
 mod keys;
 mod lock_session;
 mod mode;
+#[cfg(feature = "native")]
+mod ocr_index;
 mod omarchy;
 mod overlay;
 mod paste;

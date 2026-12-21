@@ -2606,6 +2606,7 @@ dependencies = [
  "muninn-graph",
  "muninn-i18n",
  "muninn-import",
+ "muninn-ocr",
  "muninn-sync",
  "muninn-transfer",
  "reqwest",

@@ -1371,5 +1371,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDialogTitle => "Tresorarchiv speichern",
         Key::VaultImportDialogTitle => "Tresorarchiv öffnen",
         Key::VaultExportDone => "Tresorarchiv gespeichert.",
+        Key::SettingsOcrTitle => "Text in Bildern erkennen",
+        Key::SettingsOcrCaption => {
+            "Liest gedruckten Text in Bildanhängen auf diesem Gerät. Standardmäßig aus. Erkannter Text bleibt in den lokalen App-Daten, nicht im Tresor."
+        }
+        Key::SettingsOcrToggle => "Text in Bildern erkennen",
+        Key::SettingsOcrNotSetUp => {
+            "OCR ist nicht eingerichtet. Laden Sie die Modelle herunter, um zu starten."
+        }
+        Key::SettingsOcrDownload => "OCR-Modelle herunterladen",
+        Key::SettingsOcrDownloading => "OCR-Modelle werden heruntergeladen…",
+        Key::SettingsOcrDownloadDone => "OCR-Modelle heruntergeladen.",
+        Key::SettingsOcrClear => "Erkannten Text löschen",
+        Key::SettingsOcrCacheCleared => "Erkannter Text gelöscht.",
+        Key::SettingsOcrProgress => "Text in Bildern wird erkannt…",
+        Key::SettingsOcrPaused => "OCR pausiert, während Sie tippen.",
+        Key::SettingsOcrLicense => {
+            "OCR-Modelle von Robert Knight (ocrs), Lizenz CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
+        }
     }
 }
