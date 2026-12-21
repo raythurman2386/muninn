@@ -7406,8 +7406,6 @@ fn preview(s: &State, k: &Kit) -> El {
     // EDT-04: top-level heading blocks get stable keys so a deep link can
     // scroll one into view. Offsets are computed against the preview source
     // (link rewriting changes byte lengths), matching `Markdown::block_keys`.
-    let block_keys = heading_keys(&source);
-    let accent = k.c.text_accent;
     // Note ids are positional and are renumbered on a vault reload or switch.
     // Include the vault-relative path so `preview-0` from another vault or a
     // different test cannot reuse a cached tree with the wrong source.
@@ -7426,10 +7424,15 @@ fn preview(s: &State, k: &Kit) -> El {
         ),
         move || {
             rune_kit::math::collect(&key, || {
-                let style = preview_style(k, accent);
+                let style = preview_style(k, k.c.text_accent);
                 Markdown::new(&source)
                     .style(style)
-                    .block_keys(block_keys)
+                    .block_keys(heading_keys(&source))
+                    // #517: notes are written as lines, not wrapped CommonMark:
+                    // one newline draws as a line break; a blank line still
+                    // separates paragraphs.
+                    .hard_breaks(true)
+                    .selectable(true)
                     .on_link_tx(|s: &mut State, url: &str, tx: &mut Tx| s.open_link(url, tx))
                     .link_style(missing_link_style(k))
                     .build(k)
