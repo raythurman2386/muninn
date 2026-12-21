@@ -4293,8 +4293,10 @@ fn main(s: &State, k: &Kit) -> El {
     }
     if focus {
         // The one piece of chrome Focus keeps: a faint way out with the
-        // pointer, since the button that entered it went with the title bar.
-        page = page.child(focus_exit(k, s.touch_chrome()));
+        // pointer (plus, on touch, the palette entry the hidden topbar would
+        // otherwise provide), since the button that entered it went with the
+        // title bar.
+        page = page.child(focus_chrome(s, k));
     }
     page
 }
@@ -6842,53 +6844,112 @@ fn sidebar_toggle(s: &State, k: &Kit) -> El {
         )
 }
 
-/// #112: enter or leave Focus mode (also ⇧⌘F, and the palette's action).
-/// It sits beside the sidebar toggle, the other piece of chrome a writer
-/// hides; in Focus the title bar is gone, so [`focus_exit`] is the way back.
-fn focus_toggle(s: &State, k: &Kit) -> El {
-    chrome_icon_button(k, "focus-toggle", k.c.border_muted, s.touch_chrome())
-        .label(if s.focus_active() {
-            t(TextKey::FocusExit)
-        } else {
-            t(TextKey::FocusEnter)
-        })
-        .help(focus_help(crate::focus::FOCUS_CHORD))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| {
-            s.toggle_focus_mode();
-            if s.reduced_motion() {
-                tx.instant();
-            }
-        })
-        .child(icon(&FOCUS_EXPAND, 14.0).color(if s.focus_active() {
-            k.c.text_accent
-        } else {
-            k.c.text_muted
-        }))
+/// The shared glyph frame for the Focus-mode chips (enter/leave, and the
+/// touch palette entry): a named, role=button bordered icon target.
+fn focus_icon_chip(
+    k: &Kit,
+    key: &'static str,
+    label: &str,
+    help: &str,
+    glyph: &'static rune::Icon,
+    border: Color,
+    color: Color,
+    touch: bool,
+) -> El {
+    chrome_icon_button(k, key, border, touch)
+        .label(label)
+        .help(help)
+        .child(icon(glyph, 14.0).color(color))
 }
 
-/// #112: the one control Focus keeps — a faint chip pinned to the page's top
-/// right, so the mode can be left with the pointer after the title bar (and
-/// its button) went away. It enters on Rune's fade, which reduced motion
-/// makes instant along with every other chrome change.
-fn focus_exit(k: &Kit, touch: bool) -> El {
-    let exit = chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7), touch).pin(
-        None,
-        Some(10.0),
-        Some(12.0),
-        None,
-    );
-    exit.radius(999.0)
-        .fill(k.alpha(k.c.bg_base, 0.72))
-        .label(t(TextKey::FocusExit))
-        .help(focus_exit_help(crate::focus::FOCUS_CHORD))
-        .transition(Transition::opacity())
-        .on_press_tx(|s: &mut State, tx: &mut Tx| {
-            s.leave_focus_mode();
-            if s.reduced_motion() {
-                tx.instant();
-            }
-        })
-        .child(icon(&FOCUS_EXPAND, 14.0).color(k.c.text_faint))
+/// #112: enter or leave Focus mode (also ⇧⌘F, and the palette's action).
+/// It sits beside the sidebar toggle, the other piece of chrome a writer
+/// hides; in Focus the title bar is gone, so [`focus_chrome`] is the way back.
+fn focus_toggle(s: &State, k: &Kit) -> El {
+    let active = s.focus_active();
+    let chips = if active {
+        (t(TextKey::FocusExit), k.c.text_accent)
+    } else {
+        (t(TextKey::FocusEnter), k.c.text_muted)
+    };
+    focus_icon_chip(
+        k,
+        "focus-toggle",
+        chips.0,
+        &focus_help(crate::focus::FOCUS_CHORD),
+        &FOCUS_EXPAND,
+        k.c.border_muted,
+        chips.1,
+        s.touch_chrome(),
+    )
+    .on_press_tx(|s: &mut State, tx: &mut Tx| {
+        s.toggle_focus_mode();
+        if s.reduced_motion() {
+            tx.instant();
+        }
+    })
+}
+
+/// #112/#518: the controls Focus keeps. A faint exit chip is pinned to the
+/// page's top right; on touch a matching 48 pt palette chip sits beside it
+/// because the hidden topbar was the only touch route to the palette. Both
+/// enter on Rune's fade, which reduced motion makes instant along with every
+/// other chrome change.
+fn focus_chrome(s: &State, k: &Kit) -> El {
+    let touch = s.touch_chrome();
+    let exit = focus_exit_chip(k, touch);
+    if !touch {
+        return exit.pin(None, Some(10.0), Some(12.0), None);
+    }
+    row()
+        .key("focus-chrome")
+        .pin(None, Some(10.0), Some(12.0), None)
+        .gap(s.spaced(8.0))
+        .child(focus_palette_chip(k))
+        .child(exit)
+}
+
+fn focus_palette_chip(k: &Kit) -> El {
+    let label = t(TextKey::PaletteTitle);
+    focus_icon_chip(
+        k,
+        "focus-palette",
+        label,
+        label,
+        &ic::MAGNIFYING_GLASS,
+        k.alpha(k.c.border_muted, 0.7),
+        k.c.text_faint,
+        true,
+    )
+    .radius(999.0)
+    .fill(k.alpha(k.c.bg_base, 0.72))
+    .focusable(true)
+    .focus_ring(2.0, 1.0, k.c.text_accent)
+    .press_on_return()
+    .transition(Transition::opacity())
+    .on_press(|s: &mut State| s.open_palette())
+}
+
+fn focus_exit_chip(k: &Kit, touch: bool) -> El {
+    focus_icon_chip(
+        k,
+        "focus-exit",
+        t(TextKey::FocusExit),
+        &focus_exit_help(crate::focus::FOCUS_CHORD),
+        &FOCUS_EXPAND,
+        k.alpha(k.c.border_muted, 0.7),
+        k.c.text_faint,
+        touch,
+    )
+    .radius(999.0)
+    .fill(k.alpha(k.c.bg_base, 0.72))
+    .transition(Transition::opacity())
+    .on_press_tx(|s: &mut State, tx: &mut Tx| {
+        s.leave_focus_mode();
+        if s.reduced_motion() {
+            tx.instant();
+        }
+    })
 }
 
 /// M2 NAV-03: a compact Back/Forward chip. Disabled chips dim but keep their

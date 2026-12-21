@@ -38,7 +38,12 @@ fn temp_vault() -> TempVault {
     ])
 }
 
-fn runtime_with(tmp: &TempVault, mode: ReduceMotion, config: &Path) -> Runtime<State> {
+fn runtime_with(
+    tmp: &TempVault,
+    mode: ReduceMotion,
+    config: &Path,
+    size: (f32, f32),
+) -> Runtime<State> {
     let settings = Settings {
         reduce_motion: mode,
         ..Settings::default()
@@ -50,7 +55,7 @@ fn runtime_with(tmp: &TempVault, mode: ReduceMotion, config: &Path) -> Runtime<S
         settings,
     );
     state.reduced_motion_env = false;
-    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 2.0));
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
     rt.frame(0.0);
@@ -59,7 +64,7 @@ fn runtime_with(tmp: &TempVault, mode: ReduceMotion, config: &Path) -> Runtime<S
 
 fn runtime(tmp: &TempVault) -> Runtime<State> {
     let config = unique_dir("config");
-    runtime_with(tmp, ReduceMotion::System, &config)
+    runtime_with(tmp, ReduceMotion::System, &config, (1180.0, 780.0))
 }
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
@@ -114,6 +119,18 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     frames(rt, 2);
+}
+
+/// A synthetic finger tap that leaves Rune's touch posture intact, like
+/// Android after a real touch.
+fn tap(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("{key} must be mounted"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.set_touch_controls(true);
+    frames(rt, 4);
 }
 
 /// Open the long note and put the caret at `at` (a byte offset), as a click or
@@ -201,6 +218,116 @@ fn the_shortcut_hides_the_chrome_and_the_note_stays_editable() {
         assert!(rt.find(key).is_some(), "{key} comes back");
     }
     assert!(rt.find("focus-exit").is_none());
+}
+
+#[test]
+fn phone_focus_mode_keeps_a_touch_palette_entry_that_dismisses_back_to_focus() {
+    for size in [(320.0, 700.0), (390.0, 780.0)] {
+        let tmp = temp_vault();
+        let config = unique_dir("phone-focus");
+        let mut rt = runtime_with(&tmp, ReduceMotion::System, &config, size);
+        rt.set_touch_controls(true);
+        rt.set_safe_area([24.0, 16.0, 24.0, 16.0]);
+        frames(&mut rt, 30);
+        open_at(&mut rt, 0);
+
+        // The ordinary phone shell offers Focus and the palette from its
+        // topbar, with the five-mode bar along the bottom.
+        for key in ["phone-palette", "phone-focus", "phone-nav"] {
+            assert!(rt.find(key).is_some(), "{key} is part of the phone shell");
+        }
+        tap(&mut rt, "phone-focus");
+        assert!(rt.state.focus_active(), "touch enters Focus at {size:?}");
+        for key in [
+            "topbar",
+            "topbar-title",
+            "phone-palette",
+            "phone-focus",
+            "phone-nav",
+        ] {
+            assert!(
+                rt.find(key).is_none(),
+                "{key} is hidden in Focus at {size:?}"
+            );
+        }
+        assert!(rt.find("editor").is_some(), "the note stays on screen");
+
+        let chip = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} is missing in Focus at {size:?}"))
+                .rect
+        };
+        let check_chips = |rt: &Runtime<State>, label: &str| {
+            let palette = chip(rt, "focus-palette");
+            let exit = chip(rt, "focus-exit");
+            for (key, rect) in [("focus-palette", palette), ("focus-exit", exit)] {
+                assert!(
+                    rect[2] >= 47.5 && rect[3] >= 47.5,
+                    "{key} is not a 48 pt touch target {label} at {size:?}: {rect:?}"
+                );
+                assert!(
+                    rect[0] >= 15.0
+                        && rect[1] >= 23.0
+                        && rect[0] + rect[2] <= size.0 - 16.0 + 1.0
+                        && rect[1] + rect[3] <= size.1 - 24.0 + 1.0,
+                    "{key} leaves the safe area {label} at {size:?}: {rect:?}"
+                );
+            }
+            assert!(
+                palette[0] + palette[2] <= exit[0] + 0.5,
+                "the palette chip overlaps the exit chip {label} at {size:?}: \
+                 palette {palette:?} exit {exit:?}"
+            );
+        };
+        check_chips(&rt, "at 100% text");
+
+        // 200% system text grows the editor copy, not the fixed chips.
+        rt.set_system_text_scale(2.0);
+        frames(&mut rt, 12);
+        check_chips(&rt, "at 200% text");
+
+        tap(&mut rt, "focus-palette");
+        assert!(
+            rt.state.palette_open(),
+            "the Focus palette chip opens the palette at {size:?}"
+        );
+        assert!(
+            rt.state.focus_active(),
+            "the palette opens over Focus instead of leaving it"
+        );
+        assert!(rt.find("palette").is_some(), "the palette card is mounted");
+        assert!(rt.find("topbar").is_none(), "Focus chrome stays hidden");
+
+        // A touch outside the card dismisses the palette back to Focus mode.
+        rt.pointer_down(4.0, 4.0);
+        rt.pointer_up(4.0, 4.0);
+        rt.set_touch_controls(true);
+        frames(&mut rt, 6);
+        assert!(
+            !rt.state.palette_open(),
+            "an outside touch dismisses the palette at {size:?}"
+        );
+        assert!(rt.find("palette").is_none(), "the palette card unmounts");
+        assert!(
+            rt.state.focus_active(),
+            "dismissal restores Focus mode, not the ordinary page"
+        );
+        assert!(rt.find("topbar").is_none(), "the topbar stays hidden");
+        assert!(rt.find("phone-nav").is_none(), "the phone bar stays hidden");
+        assert!(rt.find("focus-palette").is_some());
+        assert!(rt.find("focus-exit").is_some());
+        assert!(rt.find("editor").is_some(), "the note is still editable");
+
+        // The exit chip still leaves Focus and restores the phone shell.
+        tap(&mut rt, "focus-exit");
+        assert!(!rt.state.focus_active());
+        assert!(rt.find("topbar").is_some());
+        assert!(rt.find("phone-nav").is_some());
+        assert!(rt.find("focus-palette").is_none());
+        let _ = fs::remove_dir_all(&config);
+    }
 }
 
 #[test]
@@ -599,7 +726,7 @@ fn reduced_motion_makes_the_focus_chrome_change_land_at_once() {
     for mode in [ReduceMotion::Off, ReduceMotion::On] {
         let tmp = temp_vault();
         let config = unique_dir("motion");
-        let mut rt = runtime_with(&tmp, mode, &config);
+        let mut rt = runtime_with(&tmp, mode, &config, (1180.0, 780.0));
         open_at(&mut rt, 0);
         rt.key(focus_chord());
         frames(&mut rt, 2);
@@ -645,7 +772,7 @@ fn reduced_motion_makes_the_focus_chrome_change_land_at_once() {
 fn focus_is_session_only_and_never_saved() {
     let tmp = temp_vault();
     let config = unique_dir("settings");
-    let mut rt = runtime_with(&tmp, ReduceMotion::System, &config);
+    let mut rt = runtime_with(&tmp, ReduceMotion::System, &config, (1180.0, 780.0));
     open_at(&mut rt, 0);
     rt.key(focus_chord());
     frames(&mut rt, 4);
