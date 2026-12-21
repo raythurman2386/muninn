@@ -1012,4 +1012,5 @@ keys! {
     SettingsOcrProgress => "settings.ocr.progress",
     SettingsOcrPaused => "settings.ocr.paused",
     SettingsOcrLicense => "settings.ocr.license",
+    SearchFoundInImages => "search.found_in_images",
 }

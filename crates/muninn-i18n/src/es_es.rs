@@ -1366,5 +1366,6 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsOcrLicense => {
             "Modelos de OCR de Robert Knight (ocrs), licencia CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
         }
+        Key::SearchFoundInImages => "Encontrado en imágenes",
     }
 }

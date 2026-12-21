@@ -71,3 +71,73 @@ fn settings_shows_the_ocr_toggle() {
     let _ = fs::remove_dir_all(config);
     let _ = fs::remove_dir_all(state_home);
 }
+
+fn vault_id(root: &std::path::Path) -> String {
+    let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in canonical.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn write_cache(
+    state_home: &std::path::Path,
+    vault: &std::path::Path,
+    rel: &str,
+    bytes: &[u8],
+    text: &str,
+) {
+    let cache =
+        muninn_ocr::DerivedCache::open(state_home, &vault_id(vault), Some(vault)).expect("cache");
+    let entry = muninn_ocr::CacheEntry {
+        schema: muninn_ocr::CACHE_SCHEMA,
+        source_rel: rel.to_owned(),
+        source_sha256: muninn_ocr::sha256_hex(bytes),
+        producer: "fake@1".to_owned(),
+        page: None,
+        text: text.to_owned(),
+        lines: vec![muninn_ocr::OcrLine {
+            text: text.to_owned(),
+            quad: [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            confidence: None,
+        }],
+    };
+    cache.write(&entry).expect("write");
+}
+
+#[test]
+fn ocr_off_hides_image_hits_and_on_shows_them() {
+    let vault = TempVault::new(&[("Alpha.md", "# Alpha\n\n![[pic.png]]\n")]);
+    let bytes = b"image-bytes";
+    fs::write(vault.path().join("pic.png"), bytes).expect("image");
+    let config = unique_dir("search-config");
+    let state_home = unique_dir("search-state");
+    write_cache(
+        &state_home,
+        vault.path(),
+        "pic.png",
+        bytes,
+        "hidden orchard",
+    );
+    let mut state = State::with_settings(
+        vault.path().to_path_buf(),
+        state_home.clone(),
+        config.clone(),
+        Settings::default(),
+    );
+    assert!(state.search_image_hits_for("orchard").is_empty());
+    assert_eq!(
+        state.search_results_for("orchard"),
+        state.vault.search("orchard")
+    );
+    state.set_recognize_text_in_images(true);
+    let hits = state.search_image_hits_for("orchard");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].name, "pic.png");
+    assert!(hits[0].snippet.contains("orchard"));
+    assert_eq!(hits[0].lines.len(), 1);
+    let _ = fs::remove_dir_all(config);
+    let _ = fs::remove_dir_all(state_home);
+}

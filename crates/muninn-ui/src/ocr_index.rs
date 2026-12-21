@@ -64,10 +64,14 @@ impl State {
         self.settings.recognize_text_in_images = on;
         self.save_settings_soon();
         if on {
+            self.reload_ocr_search();
             self.start_ocr_if_ready();
         } else {
             self.cancel_ocr();
             self.ocr_status = OcrStatus::default();
+            self.ocr_search.clear();
+            self.ocr_hashes.clear();
+            self.ocr_search_ready = false;
         }
     }
 
@@ -103,6 +107,7 @@ impl State {
         }
         self.ocr_status = OcrStatus::default();
         self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
+        self.reload_ocr_search();
     }
 
     /// Drain OCR progress and download results. Called from [`crate::poll`].
@@ -114,6 +119,7 @@ impl State {
                     self.ocr_download = None;
                     self.ocr_status.message = Some(t(TextKey::SettingsOcrDownloadDone).to_owned());
                     changed = true;
+                    self.reload_ocr_search();
                     self.start_ocr_if_ready();
                 }
                 Ok(DownloadMessage::Failed(error)) => {
@@ -136,6 +142,9 @@ impl State {
             }
             return changed;
         }
+        if !self.ocr_search_ready && !self.loading() {
+            self.reload_ocr_search();
+        }
 
         if let Some(control) = self.ocr_control.as_ref() {
             if self.is_typing() {
@@ -152,6 +161,7 @@ impl State {
         }
 
         let mut finished = false;
+        let mut refresh_search = false;
         if let Some(inbox) = self.ocr_inbox.as_ref() {
             loop {
                 match inbox.try_recv() {
@@ -159,6 +169,7 @@ impl State {
                         self.ocr_status.done = done;
                         self.ocr_status.total = total;
                         self.ocr_status.running = true;
+                        refresh_search = true;
                         changed = true;
                     }
                     Ok(IndexEvent::Paused) => {
@@ -186,6 +197,9 @@ impl State {
                     }
                 }
             }
+        }
+        if refresh_search || finished {
+            self.reload_ocr_search();
         }
         if finished {
             self.ocr_inbox = None;
@@ -261,6 +275,68 @@ impl State {
         thread::spawn(move || {
             muninn_ocr::run_index(&reader, &cache, &jobs, &control, &sender);
         });
+    }
+
+    /// Load cache entries and current image hashes into memory.
+    ///
+    /// Search reads this index. It does not open the JSON files again on each
+    /// keystroke. A stale entry stays in the list and is skipped when its hash
+    /// no longer matches.
+    pub(crate) fn reload_ocr_search(&mut self) {
+        self.ocr_search.clear();
+        self.ocr_hashes.clear();
+        self.ocr_search_ready = true;
+        if !self.settings.recognize_text_in_images {
+            return;
+        }
+        let Ok(cache) = self.ocr_cache() else {
+            return;
+        };
+        let store = self.vault.store();
+        for file in self.vault.files() {
+            if !is_image_attachment(&file.rel) {
+                continue;
+            }
+            let path = self.vault.root.join(&file.rel);
+            if let Ok(bytes) = store.read_bytes(&path) {
+                self.ocr_hashes.insert(file.rel.clone(), sha256_hex(&bytes));
+            }
+        }
+        for entry in cache.load_all() {
+            self.ocr_search.push(muninn_core::DerivedAttachment {
+                rel: entry.source_rel,
+                sha256: entry.source_sha256,
+                text: entry.text,
+                lines: entry
+                    .lines
+                    .into_iter()
+                    .map(|line| muninn_core::AttachmentLine {
+                        text: line.text,
+                        quad: line.quad,
+                    })
+                    .collect(),
+            });
+        }
+    }
+
+    /// Open the note that embeds the hit, or the attachment itself.
+    pub fn open_image_hit(&mut self, hit: &muninn_core::AttachmentHit) {
+        if let Some(id) = hit.note_id {
+            self.open_from_search(id);
+            return;
+        }
+        let path = self.vault.root.join(&hit.rel);
+        if self.is_saf_vault() {
+            if crate::saf_vaults::view_attachment(&self.vault.root, &path) {
+                return;
+            }
+            self.error = Some(t(TextKey::SettingsVaultsSafAttachmentFailed).to_owned());
+            return;
+        }
+        #[cfg(feature = "native")]
+        {
+            let _ = self.open_externally(&path);
+        }
     }
 
     fn ocr_cache(&self) -> Result<DerivedCache, muninn_ocr::CacheError> {

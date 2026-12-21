@@ -1,6 +1,45 @@
-//! Title and body search over a vault.
+//! Title and body search over a vault, plus derived text from image attachments.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::vault::Vault;
+
+/// One recognized line, kept so a later view can highlight the image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachmentLine {
+    /// Line text.
+    pub text: String,
+    /// Corner points in image pixels, clockwise from the top-left.
+    pub quad: [(f32, f32); 4],
+}
+
+/// Derived text for one attachment, already loaded from the OCR cache.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DerivedAttachment {
+    /// Vault-relative path.
+    pub rel: String,
+    /// SHA-256 of the bytes that produced `text`.
+    pub sha256: String,
+    /// Joined recognized text.
+    pub text: String,
+    /// Lines with boxes.
+    pub lines: Vec<AttachmentLine>,
+}
+
+/// One image-search hit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachmentHit {
+    /// Vault-relative attachment path.
+    pub rel: String,
+    /// File name shown in the result row.
+    pub name: String,
+    /// Excerpt around the match.
+    pub snippet: String,
+    /// A readable note that embeds this attachment, if any.
+    pub note_id: Option<usize>,
+    /// Line boxes from the cache entry.
+    pub lines: Vec<AttachmentLine>,
+}
 
 impl Vault {
     /// Notes matching `query` by title or body, alphabetically by title with
@@ -33,6 +72,117 @@ impl Vault {
                 .then_with(|| na.rel.cmp(&nb.rel))
         });
         ids
+    }
+
+    /// Image attachments whose derived text matches `query`.
+    ///
+    /// `Vault::search` is unchanged. An empty query returns no image hits.
+    /// An entry is skipped when `current_hashes` has no matching SHA-256 for
+    /// its path, so a stale cache file cannot surface old text. An attachment
+    /// embedded only by locked notes that are not unlocked in this session is
+    /// omitted, and so is an unreferenced attachment while any locked note is
+    /// still closed: that note's embeds cannot be read, so the image might
+    /// belong only to it.
+    #[must_use]
+    pub fn search_attachments(
+        &self,
+        query: &str,
+        derived: &[DerivedAttachment],
+        current_hashes: &BTreeMap<String, String>,
+    ) -> Vec<AttachmentHit> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let readable = self.readable_attachment_refs();
+        let closed_lock = self
+            .notes
+            .iter()
+            .any(|note| note.is_locked() && note.readable_source().is_none());
+        let mut hits = Vec::new();
+        for entry in derived {
+            let Some(current) = current_hashes.get(&entry.rel) else {
+                continue;
+            };
+            if current != &entry.sha256 {
+                continue;
+            }
+            if !entry.text.to_lowercase().contains(&q) {
+                continue;
+            }
+            let name = entry
+                .rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(entry.rel.as_str())
+                .to_owned();
+            let referenced = readable.paths.contains(&entry.rel) || readable.names.contains(&name);
+            if closed_lock && !referenced {
+                continue;
+            }
+            hits.push(AttachmentHit {
+                rel: entry.rel.clone(),
+                name,
+                snippet: snippet_around(&entry.text, &q),
+                note_id: readable.note_for(&entry.rel),
+                lines: entry.lines.clone(),
+            });
+        }
+        hits.sort_by_key(|hit| hit.rel.to_lowercase());
+        hits
+    }
+
+    fn readable_attachment_refs(&self) -> ReadableAttachments {
+        let mut refs = ReadableAttachments::default();
+        for note in &self.notes {
+            let Some(source) = note.readable_source() else {
+                continue;
+            };
+            for attachment in self.attachments(source, note.id) {
+                refs.names.insert(attachment.name.clone());
+                if let Some(path) = attachment.path.as_ref()
+                    && let Ok(rel) = path.strip_prefix(&self.root)
+                {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    refs.paths.insert(rel.clone());
+                    refs.notes.entry(rel).or_insert(note.id);
+                }
+                refs.by_name.entry(attachment.name).or_insert(note.id);
+            }
+        }
+        refs
+    }
+}
+
+#[derive(Default)]
+struct ReadableAttachments {
+    paths: BTreeSet<String>,
+    names: BTreeSet<String>,
+    notes: BTreeMap<String, usize>,
+    by_name: BTreeMap<String, usize>,
+}
+
+impl ReadableAttachments {
+    fn note_for(&self, rel: &str) -> Option<usize> {
+        self.notes.get(rel).copied().or_else(|| {
+            rel.rsplit('/')
+                .next()
+                .and_then(|name| self.by_name.get(name).copied())
+        })
+    }
+}
+
+fn snippet_around(text: &str, query: &str) -> String {
+    let lower = text.to_lowercase();
+    let Some(at) = lower.find(query) else {
+        return text.chars().take(80).collect();
+    };
+    let start = text[..at].chars().count().saturating_sub(24);
+    let snippet: String = text.chars().skip(start).take(80).collect();
+    if start > 0 {
+        format!("…{snippet}")
+    } else {
+        snippet
     }
 }
 
@@ -78,5 +228,72 @@ mod tests {
             "the body is an envelope, not searchable text"
         );
         assert_eq!(v.snippet(secret, secret), "", "no excerpt from ciphertext");
+    }
+
+    fn derived(rel: &str, sha: &str, text: &str) -> crate::search::DerivedAttachment {
+        crate::search::DerivedAttachment {
+            rel: rel.to_owned(),
+            sha256: sha.to_owned(),
+            text: text.to_owned(),
+            lines: vec![crate::search::AttachmentLine {
+                text: text.to_owned(),
+                quad: [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            }],
+        }
+    }
+
+    #[test]
+    fn attachment_hits_come_from_derived_text_and_keep_line_boxes() {
+        let tmp = TempVault::new(&[("Home.md", "# Home\n\n![[pic.png]]\n")]);
+        std::fs::write(tmp.path().join("pic.png"), b"png").expect("image");
+        let v = tmp.load();
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert("pic.png".to_owned(), "abc".to_owned());
+        let hits = v.search_attachments(
+            "orchard",
+            &[derived("pic.png", "abc", "the orchard gate")],
+            &hashes,
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "pic.png");
+        assert!(hits[0].snippet.contains("orchard"));
+        assert_eq!(hits[0].lines.len(), 1);
+        assert_eq!(hits[0].note_id, v.resolve("Home"));
+        assert!(
+            v.search("orchard").is_empty(),
+            "note search stays unchanged"
+        );
+    }
+
+    #[test]
+    fn a_stale_attachment_entry_is_skipped() {
+        let tmp = TempVault::new(&[("Home.md", "# Home\n")]);
+        let v = tmp.load();
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert("pic.png".to_owned(), "new".to_owned());
+        let hits =
+            v.search_attachments("orchard", &[derived("pic.png", "old", "orchard")], &hashes);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn a_locked_only_attachment_is_hidden_until_the_note_is_unlocked() {
+        let body = "# Secret\n\n![[secret.png]]\n";
+        let envelope = note_lock::lock(body, "pw", "Secret").expect("lock");
+        let tmp = TempVault::new(&[("Secret.md", envelope.as_str())]);
+        std::fs::write(tmp.path().join("secret.png"), b"png").expect("image");
+        let mut v = tmp.load();
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert("secret.png".to_owned(), "abc".to_owned());
+        let entries = [derived("secret.png", "abc", "hidden orchard")];
+        assert!(
+            v.search_attachments("orchard", &entries, &hashes)
+                .is_empty()
+        );
+        let id = v.resolve("Secret").expect("Secret");
+        v.set_unlocked_source(id, body.to_owned());
+        let hits = v.search_attachments("orchard", &entries, &hashes);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note_id, Some(id));
     }
 }
