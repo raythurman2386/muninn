@@ -1155,6 +1155,22 @@ pub struct State {
     /// native: document import.
     #[cfg(feature = "native")]
     pub(crate) import_queue: Vec<crate::import_document::ImportQueueItem>,
+    /// OCR worker messages, drained in [`crate::poll`].
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_inbox: Option<std::sync::mpsc::Receiver<muninn_ocr::IndexEvent>>,
+    /// Pause and cancel flags for the OCR worker.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_control: Option<muninn_ocr::IndexControl>,
+    /// Model download result, drained in [`crate::poll`].
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_download: Option<std::sync::mpsc::Receiver<crate::ocr_index::DownloadMessage>>,
+    /// Last OCR progress shown in settings.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_status: crate::ocr_index::OcrStatus,
     /// The optional tray icon ([`crate::tray`]).
     /// native: tray.
     #[cfg(feature = "native")]
@@ -1550,6 +1566,14 @@ impl State {
             import_inbox: None,
             #[cfg(feature = "native")]
             import_queue: Vec::new(),
+            #[cfg(feature = "native")]
+            ocr_inbox: None,
+            #[cfg(feature = "native")]
+            ocr_control: None,
+            #[cfg(feature = "native")]
+            ocr_download: None,
+            #[cfg(feature = "native")]
+            ocr_status: crate::ocr_index::OcrStatus::default(),
             // native: tray and autostart.
             #[cfg(feature = "native")]
             tray: crate::tray::TrayLink::default(),

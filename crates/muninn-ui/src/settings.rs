@@ -987,6 +987,9 @@ pub struct Settings {
     /// release check); `false` makes no network request at all. The settings
     /// toggle that flips it arrives with the banner.
     pub check_for_updates: bool,
+    /// Settings › Editor › Recognize text in images. Off by default; native
+    /// builds only. The browser never reads or writes this flag.
+    pub recognize_text_in_images: bool,
     /// Unix seconds of the last completed update check, or `None` before the
     /// first one. Written by the check's caller, never by this module.
     pub last_update_check: Option<u64>,
@@ -1040,6 +1043,7 @@ impl Default for Settings {
             ui_language: LanguageChoice::System,
             density: Density::Comfortable,
             check_for_updates: true,
+            recognize_text_in_images: false,
             last_update_check: None,
             last_seen_version: None,
             skip_version: None,
@@ -1150,6 +1154,7 @@ impl Settings {
             "ui_language": self.ui_language.as_key(),
             "density": self.density.as_key(),
             "check_for_updates": self.check_for_updates,
+            "recognize_text_in_images": self.recognize_text_in_images,
             "last_update_check": self.last_update_check,
             "last_seen_version": self.last_seen_version,
             "skip_version": self.skip_version,
@@ -1294,6 +1299,10 @@ impl Settings {
         settings.ui_language =
             LanguageChoice::from_key(value.get("ui_language").and_then(Value::as_str));
         settings.density = Density::from_key(value.get("density").and_then(Value::as_str));
+        settings.recognize_text_in_images = value
+            .get("recognize_text_in_images")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         settings.check_for_updates = value
             .get("check_for_updates")
             .and_then(Value::as_bool)
@@ -1552,6 +1561,7 @@ mod tests {
             ui_language: LanguageChoice::Language(Lang::EnUs),
             density: Density::Spacious,
             check_for_updates: false,
+            recognize_text_in_images: false,
             last_update_check: Some(1_700_000_000),
             last_seen_version: Some("0.9.2".to_owned()),
             skip_version: Some("0.9.3".to_owned()),

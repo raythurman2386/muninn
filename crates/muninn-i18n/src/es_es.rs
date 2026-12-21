@@ -1348,5 +1348,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDialogTitle => "Guardar el archivo del cofre",
         Key::VaultImportDialogTitle => "Abrir un archivo de cofre",
         Key::VaultExportDone => "Archivo del cofre guardado.",
+        Key::SettingsOcrTitle => "Reconocer texto en imágenes",
+        Key::SettingsOcrCaption => {
+            "Lee el texto impreso de las imágenes adjuntas en este dispositivo. Desactivado de forma predeterminada. El texto reconocido permanece en los datos locales de la aplicación, no en el cofre."
+        }
+        Key::SettingsOcrToggle => "Reconocer texto en imágenes",
+        Key::SettingsOcrNotSetUp => {
+            "El OCR no está configurado. Descarga los modelos para empezar."
+        }
+        Key::SettingsOcrDownload => "Descargar modelos de OCR",
+        Key::SettingsOcrDownloading => "Descargando modelos de OCR…",
+        Key::SettingsOcrDownloadDone => "Modelos de OCR descargados.",
+        Key::SettingsOcrClear => "Borrar el texto reconocido",
+        Key::SettingsOcrCacheCleared => "Texto reconocido borrado.",
+        Key::SettingsOcrProgress => "Reconociendo texto en imágenes…",
+        Key::SettingsOcrPaused => "OCR en pausa mientras escribes.",
+        Key::SettingsOcrLicense => {
+            "Modelos de OCR de Robert Knight (ocrs), licencia CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
+        }
     }
 }

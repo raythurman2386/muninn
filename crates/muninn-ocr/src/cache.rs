@@ -240,6 +240,30 @@ impl DerivedCache {
         }
         Ok(dropped)
     }
+
+    /// Delete every cache file in this vault's OCR folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError`] when the directory cannot be listed or a file
+    /// cannot be removed.
+    pub fn clear(&self) -> Result<usize, CacheError> {
+        let mut dropped = 0;
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+                fs::remove_file(&path)?;
+                dropped += 1;
+            }
+        }
+        Ok(dropped)
+    }
 }
 
 fn parse_entry(bytes: &[u8], expected_hash: &str) -> Option<CacheEntry> {

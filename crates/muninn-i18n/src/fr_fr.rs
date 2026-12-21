@@ -1382,5 +1382,23 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDialogTitle => "Enregistrer l’archive du coffre",
         Key::VaultImportDialogTitle => "Ouvrir une archive de coffre",
         Key::VaultExportDone => "Archive du coffre enregistrée.",
+        Key::SettingsOcrTitle => "Reconnaître le texte dans les images",
+        Key::SettingsOcrCaption => {
+            "Lit le texte imprimé des images jointes sur cet appareil. Désactivé par défaut. Le texte reconnu reste dans les données locales de l’application, pas dans le coffre."
+        }
+        Key::SettingsOcrToggle => "Reconnaître le texte dans les images",
+        Key::SettingsOcrNotSetUp => {
+            "L’OCR n’est pas configuré. Téléchargez les modèles pour commencer."
+        }
+        Key::SettingsOcrDownload => "Télécharger les modèles OCR",
+        Key::SettingsOcrDownloading => "Téléchargement des modèles OCR…",
+        Key::SettingsOcrDownloadDone => "Modèles OCR téléchargés.",
+        Key::SettingsOcrClear => "Effacer le texte reconnu",
+        Key::SettingsOcrCacheCleared => "Texte reconnu effacé.",
+        Key::SettingsOcrProgress => "Reconnaissance du texte dans les images…",
+        Key::SettingsOcrPaused => "OCR en pause pendant la saisie.",
+        Key::SettingsOcrLicense => {
+            "Modèles OCR de Robert Knight (ocrs), licence CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
+        }
     }
 }
