@@ -8,6 +8,7 @@
 //! that is not referenced by any readable note is skipped while a locked note
 //! is still closed.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use muninn_i18n::{Key as TextKey, t};
 use muninn_ocr::{
     AttachmentRef, DerivedCache, IndexControl, IndexEvent, IndexJob, MODELS, ModelHealth,
     OcrsReader, TextReader, check_models, install_model, is_image_attachment, model_dir, plan_jobs,
-    sha256_hex,
+    sha256_hex, write_indexed,
 };
 
 use crate::State;
@@ -28,6 +29,18 @@ use crate::recovery::vault_id;
 
 /// How often `poll` checks an OCR run in flight.
 pub(crate) const OCR_WAKE: Duration = Duration::from_millis(120);
+
+/// How long OCR waits after the last edit before the next image.
+const OCR_INPUT_IDLE: f64 = 1.0;
+
+fn fnv_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
 
 /// Cached catalog check: file sizes and mtimes, plus the health they produced.
 pub(crate) type ModelHealthCache = (Vec<(u64, u128)>, ModelHealth);
@@ -184,8 +197,9 @@ impl State {
             return changed;
         }
 
+        self.note_ocr_input();
         if let Some(control) = self.ocr_control.as_ref() {
-            if self.is_typing() {
+            if self.ocr_paused_for_input() {
                 if !control.is_paused() {
                     control.pause();
                     self.ocr_status.paused = true;
@@ -295,6 +309,31 @@ impl State {
         });
     }
 
+    /// Drop the previous vault's worker and index the vault just opened.
+    pub(crate) fn ocr_on_vault_switch(&mut self) {
+        self.cancel_ocr();
+        self.ocr_text_hash = None;
+        self.ocr_last_input = None;
+        self.request_ocr_plan();
+    }
+
+    /// Remember a real edit. The first observation of the editor is the loaded
+    /// note, not typing, so a focused editor does not pause OCR by itself.
+    fn note_ocr_input(&mut self) {
+        let hash = fnv_hash(self.editor.text.as_bytes());
+        if self.ocr_text_hash != Some(hash) {
+            if self.ocr_text_hash.is_some() {
+                self.ocr_last_input = Some(self.now);
+            }
+            self.ocr_text_hash = Some(hash);
+        }
+    }
+
+    fn ocr_paused_for_input(&self) -> bool {
+        self.ocr_last_input
+            .is_some_and(|at| self.now - at < OCR_INPUT_IDLE)
+    }
+
     fn ocr_cache(&self) -> Result<DerivedCache, muninn_ocr::CacheError> {
         DerivedCache::open(
             &self.state_home,
@@ -305,8 +344,12 @@ impl State {
 }
 
 /// Image paths OCR may read. Metadata only: no file bytes and no hashes.
+///
+/// While any locked note is still closed, only a vault-relative path named by
+/// a readable note is queued. A shared file name is not enough: `secret/orchid.png`
+/// must not ride along because a readable note embeds `public/orchid.png`.
 fn candidate_rels(vault: &Vault) -> Vec<String> {
-    let allowed = readable_attachments(vault);
+    let allowed = readable_paths(vault);
     let hide_unknown = vault
         .notes
         .iter()
@@ -316,7 +359,7 @@ fn candidate_rels(vault: &Vault) -> Vec<String> {
         if !is_image_attachment(&file.rel) {
             continue;
         }
-        if hide_unknown && !allowed.contains(&file.rel) && !allowed_by_name(&allowed, &file) {
+        if hide_unknown && !allowed.contains(&file.rel) {
             continue;
         }
         rels.push(file.rel);
@@ -324,7 +367,56 @@ fn candidate_rels(vault: &Vault) -> Vec<String> {
     rels
 }
 
+thread_local! {
+    static HELD_BYTES: Cell<usize> = const { Cell::new(0) };
+    static PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn hold_bytes(len: usize) {
+    HELD_BYTES.with(|held| {
+        let now = held.get() + len;
+        held.set(now);
+        PEAK_BYTES.with(|peak| peak.set(peak.get().max(now)));
+    });
+}
+
+fn release_bytes(len: usize) {
+    HELD_BYTES.with(|held| held.set(held.get().saturating_sub(len)));
+}
+
+/// Hash each image and drop its bytes before the next read.
+///
+/// `Err` reads are not treated as absence: the returned flag tells the caller
+/// to skip cache pruning so a permission failure cannot wipe derived text.
+fn scan_image_hashes(
+    store: &dyn VaultStore,
+    root: &Path,
+    rels: &[String],
+) -> (Vec<AttachmentRef>, bool) {
+    let mut refs = Vec::new();
+    let mut read_failed = false;
+    for rel in rels {
+        let bytes = match store.read_bytes(&root.join(rel)) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                read_failed = true;
+                continue;
+            }
+        };
+        hold_bytes(bytes.len());
+        let sha256 = sha256_hex(&bytes);
+        release_bytes(bytes.len());
+        refs.push(AttachmentRef {
+            rel: rel.clone(),
+            sha256,
+        });
+    }
+    (refs, read_failed)
+}
+
 /// Read each candidate once, hash it once, and OCR only the hashes that are not current.
+///
+/// Bytes for one image are dropped before the next file is read.
 fn index_rels(
     store: Arc<dyn VaultStore>,
     root: &Path,
@@ -334,6 +426,11 @@ fn index_rels(
     control: &IndexControl,
     sender: &mpsc::Sender<IndexEvent>,
 ) {
+    let (refs, read_failed) = scan_image_hashes(store.as_ref(), root, rels);
+    if !read_failed {
+        let live: Vec<String> = refs.iter().map(|file| file.sha256.clone()).collect();
+        let _ = cache.drop_missing(&live);
+    }
     if rels.is_empty() {
         let _ = sender.send(IndexEvent::Finished { done: 0 });
         return;
@@ -345,41 +442,48 @@ fn index_rels(
             return;
         }
     };
-    let mut files = Vec::new();
-    let mut live = Vec::new();
-    for rel in rels {
-        let Ok(bytes) = store.read_bytes(&root.join(rel)) else {
-            continue;
-        };
-        let sha256 = sha256_hex(&bytes);
-        live.push(sha256.clone());
-        files.push((
-            AttachmentRef {
-                rel: rel.clone(),
-                sha256,
-            },
-            bytes,
-        ));
-    }
-    let _ = cache.drop_missing(&live);
-    let planned = plan_jobs(
-        &files
-            .iter()
-            .map(|(file, _)| file.clone())
-            .collect::<Vec<_>>(),
-        &cache.load_all(),
-        &reader.id(),
-    );
-    let mut jobs = Vec::new();
+    let planned = plan_jobs(&refs, &cache.load_all(), &reader.id());
+    let total = planned.len();
+    let mut done = 0;
+    let _ = sender.send(IndexEvent::Progress {
+        done,
+        total,
+        rel: None,
+    });
     for plan in planned {
-        if let Some((_, bytes)) = files.iter().find(|(file, _)| file.rel == plan.rel) {
-            jobs.push(IndexJob {
-                rel: plan.rel,
-                bytes: bytes.clone(),
-            });
+        if control.is_cancelled() {
+            let _ = sender.send(IndexEvent::Cancelled { done });
+            return;
         }
+        while control.is_paused() {
+            let _ = sender.send(IndexEvent::Paused);
+            if control.is_cancelled() {
+                let _ = sender.send(IndexEvent::Cancelled { done });
+                return;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        if let Ok(bytes) = store.read_bytes(&root.join(&plan.rel)) {
+            let len = bytes.len();
+            hold_bytes(len);
+            write_indexed(
+                &reader,
+                cache,
+                &IndexJob {
+                    rel: plan.rel.clone(),
+                    bytes,
+                },
+            );
+            release_bytes(len);
+        }
+        done += 1;
+        let _ = sender.send(IndexEvent::Progress {
+            done,
+            total,
+            rel: Some(plan.rel),
+        });
     }
-    muninn_ocr::run_index(&reader, cache, &jobs, control, sender);
+    let _ = sender.send(IndexEvent::Finished { done });
 }
 
 /// Image attachments that still need OCR, skipping locked-only files.
@@ -420,7 +524,7 @@ fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
     jobs
 }
 
-fn readable_attachments(vault: &Vault) -> BTreeSet<String> {
+fn readable_paths(vault: &Vault) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for note in &vault.notes {
         let Some(source) = note.readable_source() else {
@@ -432,14 +536,9 @@ fn readable_attachments(vault: &Vault) -> BTreeSet<String> {
             {
                 out.insert(rel.to_string_lossy().replace('\\', "/"));
             }
-            out.insert(attachment.name);
         }
     }
     out
-}
-
-fn allowed_by_name(allowed: &BTreeSet<String>, file: &muninn_core::VaultFile) -> bool {
-    allowed.contains(&file.rel) || allowed.contains(&file.name)
 }
 
 fn download_models(dir: &Path) -> Result<(), String> {
@@ -463,6 +562,8 @@ fn download_models(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
     use muninn_core::lock;
     use muninn_core::testing::TempVault;
 
@@ -493,5 +594,180 @@ mod tests {
         assert!(rels.contains(&"open.png"), "{rels:?}");
         assert!(!rels.contains(&"secret.png"), "{rels:?}");
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_shared_file_name_does_not_queue_a_locked_notes_image() {
+        let envelope = lock("# Secret\n\n![[secret/orchid.png]]\n", "pw", "Secret").expect("lock");
+        let vault_dir = TempVault::new(&[
+            ("Secret.md", envelope.as_str()),
+            ("Public.md", "# Public\n\n![[public/orchid.png]]\n"),
+        ]);
+        for folder in ["secret", "public"] {
+            std::fs::create_dir(vault_dir.path().join(folder)).expect("folder");
+        }
+        let png = b"orchid-bytes";
+        std::fs::write(vault_dir.path().join("secret/orchid.png"), png).expect("secret");
+        std::fs::write(vault_dir.path().join("public/orchid.png"), png).expect("public");
+        let vault = Vault::load(vault_dir.path()).expect("open");
+        let home = std::env::temp_dir().join(format!("muninn-ocr-basename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let cache = DerivedCache::open(&home, "vault", Some(vault_dir.path())).expect("cache");
+        let rels: Vec<_> = plan_vault_jobs(&vault, &cache)
+            .iter()
+            .map(|job| job.rel.clone())
+            .collect();
+        assert!(
+            rels.iter().any(|rel| rel == "public/orchid.png"),
+            "{rels:?}"
+        );
+        assert!(
+            !rels.iter().any(|rel| rel == "secret/orchid.png"),
+            "{rels:?}"
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn idle_polls_do_not_plan_again() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        state.settings.recognize_text_in_images = true;
+        state.ocr_plan_requested = true;
+        assert!(state.poll_ocr() || !state.ocr_plan_requested);
+        assert!(!state.ocr_plan_requested);
+        for _ in 0..8 {
+            state.poll_ocr();
+        }
+        assert!(!state.ocr_plan_requested);
+    }
+
+    #[test]
+    fn a_focused_editor_pauses_ocr_only_after_an_edit() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        state.settings.recognize_text_in_images = true;
+        state.ocr_plan_requested = false;
+        let control = IndexControl::new();
+        let (_tx, rx) = mpsc::channel();
+        state.ocr_control = Some(control.clone());
+        state.ocr_inbox = Some(rx);
+        state.editor.focused = true;
+        state.now = 10.0;
+        state.poll_ocr();
+        assert!(!control.is_paused());
+        state.editor.text.push('x');
+        state.poll_ocr();
+        assert!(control.is_paused());
+        state.now = 12.0;
+        state.poll_ocr();
+        assert!(!control.is_paused());
+    }
+
+    #[test]
+    fn scanning_hashes_holds_one_image_and_keeps_a_failed_read() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        std::fs::write(vault_dir.path().join("a.png"), vec![1u8; 1000]).expect("a");
+        std::fs::write(vault_dir.path().join("b.png"), vec![2u8; 3000]).expect("b");
+        let store = muninn_core::FsStore::new(vault_dir.path());
+        PEAK_BYTES.with(|peak| peak.set(0));
+        HELD_BYTES.with(|held| held.set(0));
+        let (refs, failed) = scan_image_hashes(
+            &store,
+            vault_dir.path(),
+            &["a.png".to_owned(), "b.png".to_owned()],
+        );
+        assert!(!failed);
+        assert_eq!(refs.len(), 2);
+        let peak = PEAK_BYTES.with(|peak| peak.get());
+        assert!(peak <= 3000, "peak held {peak}");
+
+        let home = std::env::temp_dir().join(format!("muninn-ocr-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let cache = DerivedCache::open(&home, "vault", Some(vault_dir.path())).expect("cache");
+        let sha = refs[0].sha256.clone();
+        cache
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "a.png".to_owned(),
+                source_sha256: sha.clone(),
+                producer: "test".to_owned(),
+                page: None,
+                text: "kept".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        let deny = DenyRead {
+            inner: store,
+            deny: true,
+        };
+        let (_refs, failed) = scan_image_hashes(&deny, vault_dir.path(), &["a.png".to_owned()]);
+        assert!(failed);
+        assert_eq!(cache.load_all().len(), 1, "a failed read must not prune");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    struct DenyRead {
+        inner: muninn_core::FsStore,
+        deny: bool,
+    }
+
+    impl VaultStore for DenyRead {
+        fn root(&self) -> &Path {
+            self.inner.root()
+        }
+        fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+            self.inner.read_to_string(path)
+        }
+        fn read_bytes(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            if self.deny {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ));
+            }
+            self.inner.read_bytes(path)
+        }
+        fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.inner.write_atomic(path, bytes)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_file(path)
+        }
+        fn create_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn remove_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir(path)
+        }
+        fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir_all(path)
+        }
+        fn read_dir(&self, path: &Path) -> std::io::Result<Vec<muninn_core::StoreEntry>> {
+            self.inner.read_dir(path)
+        }
+        fn metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.metadata(path)
+        }
+        fn symlink_metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.symlink_metadata(path)
+        }
+        fn same_file(&self, a: &Path, b: &Path) -> bool {
+            self.inner.same_file(a, b)
+        }
+        fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+            self.inner.canonicalize(path)
+        }
     }
 }

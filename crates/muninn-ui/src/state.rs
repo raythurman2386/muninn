@@ -1181,6 +1181,14 @@ pub struct State {
     /// native: OCR.
     #[cfg(feature = "native")]
     pub(crate) ocr_plan_requested: bool,
+    /// Hash of the editor text last seen by OCR. The first value is the loaded note.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_text_hash: Option<u64>,
+    /// `State::now` when the editor text last changed.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_last_input: Option<f64>,
     /// The optional tray icon ([`crate::tray`]).
     /// native: tray.
     #[cfg(feature = "native")]
@@ -1588,6 +1596,10 @@ impl State {
             ocr_health: std::cell::RefCell::new(None),
             #[cfg(feature = "native")]
             ocr_plan_requested: false,
+            #[cfg(feature = "native")]
+            ocr_text_hash: None,
+            #[cfg(feature = "native")]
+            ocr_last_input: None,
             // native: tray and autostart.
             #[cfg(feature = "native")]
             tray: crate::tray::TrayLink::default(),
@@ -2715,6 +2727,8 @@ impl State {
         self.reflect_sync_binding();
         #[cfg(feature = "native")]
         self.resume_tailnet_host();
+        #[cfg(feature = "native")]
+        self.ocr_on_vault_switch();
     }
 
     /// The recent-vault MRU, newest first.

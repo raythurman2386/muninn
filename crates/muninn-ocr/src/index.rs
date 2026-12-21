@@ -122,26 +122,7 @@ pub fn run_index(
             }
             thread::sleep(Duration::from_millis(40));
         }
-        let hash = crate::cache::sha256_hex(&job.bytes);
-        let read = decode_rgb(&job.bytes)
-            .ok()
-            .and_then(|image| reader.read(&image).ok());
-        let (text, lines) = match read {
-            Some(output) => (output.joined_text(), output.lines),
-            // A failed decode or read is recorded under the file hash so the
-            // next plan skips it until the bytes change.
-            None => (String::new(), Vec::new()),
-        };
-        let entry = CacheEntry {
-            schema: CACHE_SCHEMA,
-            source_rel: job.rel.clone(),
-            source_sha256: hash,
-            producer: reader.id().producer_id(),
-            page: None,
-            text,
-            lines,
-        };
-        let _ = cache.write(&entry);
+        write_indexed(reader, cache, job);
         done += 1;
         let _ = events.send(IndexEvent::Progress {
             done,
@@ -150,6 +131,30 @@ pub fn run_index(
         });
     }
     let _ = events.send(IndexEvent::Finished { done });
+}
+
+/// Decode one image and cache the text, or an empty entry when decode fails.
+pub fn write_indexed(reader: &dyn TextReader, cache: &DerivedCache, job: &IndexJob) {
+    let hash = crate::cache::sha256_hex(&job.bytes);
+    let read = decode_rgb(&job.bytes)
+        .ok()
+        .and_then(|image| reader.read(&image).ok());
+    let (text, lines) = match read {
+        Some(output) => (output.joined_text(), output.lines),
+        // A failed decode is recorded under the file hash so the next plan
+        // skips it until the bytes change.
+        None => (String::new(), Vec::new()),
+    };
+    let entry = CacheEntry {
+        schema: CACHE_SCHEMA,
+        source_rel: job.rel.clone(),
+        source_sha256: hash,
+        producer: reader.id().producer_id(),
+        page: None,
+        text,
+        lines,
+    };
+    let _ = cache.write(&entry);
 }
 
 #[cfg(test)]
