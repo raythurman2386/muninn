@@ -112,7 +112,11 @@ impl Vault {
                 continue;
             }
             let name = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned();
-            let referenced = readable.paths.contains(rel) || readable.names.contains(&name);
+            let referenced = if closed_lock {
+                readable.paths.contains(rel)
+            } else {
+                readable.paths.contains(rel) || readable.names.contains(&name)
+            };
             if closed_lock && !referenced {
                 continue;
             }
@@ -120,7 +124,7 @@ impl Vault {
                 rel: rel.clone(),
                 name,
                 snippet: snippet_around(&entry.text, &q),
-                note_id: readable.note_for(rel),
+                note_id: readable.note_for(rel, closed_lock),
                 lines: entry.lines.clone(),
             });
         }
@@ -159,8 +163,11 @@ struct ReadableAttachments {
 }
 
 impl ReadableAttachments {
-    fn note_for(&self, rel: &str) -> Option<usize> {
+    fn note_for(&self, rel: &str, closed_lock: bool) -> Option<usize> {
         self.notes.get(rel).copied().or_else(|| {
+            if closed_lock {
+                return None;
+            }
             rel.rsplit('/')
                 .next()
                 .and_then(|name| self.by_name.get(name).copied())
@@ -336,6 +343,42 @@ mod tests {
                 .unwrap()
                 .note_id,
             v.resolve("Home")
+        );
+    }
+
+    #[test]
+    fn a_locked_image_is_not_found_through_another_files_basename() {
+        let body = "# Secret\n\n![[secret/orchid.png]]\n";
+        let envelope = note_lock::lock(body, "pw", "Secret").expect("lock");
+        let tmp = TempVault::new(&[
+            ("Secret.md", envelope.as_str()),
+            ("Public.md", "# Public\n\n![[public/orchid.png]]\n"),
+        ]);
+        std::fs::create_dir(tmp.path().join("secret")).expect("secret dir");
+        std::fs::create_dir(tmp.path().join("public")).expect("public dir");
+        std::fs::write(tmp.path().join("secret/orchid.png"), b"secret").expect("secret image");
+        std::fs::write(tmp.path().join("public/orchid.png"), b"public").expect("public image");
+        let mut v = tmp.load();
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert("secret/orchid.png".to_owned(), "secret-sha".to_owned());
+        hashes.insert("public/orchid.png".to_owned(), "public-sha".to_owned());
+        let entries = [derived("secret/orchid.png", "secret-sha", "hidden orchard")];
+        assert!(
+            v.search_attachments("orchard", &entries, &hashes)
+                .is_empty(),
+            "a closed lock hides the secret path"
+        );
+        let id = v.resolve("Secret").expect("Secret");
+        v.set_unlocked_source(id, body.to_owned());
+        let hits = v.search_attachments("orchard", &entries, &hashes);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel, "secret/orchid.png");
+        assert_eq!(hits[0].note_id, Some(id));
+        v.clear_unlocked_source(id);
+        assert!(
+            v.search_attachments("orchard", &entries, &hashes)
+                .is_empty(),
+            "relock hides the secret path again"
         );
     }
 }

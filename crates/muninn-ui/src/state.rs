@@ -1183,6 +1183,11 @@ pub struct State {
     /// native: OCR search.
     #[cfg(feature = "native")]
     pub(crate) ocr_hashes: std::collections::BTreeMap<String, String>,
+    /// `(len, mtime)` last hashed for each image, so a search refresh can skip unchanged files.
+    /// native: OCR search.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_hash_stamp:
+        std::collections::BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
     /// Whether the in-memory OCR search index matches the open vault.
     /// native: OCR search.
     #[cfg(feature = "native")]
@@ -1197,6 +1202,14 @@ pub struct State {
     /// native: OCR.
     #[cfg(feature = "native")]
     pub(crate) ocr_plan_requested: bool,
+    /// Hash of the editor text last seen by OCR. The first value is the loaded note.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_text_hash: Option<u64>,
+    /// `State::now` when the editor text last changed.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_last_input: Option<f64>,
     /// The optional tray icon ([`crate::tray`]).
     /// native: tray.
     #[cfg(feature = "native")]
@@ -1607,11 +1620,17 @@ impl State {
             #[cfg(feature = "native")]
             ocr_hashes: std::collections::BTreeMap::new(),
             #[cfg(feature = "native")]
+            ocr_hash_stamp: std::collections::BTreeMap::new(),
+            #[cfg(feature = "native")]
             ocr_search_ready: false,
             #[cfg(feature = "native")]
             ocr_health: std::cell::RefCell::new(None),
             #[cfg(feature = "native")]
             ocr_plan_requested: false,
+            #[cfg(feature = "native")]
+            ocr_text_hash: None,
+            #[cfg(feature = "native")]
+            ocr_last_input: None,
             // native: tray and autostart.
             #[cfg(feature = "native")]
             tray: crate::tray::TrayLink::default(),
@@ -2739,6 +2758,8 @@ impl State {
         self.reflect_sync_binding();
         #[cfg(feature = "native")]
         self.resume_tailnet_host();
+        #[cfg(feature = "native")]
+        self.ocr_on_vault_switch();
     }
 
     /// The recent-vault MRU, newest first.
