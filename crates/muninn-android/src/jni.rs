@@ -16,6 +16,9 @@
 //!    copied into a zeroizing holder; this module only logs whether the
 //!    handshake succeeded, never the token. A token-free failure string comes
 //!    back through the same bridge.
+//! 4. Kotlin's `MuninnTextScale` forwards Android's `Configuration.fontScale`
+//!    to `muninn-ui`'s host override, because the pinned Rune Android host
+//!    does not sample it (#512). The shared view sanitizes and clamps it.
 //!
 //! Naming follows the JVM's JNI convention, e.g.
 //! `dev.rune.MuninnKeystore.nativeInstallDataKey(byte[]): Boolean` is
@@ -32,7 +35,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use ::jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
-use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong};
+use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jlong};
 use ::jni::{JNIEnv, JavaVM};
 use zeroize::Zeroizing;
 
@@ -243,4 +246,27 @@ fn report_failure(env: &mut JNIEnv<'_>, detail: &JString<'_>) {
     // cannot carry raw Kotlin detail (control characters, runaway length).
     let detail = crate::authorization::fail(&detail);
     eprintln!("muninn: Google authorization failed: {detail}");
+}
+
+/// `dev.rune.MuninnTextScale.nativeSetHostTextScale(float)`.
+///
+/// # Safety
+///
+/// This is an `extern "system"` function called by the JVM with a primitive
+/// `jfloat` argument; it holds no JNI reference and never dereferences a raw
+/// pointer. Invalid scales are sanitized to 1.0 by the shared UI, and a panic
+/// is reported as `false` instead of unwinding across the JVM boundary.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rune_MuninnTextScale_nativeSetHostTextScale(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    scale: jfloat,
+) -> jboolean {
+    guarded("text-scale update", || {
+        if muninn_ui::system_text_scale::set_host_scale(scale) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
 }

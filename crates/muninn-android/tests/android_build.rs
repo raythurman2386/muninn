@@ -776,6 +776,102 @@ fn keystore_key_and_authorization_bridge_are_installed_before_native_init() {
     );
 }
 
+/// Issue #512: Android's `Configuration.fontScale` must reach the shared view
+/// even though the pinned Rune Android host reports 1.0. Pin the manifest
+/// in-place handler, the Kotlin sanitization/bridge, the JNI entry point, and
+/// the shared-UI host override and poll invalidation so a rename cannot leave
+/// Android silently stuck at 100%.
+#[test]
+fn android_font_scale_bridge_is_wired_at_startup_and_on_config_change() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest =
+        std::fs::read_to_string(crate_root.join("AndroidManifest.xml")).expect("AndroidManifest");
+    let config_changes = manifest
+        .lines()
+        .find(|line| line.contains("android:configChanges="))
+        .expect("activity configChanges");
+    assert!(
+        config_changes.contains("fontScale"),
+        "fontScale must be handled in place by onConfigurationChanged: {config_changes}"
+    );
+
+    let activity =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/RuneActivity.kt"))
+            .expect("RuneActivity.kt");
+    let native_init = activity
+        .find("RuneView(this, nativeLibraryName())")
+        .expect("RuneView constructor");
+    let install = activity
+        .find("MuninnTextScale.install(this)")
+        .expect("startup font scale install");
+    assert!(
+        install > native_init,
+        "startup font scale forwarding must run after RuneView loads the native library"
+    );
+    for needle in [
+        "override fun onConfigurationChanged(newConfig: Configuration)",
+        "MuninnTextScale.update(newConfig)",
+        "runeViewOrNull()?.scheduleFrame()",
+    ] {
+        assert!(
+            activity.contains(needle),
+            "RuneActivity.kt is missing {needle}"
+        );
+    }
+
+    let text_scale =
+        std::fs::read_to_string(crate_root.join("android/java/dev/rune/MuninnTextScale.kt"))
+            .expect("MuninnTextScale.kt");
+    for needle in [
+        "object MuninnTextScale",
+        "resources.configuration.fontScale",
+        "config.fontScale",
+        "raw.isFinite() && raw > 0f",
+        "DEFAULT_SCALE",
+        "nativeSetHostTextScale",
+        "runCatching",
+    ] {
+        assert!(
+            text_scale.contains(needle),
+            "MuninnTextScale.kt is missing {needle}"
+        );
+    }
+
+    let jni = std::fs::read_to_string(crate_root.join("src/jni.rs")).expect("src/jni.rs");
+    for needle in [
+        "Java_dev_rune_MuninnTextScale_nativeSetHostTextScale",
+        "muninn_ui::system_text_scale::set_host_scale(scale)",
+    ] {
+        assert!(jni.contains(needle), "src/jni.rs is missing {needle}");
+    }
+
+    let root = crate_root.join("../muninn-ui/src");
+    let module =
+        std::fs::read_to_string(root.join("system_text_scale.rs")).expect("system_text_scale.rs");
+    for needle in [
+        "pub fn sanitize(scale: f32) -> f32",
+        "scale.is_finite() && scale > 0.0",
+        "pub fn set_host_scale(scale: f32) -> bool",
+        "pub fn pending_change(rendered: f32) -> bool",
+        "scale.clamp(1.0, 2.0)",
+    ] {
+        assert!(
+            module.contains(needle),
+            "system_text_scale.rs is missing {needle}"
+        );
+    }
+    let view = std::fs::read_to_string(root.join("view.rs")).expect("view.rs");
+    assert!(
+        view.contains("system_text_scale::effective(cx.system_text_scale()).clamp(1.0, 2.0)"),
+        "the shared view must consult the host override and keep its 1.0-2.0 clamp"
+    );
+    let poll = std::fs::read_to_string(root.join("poll.rs")).expect("poll.rs");
+    assert!(
+        poll.contains("system_text_scale::pending_change(s.system_text_scale.get())"),
+        "poll must rebuild the view after a host text-scale change"
+    );
+}
+
 /// The Kotlin in-flight debounce must wake the Rust worker through `fail`;
 /// a silent return leaves `android_authorize_hook` blocked until its backstop
 /// expires. The backstop must be *longer* than Kotlin's five-minute window, or

@@ -184,14 +184,31 @@ the web build (and in a standard desktop zip tool) and the other way round.
 
 The Kotlin host under `crates/muninn-android/android/java/dev/rune/` is copied
 from Rune `f3e914e863b5` (`crates/rune/android/src/main/java`), with local
-startup-theme patches. `MuninnLaunchTheme.kt` reads the saved theme;
-`RuneActivity` uses it for the window background and covers the still-black GPU
-surface with a `FrameLayout` foreground until `RuneView` reports its first
-frame. Do not set a SurfaceView background or lock its canvas instead: the
-former draws over the GPU surface and hides the UI, the latter keeps Vulkan
-from connecting to the native window. `scripts/check_android_so.py` is from the
-same revision. Keep the upstream files in step with the Rune pin; any local
-change must be marked as a Muninn patch.
+startup-theme and system-text-scale patches. `MuninnLaunchTheme.kt` reads the
+saved theme; `RuneActivity` uses it for the window background and covers the
+still-black GPU surface with a `FrameLayout` foreground until `RuneView`
+reports its first frame. Do not set a SurfaceView background or lock its canvas
+instead: the former draws over the GPU surface and hides the UI, the latter
+keeps Vulkan from connecting to the native window. `scripts/check_android_so.py`
+is from the same revision. Keep the upstream files in step with the Rune pin;
+any local change must be marked as a Muninn patch.
+
+**System text scaling (#512).** Rune's pinned Android host reports
+`Cx::system_text_scale()` as 1.0, so `MuninnTextScale.kt` sends Android's
+`Configuration.fontScale` through JNI (`nativeSetHostTextScale`) to
+`muninn-ui`'s host override. `RuneActivity` installs it at startup after
+`RuneView` loads the native library and updates it from `onConfigurationChanged`;
+the manifest lists `fontScale` under `configChanges` so changes arrive in place.
+The Kotlin and Rust sides both sanitize invalid values (non-finite, zero or
+negative) to 1.0, and the shared view keeps its 1.0-2.0 clamp. A changed value
+is reported by the app's poll so Rune rebuilds typography and memoized chrome
+on the next frame. Desktop, iOS, web and headless runs never install the
+override and keep Rune's own value. Headless 200 percent tests cover phone and
+touch-tablet Settings, drawer, Board chrome, Kanban, Graph and palette/lock
+dialogs; on-device 200 percent verification is still pending (portrait and
+landscape; landscape is blocked by #514). The command-palette footer now omits
+its results count and keyboard hint when they cannot fit the card width at the
+current scale instead of overflowing.
 
 The launch theme has a `values-night` variant so the splash follows the device
 night mode, and `RuneActivity` sets the status/navigation bar icon appearance
