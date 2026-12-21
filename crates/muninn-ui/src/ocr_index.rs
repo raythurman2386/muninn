@@ -10,15 +10,17 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use muninn_core::Vault;
+use muninn_core::{Vault, VaultStore};
 use muninn_i18n::{Key as TextKey, t};
 use muninn_ocr::{
     AttachmentRef, DerivedCache, IndexControl, IndexEvent, IndexJob, MODELS, ModelHealth,
-    OcrsReader, check_models, install_model, is_image_attachment, model_dir, plan_jobs, sha256_hex,
+    OcrsReader, TextReader, check_models, install_model, is_image_attachment, model_dir, plan_jobs,
+    sha256_hex,
 };
 
 use crate::State;
@@ -86,7 +88,7 @@ impl State {
         self.settings.recognize_text_in_images = on;
         self.save_settings_soon();
         if on {
-            self.start_ocr_if_ready();
+            self.request_ocr_plan();
         } else {
             self.cancel_ocr();
             self.ocr_status = OcrStatus::default();
@@ -138,6 +140,15 @@ impl State {
         }
         self.ocr_status = OcrStatus::default();
         self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
+        self.request_ocr_plan();
+    }
+
+    /// Ask for one OCR pass. Idle polls do not plan; a vault open, a file
+    /// change, the settings toggle, or a finished model download does.
+    pub(crate) fn request_ocr_plan(&mut self) {
+        if self.settings.recognize_text_in_images {
+            self.ocr_plan_requested = true;
+        }
     }
 
     /// Drain OCR progress and download results. Called from [`crate::poll`].
@@ -149,7 +160,7 @@ impl State {
                     self.ocr_download = None;
                     self.ocr_status.message = Some(t(TextKey::SettingsOcrDownloadDone).to_owned());
                     changed = true;
-                    self.start_ocr_if_ready();
+                    self.request_ocr_plan();
                 }
                 Ok(DownloadMessage::Failed(error)) => {
                     self.ocr_download = None;
@@ -165,6 +176,7 @@ impl State {
         }
 
         if !self.settings.recognize_text_in_images {
+            self.ocr_plan_requested = false;
             if self.ocr_inbox.is_some() {
                 self.cancel_ocr();
                 changed = true;
@@ -214,6 +226,13 @@ impl State {
                         finished = true;
                         changed = true;
                     }
+                    Ok(IndexEvent::Error(message)) => {
+                        self.ocr_status.running = false;
+                        self.ocr_status.paused = false;
+                        self.ocr_status.message = Some(message);
+                        finished = true;
+                        changed = true;
+                    }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         finished = true;
@@ -225,8 +244,11 @@ impl State {
         if finished {
             self.ocr_inbox = None;
             self.ocr_control = None;
-        } else if self.ocr_inbox.is_none() {
+        }
+        if self.ocr_inbox.is_none() && self.ocr_plan_requested && !self.loading() {
+            self.ocr_plan_requested = false;
             self.start_ocr_if_ready();
+            changed = true;
         }
         changed
     }
@@ -244,6 +266,7 @@ impl State {
 
     fn start_ocr_if_ready(&mut self) {
         if !self.settings.recognize_text_in_images || self.ocr_inbox.is_some() || self.loading() {
+            self.ocr_plan_requested = true;
             return;
         }
         match self.ocr_model_health() {
@@ -256,45 +279,19 @@ impl State {
         let Ok(cache) = self.ocr_cache() else {
             return;
         };
-        let jobs = plan_vault_jobs(&self.vault, &cache);
-        let _ = cache.drop_missing(
-            &self
-                .vault
-                .files()
-                .into_iter()
-                .filter(|file| is_image_attachment(&file.rel))
-                .filter_map(|file| {
-                    let path = self.vault.root.join(&file.rel);
-                    self.vault
-                        .store()
-                        .read_bytes(&path)
-                        .ok()
-                        .map(|bytes| sha256_hex(&bytes))
-                })
-                .collect::<Vec<_>>(),
-        );
-        if jobs.is_empty() {
-            self.ocr_status.running = false;
-            self.ocr_status.total = 0;
-            self.ocr_status.done = 0;
-            return;
-        }
-        let reader = match OcrsReader::from_model_dir(&model_dir(&self.state_home)) {
-            Ok(reader) => reader,
-            Err(error) => {
-                self.ocr_status.message = Some(error.to_string());
-                return;
-            }
-        };
+        let rels = candidate_rels(&self.vault);
+        let store = self.vault.store();
+        let root = self.vault.root.clone();
+        let models = model_dir(&self.state_home);
         let control = IndexControl::new();
         let (sender, receiver) = mpsc::channel();
         self.ocr_control = Some(control.clone());
         self.ocr_inbox = Some(receiver);
         self.ocr_status.running = true;
-        self.ocr_status.total = jobs.len();
         self.ocr_status.done = 0;
+        self.ocr_status.total = rels.len();
         thread::spawn(move || {
-            muninn_ocr::run_index(&reader, &cache, &jobs, &control, &sender);
+            index_rels(store, &root, &rels, &cache, &models, &control, &sender);
         });
     }
 
@@ -307,16 +304,14 @@ impl State {
     }
 }
 
-/// Image attachments that still need OCR, skipping locked-only files.
-pub(crate) fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
+/// Image paths OCR may read. Metadata only: no file bytes and no hashes.
+fn candidate_rels(vault: &Vault) -> Vec<String> {
     let allowed = readable_attachments(vault);
     let hide_unknown = vault
         .notes
         .iter()
         .any(|note| note.is_locked() && note.readable_source().is_none());
-    let store = vault.store();
-    let mut files = Vec::new();
-    let mut jobs = Vec::new();
+    let mut rels = Vec::new();
     for file in vault.files() {
         if !is_image_attachment(&file.rel) {
             continue;
@@ -324,13 +319,83 @@ pub(crate) fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJ
         if hide_unknown && !allowed.contains(&file.rel) && !allowed_by_name(&allowed, &file) {
             continue;
         }
-        let path = vault.root.join(&file.rel);
+        rels.push(file.rel);
+    }
+    rels
+}
+
+/// Read each candidate once, hash it once, and OCR only the hashes that are not current.
+fn index_rels(
+    store: Arc<dyn VaultStore>,
+    root: &Path,
+    rels: &[String],
+    cache: &DerivedCache,
+    models: &Path,
+    control: &IndexControl,
+    sender: &mpsc::Sender<IndexEvent>,
+) {
+    if rels.is_empty() {
+        let _ = sender.send(IndexEvent::Finished { done: 0 });
+        return;
+    }
+    let reader = match OcrsReader::from_model_dir(models) {
+        Ok(reader) => reader,
+        Err(error) => {
+            let _ = sender.send(IndexEvent::Error(error.to_string()));
+            return;
+        }
+    };
+    let mut files = Vec::new();
+    let mut live = Vec::new();
+    for rel in rels {
+        let Ok(bytes) = store.read_bytes(&root.join(rel)) else {
+            continue;
+        };
+        let sha256 = sha256_hex(&bytes);
+        live.push(sha256.clone());
+        files.push((
+            AttachmentRef {
+                rel: rel.clone(),
+                sha256,
+            },
+            bytes,
+        ));
+    }
+    let _ = cache.drop_missing(&live);
+    let planned = plan_jobs(
+        &files
+            .iter()
+            .map(|(file, _)| file.clone())
+            .collect::<Vec<_>>(),
+        &cache.load_all(),
+        &reader.id(),
+    );
+    let mut jobs = Vec::new();
+    for plan in planned {
+        if let Some((_, bytes)) = files.iter().find(|(file, _)| file.rel == plan.rel) {
+            jobs.push(IndexJob {
+                rel: plan.rel,
+                bytes: bytes.clone(),
+            });
+        }
+    }
+    muninn_ocr::run_index(&reader, cache, &jobs, control, sender);
+}
+
+/// Image attachments that still need OCR, skipping locked-only files.
+#[cfg(test)]
+fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
+    let store = vault.store();
+    let mut files = Vec::new();
+    let mut jobs = Vec::new();
+    for rel in candidate_rels(vault) {
+        let path = vault.root.join(&rel);
         let Ok(bytes) = store.read_bytes(&path) else {
             continue;
         };
         files.push((
             AttachmentRef {
-                rel: file.rel.clone(),
+                rel,
                 sha256: sha256_hex(&bytes),
             },
             bytes,
