@@ -4,6 +4,14 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Read headings and line breaks:** Read preview now gives H1–H4 a clear descending size/weight hierarchy above body text with primary ink, and preserves single newlines as compact line breaks while blank lines still separate paragraphs; preview text is also selectable for copying (#516, #517).
+- **Focus mode palette on touch:** phone Focus mode keeps a 48 dp command-palette chip beside the exit chip, so touch users can open the palette without a hardware keyboard; dismissing it returns to Focus mode and, on Write pages, hands the keyboard back to the editor (#518).
+- **Phone Notes list density:** Compact now draws single-line 12 pt note rows (duplicate titles keep their folder subtitle), Comfortable keeps the two-line 48 pt row, and Spacious grows row height and title type; every row keeps the 48 pt touch floor (#519).
+
 ## [0.20.0] - 2026-12-20
 
 ### Added
