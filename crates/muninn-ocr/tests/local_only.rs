@@ -100,6 +100,7 @@ fn dependency_tree_is_local_and_leaf_only() {
     assert_eq!(
         direct,
         BTreeSet::from([
+            "flate2",
             "hayro",
             "image",
             "lopdf",
