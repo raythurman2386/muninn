@@ -62,7 +62,11 @@ If Muninn is useful to you, consider
 - **Import documents.** Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV and text PDFs
   become a new Markdown note in the current folder — via the sidebar's import icon, `⌘I` /
   `Ctrl+I`, the command palette, or a drop on the window. The converted images and the original
-  document are kept beside the note, and the conversion runs locally with no OCR or network.
+  document are kept beside the note. Text conversion runs locally with no network.
+  Recognizing text in images is a separate setting: it is off until you turn it
+  on, the models download only when you ask, and the derived text stays outside
+  the vault. On Android, background recognition waits until the phone is
+  charging and the battery is at least 20%, unless you press Recognize now.
 - **Saves itself.** Autosave after a short idle (0.55 s by default), atomic writes, and a trash
   you can undo.
 - **Sync when you choose.** GitHub, Google Drive or Tailscale, with a manual Sync Now and sync

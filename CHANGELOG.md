@@ -6,6 +6,10 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Local image OCR:** Settings › Editor › Recognize text in images is off by default. Turning it on reads image attachments on this machine, after you download the models. Recognized text stays in the app state directory, not in the vault. A closed locked note's image is skipped unless a readable note embeds that same path. On Android, background recognition waits until the phone is charging and the battery is at least 20%, unless Recognize now is pressed for that run.
+
 ### Fixed
 
 - **Android 200% system text scaling:** `RuneActivity` and `MuninnTextScale.kt` now forward sanitized `Configuration.fontScale` through JNI to the shared view's host override at startup and on `onConfigurationChanged` (handled in place via the manifest), with invalid values falling back to 1.0 and the existing 1.0-2.0 clamp kept; poll rebuilds typography and memoized chrome when the scale changes. Headless 200 percent coverage now includes phone and touch-tablet Settings, drawer, Board chrome, Kanban, Graph and palette/lock dialogs, and the command-palette footer omits its count/hint when it cannot fit at that scale; Settings Kanban label/source rows wrap instead of overflowing. On-device verification remains pending (#512).

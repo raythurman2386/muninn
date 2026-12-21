@@ -1183,6 +1183,11 @@ pub struct State {
     /// ocr: OCR search.
     #[cfg(feature = "ocr")]
     pub(crate) ocr_hashes: std::collections::BTreeMap<String, String>,
+    /// `(len, mtime)` last hashed for each image, so a search refresh can skip unchanged files.
+    /// native: OCR search.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_hash_stamp:
+        std::collections::BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
     /// Whether the in-memory OCR search index matches the open vault.
     /// ocr: OCR search.
     #[cfg(feature = "ocr")]
@@ -1207,9 +1212,17 @@ pub struct State {
     pub(crate) ocr_health: std::cell::RefCell<Option<crate::ocr_index::ModelHealthCache>>,
     /// OCR should plan again after a vault open, file change, or explicit request.
     /// Idle polls do not plan.
-    /// native: OCR.
-    #[cfg(feature = "native")]
+    /// ocr: OCR.
+    #[cfg(feature = "ocr")]
     pub(crate) ocr_plan_requested: bool,
+    /// Hash of the editor text last seen by OCR. The first value is the loaded note.
+    /// ocr: OCR.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_text_hash: Option<u64>,
+    /// `State::now` when the editor text last changed.
+    /// ocr: OCR.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_last_input: Option<f64>,
     /// Content-addressed image decoder. The host installs its waker in setup.
     pub(crate) image_cache: std::sync::Arc<rune::ImageCache>,
     /// Bumped when a decode finishes so the reader rebuilds.
@@ -1632,9 +1645,11 @@ impl State {
             #[cfg(feature = "ocr")]
             ocr_hashes: std::collections::BTreeMap::new(),
             #[cfg(feature = "ocr")]
+            ocr_hash_stamp: std::collections::BTreeMap::new(),
+            #[cfg(feature = "ocr")]
             ocr_search_ready: false,
             #[cfg(feature = "ocr")]
-            ocr_power_limited: false,
+            ocr_power_limited: crate::ocr_index::ocr_power_limited_default(),
             #[cfg(feature = "ocr")]
             ocr_charging: true,
             #[cfg(feature = "ocr")]
@@ -1643,8 +1658,12 @@ impl State {
             ocr_on_demand: false,
             #[cfg(feature = "ocr")]
             ocr_health: std::cell::RefCell::new(None),
-            #[cfg(feature = "native")]
+            #[cfg(feature = "ocr")]
             ocr_plan_requested: false,
+            #[cfg(feature = "ocr")]
+            ocr_text_hash: None,
+            #[cfg(feature = "ocr")]
+            ocr_last_input: None,
             image_cache: std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
             image_epoch: std::cell::Cell::new(0),
             image_pending: std::cell::RefCell::new(Vec::new()),
@@ -1736,7 +1755,7 @@ impl State {
         // the language, so its first status line is in the saved language.
         #[cfg(not(feature = "native"))]
         state.reflect_web_sync();
-        #[cfg(feature = "native")]
+        #[cfg(feature = "ocr")]
         if !state.loading() {
             state.request_ocr_plan();
         }
@@ -2778,6 +2797,8 @@ impl State {
         self.reflect_sync_binding();
         #[cfg(feature = "native")]
         self.resume_tailnet_host();
+        #[cfg(feature = "ocr")]
+        self.ocr_on_vault_switch();
     }
 
     /// The recent-vault MRU, newest first.
@@ -6465,7 +6486,7 @@ impl State {
                 self.search.focused = false;
                 self.refresh_watch();
                 self.refresh_vault_index();
-                #[cfg(feature = "native")]
+                #[cfg(feature = "ocr")]
                 self.request_ocr_plan();
             }
             Err(e) => self.error = Some(could_not_read_vault(e)),
@@ -6709,7 +6730,7 @@ impl State {
         self.save_settings();
         self.refresh_watch();
         self.refresh_vault_index();
-        #[cfg(feature = "native")]
+        #[cfg(feature = "ocr")]
         self.request_ocr_plan();
         // native: a finished (or retried) startup scan replaces the vault:
         // rehydrate the Sync form from the binding saved for this canonical root.
