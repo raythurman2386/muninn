@@ -73,13 +73,17 @@ pub enum PdfOcrError {
 ///
 /// Returns [`PageSkip`] when the page is oversize or cannot be read.
 pub fn page_image(pdf: &[u8], page: u32) -> Result<PageImage, PageSkip> {
-    if let Ok(image) = extract_single_image(pdf, page) {
-        check_size(&image)?;
-        return Ok(PageImage {
-            page,
-            image,
-            source: PageSource::Extracted,
-        });
+    match extract_single_image(pdf, page) {
+        Ok(image) => {
+            check_size(&image)?;
+            return Ok(PageImage {
+                page,
+                image,
+                source: PageSource::Extracted,
+            });
+        }
+        Err(PageSkip::Oversize) => return Err(PageSkip::Oversize),
+        Err(PageSkip::Unreadable) => {}
     }
     let image = render_page(pdf, page)?;
     check_size(&image)?;
@@ -183,17 +187,34 @@ fn extract_single_image(pdf: &[u8], page: u32) -> Result<RgbImage, PageSkip> {
         return Err(PageSkip::Unreadable);
     }
     let image = &images[0];
+    let width = u32::try_from(image.width).map_err(|_| PageSkip::Unreadable)?;
+    let height = u32::try_from(image.height).map_err(|_| PageSkip::Unreadable)?;
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or(PageSkip::Oversize)?;
+    if width > MAX_DIMENSION || height > MAX_DIMENSION || pixels > MAX_PIXELS {
+        return Err(PageSkip::Oversize);
+    }
     let filters = image.filters.clone().unwrap_or_default();
     if filters.iter().any(|filter| filter == "DCTDecode") {
         return decode_rgb(image.content).map_err(|_| PageSkip::Unreadable);
     }
+    let channels: u64 = if image.color_space.as_deref() == Some("DeviceGray") {
+        1
+    } else {
+        3
+    };
+    let max_bytes =
+        usize::try_from(pixels.saturating_mul(channels)).map_err(|_| PageSkip::Oversize)?;
     let object = doc.get_object(image.id).map_err(|_| PageSkip::Unreadable)?;
     let stream = object.as_stream().map_err(|_| PageSkip::Unreadable)?;
-    let raw = stream
-        .decompressed_content()
-        .unwrap_or_else(|_| image.content.to_vec());
-    let width = u32::try_from(image.width).map_err(|_| PageSkip::Unreadable)?;
-    let height = u32::try_from(image.height).map_err(|_| PageSkip::Unreadable)?;
+    let raw = match stream.decompressed_content_with_limit(max_bytes) {
+        Ok(raw) => raw,
+        Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })) => {
+            return Err(PageSkip::Oversize);
+        }
+        Err(_) => return Err(PageSkip::Unreadable),
+    };
     raw_to_rgb(width, height, image.color_space.as_deref(), &raw)
 }
 
@@ -262,4 +283,79 @@ fn render_page(pdf: &[u8], page: u32) -> Result<RgbImage, PageSkip> {
         rgb.extend_from_slice(&pixel[..3]);
     }
     RgbImage::from_rgb(width, height, rgb).map_err(|_| PageSkip::Unreadable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn flate_page(width: u32, height: u32, payload: &[u8]) -> Vec<u8> {
+        let content = format!("q {width} 0 0 {height} 0 0 cm /Im0 Do Q");
+        let header = format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+            payload.len()
+        );
+        let mut image = header.into_bytes();
+        image.extend_from_slice(payload);
+        image.extend_from_slice(b"\nendstream");
+        let mut contents = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        contents.extend_from_slice(content.as_bytes());
+        contents.extend_from_slice(b"\nendstream");
+        pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+            )
+            .into_bytes(),
+            image,
+            contents,
+        ])
+    }
+
+    #[test]
+    fn a_flate_image_is_rejected_before_a_decompression_bomb_expands() {
+        let huge = flate_page(
+            100_000,
+            100_000,
+            &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+        );
+        assert!(matches!(page_image(&huge, 1), Err(PageSkip::Oversize)));
+
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        use std::io::Write;
+        encoder.write_all(&[0u8; 2_000_000]).expect("compress");
+        let payload = encoder.finish().expect("finish");
+        let bomb = flate_page(8, 8, &payload);
+        assert!(matches!(
+            extract_single_image(&bomb, 1),
+            Err(PageSkip::Oversize)
+        ));
+        assert!(matches!(page_image(&bomb, 1), Err(PageSkip::Oversize)));
+    }
 }

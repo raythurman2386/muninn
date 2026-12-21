@@ -90,6 +90,8 @@ pub enum IndexEvent {
         /// Items finished before cancel.
         done: usize,
     },
+    /// The run could not start, for example because the models did not load.
+    Error(String),
 }
 
 /// Run `jobs` one at a time, writing cache entries as each succeeds.
@@ -120,21 +122,26 @@ pub fn run_index(
             }
             thread::sleep(Duration::from_millis(40));
         }
-        if let Ok(image) = decode_rgb(&job.bytes)
-            && let Ok(output) = reader.read(&image)
-        {
-            let hash = crate::cache::sha256_hex(&job.bytes);
-            let entry = CacheEntry {
-                schema: CACHE_SCHEMA,
-                source_rel: job.rel.clone(),
-                source_sha256: hash,
-                producer: reader.id().producer_id(),
-                page: None,
-                text: output.joined_text(),
-                lines: output.lines,
-            };
-            let _ = cache.write(&entry);
-        }
+        let hash = crate::cache::sha256_hex(&job.bytes);
+        let read = decode_rgb(&job.bytes)
+            .ok()
+            .and_then(|image| reader.read(&image).ok());
+        let (text, lines) = match read {
+            Some(output) => (output.joined_text(), output.lines),
+            // A failed decode or read is recorded under the file hash so the
+            // next plan skips it until the bytes change.
+            None => (String::new(), Vec::new()),
+        };
+        let entry = CacheEntry {
+            schema: CACHE_SCHEMA,
+            source_rel: job.rel.clone(),
+            source_sha256: hash,
+            producer: reader.id().producer_id(),
+            page: None,
+            text,
+            lines,
+        };
+        let _ = cache.write(&entry);
         done += 1;
         let _ = events.send(IndexEvent::Progress {
             done,
@@ -265,6 +272,27 @@ mod tests {
         handle.join().expect("worker");
         assert_eq!(reader.calls(), 1);
         assert_eq!(cache.load_all().len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_decode_is_cached_and_not_planned_again() {
+        let (dir, cache) = cache();
+        let reader = reader();
+        let bytes = b"not-an-image".to_vec();
+        let jobs = [IndexJob {
+            rel: "broken.png".to_owned(),
+            bytes: bytes.clone(),
+        }];
+        let (tx, _rx) = mpsc::channel();
+        run_index(&reader, &cache, &jobs, &IndexControl::new(), &tx);
+        assert_eq!(reader.calls(), 0);
+        let stored = cache.load_all();
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].text.is_empty());
+        let file = crate::queue::AttachmentRef::from_bytes("broken.png", &bytes);
+        let again = crate::plan_jobs(&[file], &stored, &reader.id());
+        assert!(again.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 }

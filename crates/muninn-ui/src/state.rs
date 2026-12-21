@@ -1192,6 +1192,11 @@ pub struct State {
     /// native: OCR.
     #[cfg(feature = "native")]
     pub(crate) ocr_health: std::cell::RefCell<Option<crate::ocr_index::ModelHealthCache>>,
+    /// OCR should plan again after a vault open, file change, or explicit request.
+    /// Idle polls do not plan.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_plan_requested: bool,
     /// Content-addressed image decoder. The host installs its waker in setup.
     pub(crate) image_cache: std::sync::Arc<rune::ImageCache>,
     /// Bumped when a decode finishes so the reader rebuilds.
@@ -1617,6 +1622,8 @@ impl State {
             ocr_search_ready: false,
             #[cfg(feature = "native")]
             ocr_health: std::cell::RefCell::new(None),
+            #[cfg(feature = "native")]
+            ocr_plan_requested: false,
             image_cache: std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
             image_epoch: std::cell::Cell::new(0),
             image_pending: std::cell::RefCell::new(Vec::new()),
@@ -1708,6 +1715,10 @@ impl State {
         // the language, so its first status line is in the saved language.
         #[cfg(not(feature = "native"))]
         state.reflect_web_sync();
+        #[cfg(feature = "native")]
+        if !state.loading() {
+            state.request_ocr_plan();
+        }
         state
     }
 
@@ -2676,6 +2687,7 @@ impl State {
         self.restore_after_scan = None;
         self.scan_field.focused = false;
         self.vault = vault;
+        self.clear_preview_images();
         // A switch replaces the bytes behind the read seam too (Android SAF,
         // OPFS, a folder): the new store must answer board and note reads for
         // its root, as a rescan or store install does in install_scanned_vault.
@@ -6403,6 +6415,7 @@ impl State {
         match Vault::open(self.vault.store()) {
             Ok(v) => {
                 self.vault = v;
+                self.clear_preview_images();
                 crate::doc_sync::register_store(&self.vault.store());
                 self.list_sidebar_boards();
                 self.graph.sync(&self.vault);
@@ -6431,6 +6444,8 @@ impl State {
                 self.search.focused = false;
                 self.refresh_watch();
                 self.refresh_vault_index();
+                #[cfg(feature = "native")]
+                self.request_ocr_plan();
             }
             Err(e) => self.error = Some(could_not_read_vault(e)),
         }
@@ -6600,6 +6615,7 @@ impl State {
             return false;
         }
         self.vault = vault;
+        self.clear_preview_images();
         // A rescan or a browser store install replaces the bytes behind the
         // read seam too. The newest store for a root wins, and the old entry is
         // a weak handle that drops with the vault it belonged to.
@@ -6672,6 +6688,8 @@ impl State {
         self.save_settings();
         self.refresh_watch();
         self.refresh_vault_index();
+        #[cfg(feature = "native")]
+        self.request_ocr_plan();
         // native: a finished (or retried) startup scan replaces the vault:
         // rehydrate the Sync form from the binding saved for this canonical root.
         #[cfg(feature = "native")]

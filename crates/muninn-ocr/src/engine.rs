@@ -40,19 +40,26 @@ impl EngineId {
     }
 
     /// Stable producer string stored in the cache and compared by [`crate::is_current`].
+    ///
+    /// Each field is length-prefixed, so a `+` or comma in the version cannot
+    /// be mistaken for a model hash.
     #[must_use]
     pub fn producer_id(&self) -> String {
-        if self.model_hashes.is_empty() {
-            format!("{}@{}", self.name, self.version)
-        } else {
-            format!(
-                "{}@{}+{}",
-                self.name,
-                self.version,
-                self.model_hashes.join(",")
-            )
+        let mut out = String::new();
+        encode_field(&mut out, &self.name);
+        encode_field(&mut out, &self.version);
+        for hash in &self.model_hashes {
+            encode_field(&mut out, hash);
         }
+        out
     }
+}
+
+fn encode_field(out: &mut String, value: &str) {
+    out.push_str(&value.len().to_string());
+    out.push(':');
+    out.push_str(value);
+    out.push(';');
 }
 
 impl fmt::Display for EngineId {

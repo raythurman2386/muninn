@@ -193,6 +193,15 @@ impl State {
         (out, pictures)
     }
 
+    /// Drop decoded and failed images. A vault switch or reload reuses note
+    /// ids, so a picture from the previous vault must not stay on screen.
+    pub(crate) fn clear_preview_images(&self) {
+        self.image_ready.borrow_mut().clear();
+        self.image_failed.borrow_mut().clear();
+        self.image_pending.borrow_mut().clear();
+        self.image_epoch.set(self.image_epoch.get().wrapping_add(1));
+    }
+
     fn load_preview_image(&self, current: usize, src: &str) -> Load {
         let key = format!("{current}:{src}");
         if let Some(image) = self.image_ready.borrow().get(&key).cloned() {
@@ -247,4 +256,28 @@ enum Load {
     Missing,
     Broken,
     Skip,
+}
+
+#[cfg(test)]
+mod tests {
+    use muninn_core::testing::TempVault;
+
+    use crate::State;
+
+    #[test]
+    fn a_vault_switch_drops_decoded_images() {
+        let first = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = first.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = State::with_state_home(first.path().to_path_buf(), home);
+        state
+            .image_failed
+            .borrow_mut()
+            .insert("0:old.png".to_owned());
+        let second = TempVault::new(&[("Home.md", "there\n")]);
+        assert!(state.switch_vault(second.path().to_path_buf()));
+        assert!(state.image_failed.borrow().is_empty());
+        assert!(state.image_ready.borrow().is_empty());
+        assert!(state.image_pending.borrow().is_empty());
+    }
 }
