@@ -1187,6 +1187,11 @@ pub struct State {
     /// native: OCR search.
     #[cfg(feature = "native")]
     pub(crate) ocr_search_ready: bool,
+    /// Last model-folder check, reused while the catalog files keep the same size and mtime.
+    /// Hashing the ONNX files on every frame stalls the window.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_health: std::cell::RefCell<Option<crate::ocr_index::ModelHealthCache>>,
     /// Content-addressed image decoder. The host installs its waker in setup.
     pub(crate) image_cache: std::sync::Arc<rune::ImageCache>,
     /// Bumped when a decode finishes so the reader rebuilds.
@@ -1610,6 +1615,8 @@ impl State {
             ocr_hashes: std::collections::BTreeMap::new(),
             #[cfg(feature = "native")]
             ocr_search_ready: false,
+            #[cfg(feature = "native")]
+            ocr_health: std::cell::RefCell::new(None),
             image_cache: std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
             image_epoch: std::cell::Cell::new(0),
             image_pending: std::cell::RefCell::new(Vec::new()),
