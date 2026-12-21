@@ -1176,6 +1176,11 @@ pub struct State {
     /// native: OCR.
     #[cfg(feature = "native")]
     pub(crate) ocr_health: std::cell::RefCell<Option<crate::ocr_index::ModelHealthCache>>,
+    /// OCR should plan again after a vault open, file change, or explicit request.
+    /// Idle polls do not plan.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_plan_requested: bool,
     /// The optional tray icon ([`crate::tray`]).
     /// native: tray.
     #[cfg(feature = "native")]
@@ -1581,6 +1586,8 @@ impl State {
             ocr_status: crate::ocr_index::OcrStatus::default(),
             #[cfg(feature = "native")]
             ocr_health: std::cell::RefCell::new(None),
+            #[cfg(feature = "native")]
+            ocr_plan_requested: false,
             // native: tray and autostart.
             #[cfg(feature = "native")]
             tray: crate::tray::TrayLink::default(),
@@ -1667,6 +1674,10 @@ impl State {
         // the language, so its first status line is in the saved language.
         #[cfg(not(feature = "native"))]
         state.reflect_web_sync();
+        #[cfg(feature = "native")]
+        if !state.loading() {
+            state.request_ocr_plan();
+        }
         state
     }
 
@@ -6339,6 +6350,8 @@ impl State {
                 self.search.focused = false;
                 self.refresh_watch();
                 self.refresh_vault_index();
+                #[cfg(feature = "native")]
+                self.request_ocr_plan();
             }
             Err(e) => self.error = Some(could_not_read_vault(e)),
         }
@@ -6576,6 +6589,8 @@ impl State {
         self.save_settings();
         self.refresh_watch();
         self.refresh_vault_index();
+        #[cfg(feature = "native")]
+        self.request_ocr_plan();
         // native: a finished (or retried) startup scan replaces the vault:
         // rehydrate the Sync form from the binding saved for this canonical root.
         #[cfg(feature = "native")]
