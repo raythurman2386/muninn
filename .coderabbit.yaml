@@ -1,0 +1,39 @@
+version: 3
+language: en-US
+
+reviews:
+  behavior:
+    profile: chill
+    path_filters:
+      - "!target/**"
+      - "!vendor/**"
+      - "!Cargo.lock"
+      - "!site/package-lock.json"
+      - "!site/src/data/github-release-snapshot.json"
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - files: "CONTRIBUTING.md, docs/a11y-checklist.md"
+          applyTo: "**/*"
+    status:
+      progress_updates: true
+      fail_on_error: false
+  output:
+    review_info: true
+    review_details: false
+    agent_fixes: true
+    summary:
+      placement: description
+    walkthrough:
+      collapse: true
+      review_status: true
+      changed_files_summary: true
+      related_issues: true
+      related_prs: false
+  tools:
+    clippy:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
