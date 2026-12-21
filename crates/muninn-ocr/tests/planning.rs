@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use muninn_ocr::{
-    AttachmentRef, DerivedCache, EngineId, FakeReader, OcrLine, RgbImage, TextReader, cache_dir,
-    plan_jobs, sha256_hex,
+    AttachmentRef, DerivedCache, EngineId, FakeReader, OcrLine, RgbImage, TextReader, plan_jobs,
+    sha256_hex,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -65,14 +65,16 @@ fn unchanged_source_is_skipped() {
     let vault = home.join("vault");
     fs::create_dir_all(&vault).expect("vault");
     let cache = DerivedCache::open(&home, "vault-1", Some(&vault)).expect("cache");
+    let state = fs::canonicalize(&home).unwrap_or(home.clone());
+    let vault_real = fs::canonicalize(&vault).unwrap_or(vault.clone());
     assert!(
-        cache
-            .root()
-            .starts_with(cache_dir(&home, "vault-1").unwrap()),
-        "cache stays in the state home"
+        cache.root().starts_with(&state.join("muninn")),
+        "cache stays in the state home: {} vs {}",
+        cache.root().display(),
+        state.display()
     );
     assert!(
-        !cache.root().starts_with(&vault),
+        !cache.root().starts_with(&vault_real),
         "cache is never written into the vault"
     );
 
