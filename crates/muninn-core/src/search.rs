@@ -99,32 +99,28 @@ impl Vault {
             .notes
             .iter()
             .any(|note| note.is_locked() && note.readable_source().is_none());
-        let mut hits = Vec::new();
+        let mut by_sha: BTreeMap<&str, &DerivedAttachment> = BTreeMap::new();
         for entry in derived {
-            let Some(current) = current_hashes.get(&entry.rel) else {
+            by_sha.entry(entry.sha256.as_str()).or_insert(entry);
+        }
+        let mut hits = Vec::new();
+        for (rel, sha) in current_hashes {
+            let Some(entry) = by_sha.get(sha.as_str()) else {
                 continue;
             };
-            if current != &entry.sha256 {
-                continue;
-            }
             if !entry.text.to_lowercase().contains(&q) {
                 continue;
             }
-            let name = entry
-                .rel
-                .rsplit('/')
-                .next()
-                .unwrap_or(entry.rel.as_str())
-                .to_owned();
-            let referenced = readable.paths.contains(&entry.rel) || readable.names.contains(&name);
+            let name = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned();
+            let referenced = readable.paths.contains(rel) || readable.names.contains(&name);
             if closed_lock && !referenced {
                 continue;
             }
             hits.push(AttachmentHit {
-                rel: entry.rel.clone(),
+                rel: rel.clone(),
                 name,
                 snippet: snippet_around(&entry.text, &q),
-                note_id: readable.note_for(&entry.rel),
+                note_id: readable.note_for(rel),
                 lines: entry.lines.clone(),
             });
         }
@@ -173,12 +169,24 @@ impl ReadableAttachments {
 }
 
 fn snippet_around(text: &str, query: &str) -> String {
-    let lower = text.to_lowercase();
-    let Some(at) = lower.find(query) else {
-        return text.chars().take(80).collect();
+    let chars: Vec<char> = text.chars().collect();
+    if query.is_empty() {
+        return chars.into_iter().take(80).collect();
+    }
+    let mut folded = String::new();
+    let mut char_at_byte = Vec::new();
+    for (index, ch) in chars.iter().enumerate() {
+        for lower in ch.to_lowercase() {
+            folded.push(lower);
+        }
+        char_at_byte.resize(folded.len(), index);
+    }
+    let Some(at) = folded.find(query) else {
+        return chars.into_iter().take(80).collect();
     };
-    let start = text[..at].chars().count().saturating_sub(24);
-    let snippet: String = text.chars().skip(start).take(80).collect();
+    let char_at = char_at_byte.get(at).copied().unwrap_or(0);
+    let start = char_at.saturating_sub(24);
+    let snippet: String = chars.iter().skip(start).take(80).collect();
     if start > 0 {
         format!("…{snippet}")
     } else {
@@ -295,5 +303,39 @@ mod tests {
         let hits = v.search_attachments("orchard", &entries, &hashes);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].note_id, Some(id));
+    }
+
+    #[test]
+    fn snippet_around_survives_case_folding_that_changes_length() {
+        for text in ["İorchard", "ẞorchard", "Korchard"] {
+            let snippet = super::snippet_around(text, "orchard");
+            assert!(snippet.contains("orchard"), "{text} -> {snippet}");
+        }
+    }
+
+    #[test]
+    fn a_renamed_or_duplicated_image_is_found_by_content_hash() {
+        let tmp = TempVault::new(&[("Home.md", "# Home\n\n![[copy.png]]\n")]);
+        std::fs::write(tmp.path().join("copy.png"), b"png").expect("copy");
+        std::fs::write(tmp.path().join("renamed.png"), b"png").expect("rename");
+        let v = tmp.load();
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert("copy.png".to_owned(), "abc".to_owned());
+        hashes.insert("renamed.png".to_owned(), "abc".to_owned());
+        let hits = v.search_attachments(
+            "orchard",
+            &[derived("old.png", "abc", "the orchard")],
+            &hashes,
+        );
+        let mut rels: Vec<_> = hits.iter().map(|hit| hit.rel.as_str()).collect();
+        rels.sort_unstable();
+        assert_eq!(rels, ["copy.png", "renamed.png"]);
+        assert_eq!(
+            hits.iter()
+                .find(|hit| hit.rel == "copy.png")
+                .unwrap()
+                .note_id,
+            v.resolve("Home")
+        );
     }
 }
