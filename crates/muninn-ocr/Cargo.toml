@@ -29,6 +29,7 @@ image = { version = "0.25.10", default-features = false, features = [
 # M2 turns the feature on by default so CI compiles and tests the engine.
 ocrs = { version = "0.14", default-features = false, features = ["onnx"], optional = true }
 rten = { version = "0.28", optional = true }
+rten-tensor = { version = "0.28", optional = true }
 # Scanned PDF pages: extract a single embedded image, or render the page.
 lopdf = { version = "0.48", default-features = false, optional = true }
 hayro = { version = "0.10", optional = true }
@@ -39,6 +40,9 @@ pdf-inspector = { version = "=1.26.1", default-features = false, optional = true
 [features]
 default = ["ocrs", "pdf-pages"]
 ocrs = ["dep:ocrs", "dep:rten"]
+# Optional PP-OCRv5 engine. Off by default. Runs the official ONNX models
+# through rten; nothing is downloaded by this crate.
+paddle-onnx = ["dep:rten", "dep:rten-tensor"]
 pdf-pages = ["dep:lopdf", "dep:hayro", "dep:pdf-inspector"]
 
 [[test]]
@@ -48,6 +52,10 @@ required-features = ["ocrs"]
 [[test]]
 name = "pdf_pages"
 required-features = ["pdf-pages"]
+
+[[test]]
+name = "paddle_real"
+required-features = ["paddle-onnx"]
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }

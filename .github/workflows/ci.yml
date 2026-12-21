@@ -53,8 +53,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - name: Optional PaddleOCR engine
+        run: cargo clippy --locked -p muninn-ocr --features paddle-onnx --all-targets -- -D warnings
+
       - name: Test
         run: cargo test --locked --workspace --all-targets
+
+      - name: Optional PaddleOCR tests
+        run: cargo test --locked -p muninn-ocr --features paddle-onnx
 
       - name: Vendored winit XKB fallback tests
         if: runner.os == 'Linux'

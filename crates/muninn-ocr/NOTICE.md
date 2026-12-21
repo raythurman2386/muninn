@@ -35,5 +35,25 @@ are MIT or Apache-2.0; that code license does not cover the weights.
 Share-alike applies to the weight files, not to Muninn's own code, as long
 as the weights stay separate files.
 
+## PP-OCRv5 model weights (Apache-2.0)
+
+The optional `paddle-onnx` engine runs the official PP-OCRv5 mobile ONNX
+models from PaddlePaddle. Those weights are licensed Apache-2.0:
+
+- Detection: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx
+- Recognition: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx
+- License: https://www.apache.org/licenses/LICENSE-2.0
+
+The files catalogued here are:
+
+| File | Size | SHA-256 |
+| --- | ---: | --- |
+| `ppocrv5-det.onnx` | 4,826,518 | `a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d` |
+| `ppocrv5-rec.onnx` | 16,534,782 | `da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092` |
+| `ppocrv5-rec.yml` | 148,345 | `5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e` |
+
+Muninn does not bundle or modify the weights. The engine is off unless the
+`paddle-onnx` feature is enabled. rten, which runs the models, is MIT.
+
 notes-app-research and Ente informed the OCR design only. No code from those
 projects is included.

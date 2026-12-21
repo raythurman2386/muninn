@@ -18,7 +18,7 @@
 mod cache;
 mod decode;
 mod engine;
-#[cfg(feature = "ocrs")]
+#[cfg(any(feature = "ocrs", feature = "paddle-onnx"))]
 mod engines;
 mod index;
 mod models;
@@ -34,11 +34,15 @@ pub use decode::{MAX_DIMENSION, MAX_INPUT_BYTES, MAX_PIXELS, decode_rgb};
 pub use engine::{EngineId, OcrError, OcrLine, OcrOutput, RgbImage, TextReader};
 #[cfg(feature = "ocrs")]
 pub use engines::OcrsReader;
+#[cfg(feature = "paddle-onnx")]
+pub use engines::PaddleReader;
 pub use index::{IndexControl, IndexEvent, IndexJob, run_index};
 pub use models::{
     MODELS, ModelFile, ModelHealth, WEIGHTS_CREATOR, WEIGHTS_LICENSE, WEIGHTS_LICENSE_NAME,
     WEIGHTS_LICENSE_URL, WEIGHTS_SOURCE, catalog_hashes, check_models, install_model, model_dir,
 };
+#[cfg(feature = "paddle-onnx")]
+pub use models::{PADDLE_MODELS, check_paddle_models};
 #[cfg(feature = "pdf-pages")]
 pub use pdf::{
     MAX_PDF_BYTES, PageImage, PageSkip, PageSource, PdfOcrError, PdfText, ocr_pdf, page_image,
