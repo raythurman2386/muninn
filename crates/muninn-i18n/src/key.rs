@@ -1013,4 +1013,7 @@ keys! {
     SettingsOcrPaused => "settings.ocr.paused",
     SettingsOcrLicense => "settings.ocr.license",
     SearchFoundInImages => "search.found_in_images",
+    ImportNeedsOcrHint => "import.needs_ocr.hint",
+    ImportOcrProgress => "import.ocr.progress",
+    ImportOcrCancelled => "import.ocr.cancelled",
 }

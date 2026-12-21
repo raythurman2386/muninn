@@ -29,14 +29,28 @@ image = { version = "0.25.10", default-features = false, features = [
 # M2 turns the feature on by default so CI compiles and tests the engine.
 ocrs = { version = "0.14", default-features = false, features = ["onnx"], optional = true }
 rten = { version = "0.28", optional = true }
+# Scanned PDF pages: extract a single embedded image, or render the page.
+lopdf = { version = "0.48", default-features = false, optional = true }
+hayro = { version = "0.10", optional = true }
+# Per-page text for mixed PDFs. Default features stay off so hosted OCR and
+# pdfium are never linked. Pinned to the version anydoc already uses.
+pdf-inspector = { version = "=1.26.1", default-features = false, optional = true }
 
 [features]
-default = ["ocrs"]
+default = ["ocrs", "pdf-pages"]
 ocrs = ["dep:ocrs", "dep:rten"]
+pdf-pages = ["dep:lopdf", "dep:hayro", "dep:pdf-inspector"]
 
 [[test]]
 name = "ocrs_real"
 required-features = ["ocrs"]
+
+[[test]]
+name = "pdf_pages"
+required-features = ["pdf-pages"]
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [lints]
 workspace = true

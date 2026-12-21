@@ -99,8 +99,18 @@ fn dependency_tree_is_local_and_leaf_only() {
     let direct: BTreeSet<&str> = graph[root].iter().map(|id| crate_name(id)).collect();
     assert_eq!(
         direct,
-        BTreeSet::from(["image", "ocrs", "rten", "serde", "serde_json", "sha2"]),
-        "muninn-ocr default features may use image, ocrs, rten, serde, serde_json and sha2"
+        BTreeSet::from([
+            "hayro",
+            "image",
+            "lopdf",
+            "ocrs",
+            "pdf-inspector",
+            "rten",
+            "serde",
+            "serde_json",
+            "sha2",
+        ]),
+        "muninn-ocr default features may use the local OCR and PDF crates"
     );
     assert!(
         direct.iter().all(|name| !name.starts_with("muninn-")),

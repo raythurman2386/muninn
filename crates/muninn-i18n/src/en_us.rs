@@ -1246,5 +1246,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "OCR models by Robert Knight (ocrs), licensed CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
         }
         Key::SearchFoundInImages => "Found in images",
+        Key::ImportNeedsOcrHint => {
+            "Turn on Recognize text in images in Settings to OCR scanned pages."
+        }
+        Key::ImportOcrProgress => "Reading scanned pages…",
+        Key::ImportOcrCancelled => "Import cancelled.",
     }
 }

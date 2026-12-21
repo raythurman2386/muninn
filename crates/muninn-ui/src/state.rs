@@ -1155,6 +1155,10 @@ pub struct State {
     /// native: document import.
     #[cfg(feature = "native")]
     pub(crate) import_queue: Vec<crate::import_document::ImportQueueItem>,
+    /// Cancel flag for a scanned-PDF OCR import.
+    /// native: document import.
+    #[cfg(feature = "native")]
+    pub(crate) import_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// OCR worker messages, drained in [`crate::poll`].
     /// native: OCR.
     #[cfg(feature = "native")]
@@ -1578,6 +1582,8 @@ impl State {
             import_inbox: None,
             #[cfg(feature = "native")]
             import_queue: Vec::new(),
+            #[cfg(feature = "native")]
+            import_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "native")]
             ocr_inbox: None,
             #[cfg(feature = "native")]

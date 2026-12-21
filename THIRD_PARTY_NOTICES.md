@@ -11,6 +11,13 @@ dual-licensed MIT or Apache-2.0. See `crates/muninn-ocr/NOTICE.md`.
 Muninn keeps derived text in the app state home rather than beside each
 picture.
 
+## PDF page images (MIT or Apache-2.0)
+
+Scanned PDF import uses `lopdf` (MIT) to extract a page that is a single
+embedded image, `hayro` (MIT or Apache-2.0) to render other pages, and
+`pdf-inspector` (MIT) to keep text pages of a mixed PDF. None of these
+makes a network call. MuPDF and PDFium are not used.
+
 ## ocrs model weights (CC BY-SA 4.0)
 
 The official ocrs detection and recognition models (`text-detection.onnx`,
