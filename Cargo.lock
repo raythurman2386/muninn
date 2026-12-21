@@ -2745,6 +2745,7 @@ dependencies = [
 name = "muninn-ocr"
 version = "0.20.0"
 dependencies = [
+ "flate2",
  "hayro",
  "image",
  "lopdf 0.48.0",
