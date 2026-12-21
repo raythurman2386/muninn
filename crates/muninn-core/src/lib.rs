@@ -77,7 +77,7 @@ pub use host_process::{
 };
 #[cfg(feature = "fuzzing")]
 pub use note_lock::parse_for_fuzzing;
-pub use preview::Attachment;
+pub use preview::{Attachment, is_inline_image};
 pub use search::{AttachmentHit, AttachmentLine, DerivedAttachment};
 pub use state_home::{MemoryStateHome, StateHome};
 pub use store::{

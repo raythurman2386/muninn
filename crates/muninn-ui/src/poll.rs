@@ -52,6 +52,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.math.changed() {
         changed = true;
     }
+    if s.image_tick() {
+        changed = true;
+    }
     if maybe_notice_xkb_fallback(s) {
         changed = true;
     }
