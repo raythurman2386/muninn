@@ -54,6 +54,11 @@ pub struct VaultSnapshot {
     pub notes: BTreeMap<String, Option<FileState>>,
     /// Folder `rel` (`""` is the root) → `Some(mtime)`, or `None` when missing.
     pub dirs: BTreeMap<String, Option<SystemTime>>,
+    /// Image `rel` → `Some(identity)`, or `None` when the file is missing.
+    ///
+    /// Replacing an image in place does not change a note or a folder listing
+    /// the watcher already had, so image metadata is part of the diff.
+    pub images: BTreeMap<String, Option<FileState>>,
 }
 
 impl VaultSnapshot {
@@ -98,7 +103,33 @@ pub fn snapshot(vault: &Vault) -> VaultSnapshot {
             store.metadata(&path).ok().and_then(|meta| meta.modified),
         );
     }
-    VaultSnapshot { notes, dirs }
+    let mut images = BTreeMap::new();
+    for file in vault.files() {
+        if !is_watched_image(&file.rel) {
+            continue;
+        }
+        let state = store
+            .metadata(&vault.root.join(&file.rel))
+            .ok()
+            .map(|meta| (meta.modified, meta.len));
+        images.insert(file.rel, state);
+    }
+    VaultSnapshot {
+        notes,
+        dirs,
+        images,
+    }
+}
+
+fn is_watched_image(rel: &str) -> bool {
+    let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+    )
 }
 
 #[cfg(test)]
@@ -142,6 +173,24 @@ mod tests {
         let second = after.expect("directory mtime should move after creating a file");
         assert!(second.note("Beta.md").is_some());
         assert_ne!(first.dirs, second.dirs, "the root mtime moved");
+    }
+
+    #[test]
+    fn replacing_an_image_changes_the_snapshot() {
+        let tmp = TempVault::new(&[("Home.md", "![[pic.png]]\n")]);
+        std::fs::write(tmp.path().join("pic.png"), b"one").expect("image");
+        let vault = tmp.load();
+        let first = snapshot(&vault);
+        let before = first.images.get("pic.png").copied().flatten();
+        assert!(before.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(tmp.path().join("pic.png"), b"two-bytes").expect("replace");
+        let second = snapshot(&tmp.load());
+        assert_ne!(
+            second.images.get("pic.png").copied().flatten(),
+            before,
+            "an in-place image write must move the watcher"
+        );
     }
 
     #[test]
