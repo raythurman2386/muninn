@@ -1308,6 +1308,101 @@ fn every_copy_heavy_screen_fits_its_clips_at_200_percent_text() {
     }
 }
 
+/// Issue #516: Read's headings form a clear descending hierarchy above the
+/// body, H4 keeps the primary text colour instead of Rune's muted default, and
+/// long headings wrap cleanly at phone widths.
+#[test]
+fn read_headings_descend_above_body_and_stay_unclipped_on_phones() {
+    const NOTE: &str = "\
+# Chapter heading that wraps across lines on a phone
+
+## Section heading that wraps across lines on a phone
+
+### Subsection heading that wraps across lines on a phone
+
+#### Detail heading that wraps across lines on a phone
+
+Body paragraph for the size baseline.
+";
+    for size in PHONE_SIZES {
+        let vault = TempVault::new(&[("Headings.md", NOTE)]);
+        let state = State::with_settings(
+            vault.path().to_path_buf(),
+            unique_dir("state"),
+            unique_dir("config"),
+            Settings {
+                theme: ThemeMode::Dark,
+                ..Settings::default()
+            },
+        );
+        let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let id = rt.state.vault.resolve("Headings").expect("Headings note");
+        rt.update(move |s, _| {
+            s.load_note(id, false);
+            s.set_mode(Mode::Preview);
+        });
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let found = clipped_text(&elements, size);
+        assert!(
+            found.is_empty(),
+            "Read at {}×{} clips heading text: {}",
+            size.0,
+            size.1,
+            report(Scene::Read, size, &found)
+        );
+
+        let heading = |level: u32| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.role == "heading" && e.level == Some(level))
+                .unwrap_or_else(|| panic!("missing H{level} at {size:?}"))
+        };
+        let body = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("Body paragraph"))
+            })
+            .expect("body paragraph");
+        let body_size = body.text_style.as_ref().expect("body style").size;
+        let body_ink = body.text_color.expect("body ink");
+        let mut sizes = Vec::new();
+        for level in 1..=4 {
+            let heading = heading(level);
+            let style = heading.text_style.as_ref().expect("heading style");
+            assert!(
+                style.size > body_size,
+                "H{level} size {} is not larger than the {body_size} pt body at {size:?}",
+                style.size
+            );
+            assert!(
+                style.line_height >= style.size,
+                "H{level} line height {} is shorter than its {} pt text at {size:?}",
+                style.line_height,
+                style.size
+            );
+            assert_eq!(
+                heading.text_color,
+                Some(body_ink),
+                "H{level} should use the primary text colour, not muted"
+            );
+            sizes.push(style.size);
+        }
+        assert!(
+            sizes.windows(2).all(|pair| pair[0] > pair[1]),
+            "heading sizes must descend H1 > H2 > H3 > H4 at {size:?}, got {sizes:?}"
+        );
+    }
+}
+
 /// The check bites: the same long text is reported when a clipping parent is
 /// too narrow, and passes when it is not clipped.
 #[test]

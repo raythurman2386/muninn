@@ -275,6 +275,38 @@ fn scaled_line(k: &Kit, base: f32) -> f32 {
     base * text_scale(k)
 }
 
+/// A Read heading at its 100% point size and line height. Both follow the OS
+/// text scale, and the size stays proportional to the kit's 14 pt body role,
+/// so #516's H1 > H2 > H3 > H4 > body hierarchy holds at every scale.
+fn preview_heading(k: &Kit, size: f32, weight: f32, line: f32) -> TextStyle {
+    TextStyle {
+        size: k.ty.body.size * (size / 14.0),
+        weight,
+        line_height: scaled_line(k, line),
+        ..k.ty.body
+    }
+}
+
+/// The Read preview's Markdown look. #516: Rune's defaults put H3/H4 at
+/// 13 pt, below the 14 pt body, and mute H4+. Bring the whole scale above
+/// body and give every level its own size, weight and spacing. Heading fonts
+/// and margins cascade level 3 to level 4+, so 4 is set explicitly after 3.
+fn preview_style(k: &Kit, accent: Color) -> MarkdownStyle {
+    MarkdownStyle::from_kit(k)
+        .body_font(k.ty.body.lh(scaled_line(k, 25.0)))
+        .heading_font(1, preview_heading(k, 26.0, 700.0, 34.0))
+        .heading_font(2, preview_heading(k, 22.0, 650.0, 29.0))
+        .heading_font(3, preview_heading(k, 18.0, 600.0, 24.0))
+        .heading_font(4, preview_heading(k, 16.0, 600.0, 22.0))
+        .heading_color(k.c.text_base)
+        .heading_margin(1, 28.0, 12.0)
+        .heading_margin(2, 24.0, 10.0)
+        .heading_margin(3, 20.0, 8.0)
+        .heading_margin(4, 16.0, 6.0)
+        .link(accent)
+        .link_underline(k.alpha(accent, 0.35))
+}
+
 /// Muninn's caption: the kit's `small` role on its 16 pt line, with the line
 /// height following the OS text scale.
 ///
@@ -7333,10 +7365,7 @@ fn preview(s: &State, k: &Kit) -> El {
         ),
         move || {
             rune_kit::math::collect(&key, || {
-                let style = MarkdownStyle::from_kit(k)
-                    .body_font(k.ty.body.lh(scaled_line(k, 25.0)))
-                    .link(accent)
-                    .link_underline(k.alpha(accent, 0.35));
+                let style = preview_style(k, accent);
                 Markdown::new(&source)
                     .style(style)
                     .block_keys(block_keys)
