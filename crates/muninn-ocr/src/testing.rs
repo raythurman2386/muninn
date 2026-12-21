@@ -16,7 +16,7 @@ pub struct FakeReader {
 }
 
 impl FakeReader {
-    /// A reader named `fake@1` that returns `lines` on every call.
+    /// A reader named `fake` version `1` that returns `lines` on every call.
     #[must_use]
     pub fn new(lines: Vec<OcrLine>) -> Self {
         Self::with_id(EngineId::new("fake", "1", Vec::new()), lines)
@@ -77,6 +77,16 @@ mod tests {
         assert_eq!(first.lines, vec![sample_line()]);
         assert_eq!(second, first);
         assert_eq!(reader.calls(), 2);
-        assert_eq!(reader.id().producer_id(), "fake@1");
+        assert_eq!(
+            reader.id().producer_id(),
+            EngineId::new("fake", "1", Vec::new()).producer_id()
+        );
+        let digest = "a".repeat(64);
+        let version_holds_digest = EngineId::new("ocr", format!("1.0.0+{digest}"), Vec::new());
+        let model_holds_digest = EngineId::new("ocr", "1.0.0", vec![digest]);
+        assert_ne!(
+            version_holds_digest.producer_id(),
+            model_holds_digest.producer_id()
+        );
     }
 }
