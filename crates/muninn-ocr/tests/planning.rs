@@ -68,7 +68,7 @@ fn unchanged_source_is_skipped() {
     let state = fs::canonicalize(&home).unwrap_or(home.clone());
     let vault_real = fs::canonicalize(&vault).unwrap_or(vault.clone());
     assert!(
-        cache.root().starts_with(&state.join("muninn")),
+        cache.root().starts_with(state.join("muninn")),
         "cache stays in the state home: {} vs {}",
         cache.root().display(),
         state.display()
