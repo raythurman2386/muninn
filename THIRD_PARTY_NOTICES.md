@@ -3,15 +3,25 @@
 ## notecraft-ocr-lab (MIT or Apache-2.0)
 
 The `muninn-ocr` crate adapts the engine-trait, line-and-box result,
-content-hash cache invalidation and atomic-write ideas from
+content-hash cache invalidation, atomic-write, ocrs wrapper and model
+catalog ideas from
 [notecraft-ocr-lab](https://github.com/AlienTechSoftware/notecraft-ocr-lab)
-(`crates/ocr`), copyright its authors, dual-licensed MIT or Apache-2.0.
-See `crates/muninn-ocr/NOTICE.md`. Muninn keeps derived text in the app
-state home rather than beside each picture.
+(`crates/ocr` and `tools/ocr-lab/src/models.rs`), copyright its authors,
+dual-licensed MIT or Apache-2.0. See `crates/muninn-ocr/NOTICE.md`.
+Muninn keeps derived text in the app state home rather than beside each
+picture.
 
-ocrs model weights are CC BY-SA 4.0 and are not downloaded or bundled in
-this milestone. A later change that fetches those weights must ship their
-license text and credit.
+## ocrs model weights (CC BY-SA 4.0)
+
+The official ocrs detection and recognition models (`text-detection.onnx`,
+`text-recognition.onnx`) are licensed under Creative Commons
+Attribution-ShareAlike 4.0 International. Creator: Robert Knight. Source:
+https://github.com/robertknight/ocrs. License:
+https://creativecommons.org/licenses/by-sa/4.0/. The full license text is
+in `crates/muninn-ocr/LICENSE-CC-BY-SA-4.0.txt`. Muninn does not bundle
+or download the weights in this change; a later explicit user action may
+fetch them into the app state home. The ocrs and rten crates are MIT or
+Apache-2.0 and do not relicense the weights.
 
 notes-app-research and Ente informed the OCR design only. No code from
 those projects is included.

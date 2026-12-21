@@ -1,0 +1,192 @@
+//! ocrs model catalog and folder health.
+//!
+//! The two ONNX files are the official ocrs models. Their weights are
+//! CC BY-SA 4.0 (Robert Knight / ocrs). The crate code that runs them is
+//! MIT or Apache-2.0. Nothing here downloads: a later user action may fetch
+//! the files; tests never do.
+//!
+//! Catalog shape and health states follow notecraft-ocr-lab
+//! (`tools/ocr-lab/src/models.rs`, MIT or Apache-2.0). See `NOTICE.md`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::cache::sha256_hex;
+
+/// SPDX identifier of the ocrs weight license.
+pub const WEIGHTS_LICENSE: &str = "CC-BY-SA-4.0";
+
+/// Human-readable license name.
+pub const WEIGHTS_LICENSE_NAME: &str = "Creative Commons Attribution-ShareAlike 4.0 International";
+
+/// License URI.
+pub const WEIGHTS_LICENSE_URL: &str = "https://creativecommons.org/licenses/by-sa/4.0/";
+
+/// Creator of the ocrs weights.
+pub const WEIGHTS_CREATOR: &str = "Robert Knight";
+
+/// Project that published the weights.
+pub const WEIGHTS_SOURCE: &str = "https://github.com/robertknight/ocrs";
+
+/// One catalogued model file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelFile {
+    /// File name inside the model folder.
+    pub name: &'static str,
+    /// Upstream URL recorded for a later explicit download. Not fetched here.
+    pub url: &'static str,
+    /// Expected size in bytes.
+    pub size: u64,
+    /// Expected SHA-256, lowercase hex.
+    pub sha256: &'static str,
+    /// Detection or recognition.
+    pub role: &'static str,
+    /// Weight license (CC BY-SA 4.0).
+    pub license: &'static str,
+}
+
+/// Official ocrs detection and recognition models (ONNX).
+///
+/// `.rten` variants were withdrawn upstream; ocrs 0.14 loads these ONNX files
+/// through rten. Sizes and hashes were measured from the published files.
+pub const MODELS: [ModelFile; 2] = [
+    ModelFile {
+        name: "text-detection.onnx",
+        url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",
+        size: 2_499_479,
+        sha256: "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe",
+        role: "detection",
+        license: WEIGHTS_LICENSE,
+    },
+    ModelFile {
+        name: "text-recognition.onnx",
+        url: "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx",
+        size: 9_713_177,
+        sha256: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5",
+        role: "recognition",
+        license: WEIGHTS_LICENSE,
+    },
+];
+
+/// Whether a model folder is usable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelHealth {
+    /// No folder has been chosen.
+    NotSet,
+    /// A catalogued file is absent.
+    Missing(String),
+    /// A file is present but its size or SHA-256 does not match.
+    Corrupt(String),
+    /// Both files are present and match the catalog.
+    Ok,
+}
+
+impl ModelHealth {
+    /// Short description for logs and later settings UI.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::NotSet => "No model folder is set.".to_owned(),
+            Self::Missing(name) => format!("{name} is missing."),
+            Self::Corrupt(reason) => reason.clone(),
+            Self::Ok => "Models present and intact.".to_owned(),
+        }
+    }
+}
+
+/// `<state home>/muninn/models/ocr`.
+#[must_use]
+pub fn model_dir(state_home: &Path) -> PathBuf {
+    state_home.join("muninn").join("models").join("ocr")
+}
+
+/// Check `dir` against [`MODELS`]. `None` is [`ModelHealth::NotSet`].
+#[must_use]
+pub fn check_models(dir: Option<&Path>) -> ModelHealth {
+    let Some(dir) = dir else {
+        return ModelHealth::NotSet;
+    };
+    for model in &MODELS {
+        let path = dir.join(model.name);
+        let Ok(meta) = fs::metadata(&path) else {
+            return ModelHealth::Missing(model.name.to_owned());
+        };
+        if meta.len() != model.size {
+            return ModelHealth::Corrupt(format!(
+                "{} is {} bytes, expected {}.",
+                model.name,
+                meta.len(),
+                model.size
+            ));
+        }
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let hash = sha256_hex(&bytes);
+                if hash != model.sha256 {
+                    return ModelHealth::Corrupt(format!(
+                        "{} does not match its SHA-256.",
+                        model.name
+                    ));
+                }
+            }
+            Err(error) => {
+                return ModelHealth::Corrupt(format!("{}: {error}", path.display()));
+            }
+        }
+    }
+    ModelHealth::Ok
+}
+
+/// SHA-256 hashes of the catalogued models, in catalog order.
+#[must_use]
+pub fn catalog_hashes() -> Vec<String> {
+    MODELS.iter().map(|model| model.sha256.to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "muninn-ocr-models-{tag}-{}-{}",
+            std::process::id(),
+            TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("temp model dir");
+        dir
+    }
+
+    #[test]
+    fn no_folder_is_not_set_and_an_empty_folder_is_missing() {
+        assert_eq!(check_models(None), ModelHealth::NotSet);
+        let dir = temp_dir("empty");
+        assert_eq!(
+            check_models(Some(&dir)),
+            ModelHealth::Missing("text-detection.onnx".to_owned())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_the_wrong_size_is_corrupt() {
+        let dir = temp_dir("size");
+        fs::write(dir.join("text-detection.onnx"), b"short").expect("file");
+        assert!(matches!(check_models(Some(&dir)), ModelHealth::Corrupt(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn catalog_records_cc_by_sa_and_measured_hashes() {
+        assert_eq!(MODELS[0].license, "CC-BY-SA-4.0");
+        assert_eq!(MODELS[0].size, 2_499_479);
+        assert_eq!(MODELS[1].sha256.len(), 64);
+        assert_eq!(
+            model_dir(Path::new("/state")),
+            PathBuf::from("/state/muninn/models/ocr")
+        );
+    }
+}

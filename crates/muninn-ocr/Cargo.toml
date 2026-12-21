@@ -1,6 +1,6 @@
 [package]
 name = "muninn-ocr"
-description = "Local OCR traits, derived-text cache and job planning for Muninn."
+description = "Local OCR traits, derived-text cache, model store and engines for Muninn."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,35 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-# A leaf on purpose: traits, cache and planning never touch the vault index,
-# the UI or the network. Engines and model download land in later milestones.
+# A leaf on purpose: traits, cache, decode and engines never touch the vault
+# index, the UI or the network. Models are read from a local folder; nothing
+# is downloaded unless a later user action asks for it.
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11"
+# In-memory decode only. Default features stay off so the crate does not pull
+# extra codecs the vault does not store.
+image = { version = "0.25.10", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "tiff",
+] }
+# Pure-Rust OCR. Optional so the default test build can stay engine-free;
+# M2 turns the feature on by default so CI compiles and tests the engine.
+ocrs = { version = "0.14", default-features = false, features = ["onnx"], optional = true }
+rten = { version = "0.28", optional = true }
+
+[features]
+default = ["ocrs"]
+ocrs = ["dep:ocrs", "dep:rten"]
+
+[[test]]
+name = "ocrs_real"
+required-features = ["ocrs"]
 
 [lints]
 workspace = true

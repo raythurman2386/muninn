@@ -140,6 +140,12 @@ impl RgbImage {
 pub enum OcrError {
     /// The pixel buffer does not match the declared size.
     InvalidImage,
+    /// The encoded bytes could not be decoded as an image.
+    Decode(String),
+    /// The image exceeds an input size limit.
+    TooLarge(String),
+    /// A model file is missing, corrupt or unloadable.
+    Model(String),
     /// The engine failed while reading a valid picture.
     Failed(String),
 }
@@ -148,6 +154,9 @@ impl fmt::Display for OcrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidImage => f.write_str("image pixels do not match the declared size"),
+            Self::Decode(detail) => write!(f, "could not decode the image: {detail}"),
+            Self::TooLarge(detail) => write!(f, "image is too large: {detail}"),
+            Self::Model(detail) => write!(f, "could not load an OCR model: {detail}"),
             Self::Failed(detail) => write!(f, "OCR engine failed: {detail}"),
         }
     }

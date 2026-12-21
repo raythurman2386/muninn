@@ -1,29 +1,39 @@
-//! Local OCR traits, derived-text cache and job planning.
+//! Local OCR traits, derived-text cache, model store and engines.
 //!
 //! This crate is a leaf: it never opens a vault, never talks to the UI, and
-//! never makes a network call. Milestone M1 ships the engine seam, a
-//! [`FakeReader`] test double, a content-hash cache under the app state home,
-//! and [`plan_jobs`]. Real engines, model download and search land later.
+//! never makes a network call. Models are read from a local folder. Nothing
+//! is downloaded unless a later explicit user action asks for it.
 //!
 //! Derived text is host state, not a vault file. Cache entries live at
-//! `<state home>/muninn/index/<vault-id>/ocr/<sha256>.json` and are never
-//! written beside an attachment.
+//! `<state home>/muninn/index/<vault-id>/ocr/<sha256>.json`. Models live at
+//! `<state home>/muninn/models/ocr/`. Neither is written into the vault.
 //!
-//! The trait, line shape, hash invalidation and atomic writes follow the
-//! modular OCR design in notecraft-ocr-lab (MIT or Apache-2.0). See
-//! `NOTICE.md` in this crate.
+//! The trait, line shape, ocrs wrapper, model catalog and hash checks follow
+//! the modular OCR design in notecraft-ocr-lab (MIT or Apache-2.0). The ocrs
+//! model weights are CC BY-SA 4.0. See `NOTICE.md` in this crate.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod cache;
+mod decode;
 mod engine;
+#[cfg(feature = "ocrs")]
+mod engines;
+mod models;
 mod queue;
 mod testing;
 
 pub use cache::{
     CACHE_SCHEMA, CacheEntry, CacheError, DerivedCache, cache_dir, is_current, sha256_hex,
 };
+pub use decode::{MAX_DIMENSION, MAX_INPUT_BYTES, MAX_PIXELS, decode_rgb};
 pub use engine::{EngineId, OcrError, OcrLine, OcrOutput, RgbImage, TextReader};
+#[cfg(feature = "ocrs")]
+pub use engines::OcrsReader;
+pub use models::{
+    MODELS, ModelFile, ModelHealth, WEIGHTS_CREATOR, WEIGHTS_LICENSE, WEIGHTS_LICENSE_NAME,
+    WEIGHTS_LICENSE_URL, WEIGHTS_SOURCE, catalog_hashes, check_models, model_dir,
+};
 pub use queue::{AttachmentRef, PlannedJob, is_image_attachment, plan_jobs};
 pub use testing::FakeReader;
