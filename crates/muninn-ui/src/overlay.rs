@@ -7,8 +7,8 @@
 //! invariants (focus, persistence) do not scatter across files; only the
 //! layer's *types* and the *push*/peel behaviour live here.
 
-use crate::State;
 use crate::settings::{AUTOSAVE_MAX_DELAY, AUTOSAVE_MIN_DELAY};
+use crate::{Mode, State};
 use muninn_i18n::{Key as TextKey, t};
 
 /// The Kanban mode chord as this platform labels it. Slice 16: the palette
@@ -565,6 +565,22 @@ impl State {
         } else {
             self.open_palette();
         }
+    }
+
+    /// Open the palette from touch chrome (the topbar button or Focus-mode
+    /// chip). A pointer press blurs the editor before the button's `on_press`
+    /// runs, so [`Self::open_palette`] would remember `(false, false)`; instead
+    /// remember whether the page underneath is Write over a readable note, so
+    /// closing the palette returns the keyboard there.
+    pub(crate) fn open_palette_from_chrome(&mut self) {
+        self.open_palette();
+        let editor = self.mode == Mode::Editor
+            && !self.broken_panel
+            && self
+                .selected
+                .and_then(|id| self.vault.notes.get(id))
+                .is_some_and(|note| note.readable_source().is_some());
+        self.palette_focus = (editor, false);
     }
 
     /// Show the palette over whatever is open. The field owns typing until the

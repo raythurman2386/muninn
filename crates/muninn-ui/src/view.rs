@@ -275,6 +275,38 @@ fn scaled_line(k: &Kit, base: f32) -> f32 {
     base * text_scale(k)
 }
 
+/// A Read heading at its 100% point size and line height. Both follow the OS
+/// text scale, and the size stays proportional to the kit's 14 pt body role,
+/// so #516's H1 > H2 > H3 > H4 > body hierarchy holds at every scale.
+fn preview_heading(k: &Kit, size: f32, weight: f32, line: f32) -> TextStyle {
+    TextStyle {
+        size: k.ty.body.size * (size / 14.0),
+        weight,
+        line_height: scaled_line(k, line),
+        ..k.ty.body
+    }
+}
+
+/// The Read preview's Markdown look. #516: Rune's defaults put H3/H4 at
+/// 13 pt, below the 14 pt body, and mute H4+. Bring the whole scale above
+/// body and give every level its own size, weight and spacing. Heading fonts
+/// and margins cascade level 3 to level 4+, so 4 is set explicitly after 3.
+fn preview_style(k: &Kit, accent: Color) -> MarkdownStyle {
+    MarkdownStyle::from_kit(k)
+        .body_font(k.ty.body.lh(scaled_line(k, 25.0)))
+        .heading_font(1, preview_heading(k, 26.0, 700.0, 34.0))
+        .heading_font(2, preview_heading(k, 22.0, 650.0, 29.0))
+        .heading_font(3, preview_heading(k, 18.0, 600.0, 24.0))
+        .heading_font(4, preview_heading(k, 16.0, 600.0, 22.0))
+        .heading_color(k.c.text_base)
+        .heading_margin(1, 28.0, 12.0)
+        .heading_margin(2, 24.0, 10.0)
+        .heading_margin(3, 20.0, 8.0)
+        .heading_margin(4, 16.0, 6.0)
+        .link(accent)
+        .link_underline(k.alpha(accent, 0.35))
+}
+
 /// Muninn's caption: the kit's `small` role on its 16 pt line, with the line
 /// height following the OS text scale.
 ///
@@ -884,6 +916,23 @@ fn folder_slug(folder: &str) -> String {
         .to_owned()
 }
 
+/// #519: the phone Notes drawer is the main note list on Android, so density
+/// has to change the rows themselves, not only their insets. Compact becomes a
+/// single-line row with a smaller title (duplicates keep their folder
+/// subtitle), Comfortable keeps the two-line 48 pt row, and Spacious grows
+/// both the type and the row height. Every choice stays at or above the 48 pt
+/// touch floor; the desktop sidebar keeps today's row layout at every density.
+fn note_row_density(s: &State, k: &Kit, duplicate: bool) -> (f32, TextStyle, bool) {
+    if !s.compact() {
+        return (48.0, k.ty.ui_medium, true);
+    }
+    match s.density() {
+        Density::Compact => (48.0, k.ty.text_xsmall_medium, duplicate),
+        Density::Comfortable => (48.0, k.ty.ui_medium, true),
+        Density::Spacious => (s.density().spacing(48.0), k.ty.body_medium, true),
+    }
+}
+
 fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     let note = &s.vault.notes[id];
     let touch = s.touch_chrome();
@@ -902,15 +951,17 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     let links = note_links(note.links.len(), note.backlinks.len());
     // Duplicate titles are only distinguishable by folder, so the subtitle
     // carries the vault-relative folder for those rows.
-    let subtitle = if s.vault.is_duplicate(id) {
+    let duplicate = s.vault.is_duplicate(id);
+    let subtitle = if duplicate {
         note_links_in_folder(note.folder(), note.links.len(), note.backlinks.len())
     } else {
         links
     };
+    let (row_height, title_font, show_subtitle) = note_row_density(s, k, duplicate);
     let mut row = row()
         .key(format!("note-row-{id}"))
         .w_full()
-        .h(48.0)
+        .h(row_height)
         .gap(s.spaced(9.0))
         .radius(7.0)
         .center_y()
@@ -947,19 +998,21 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(s.spaced(2.0))
+                .gap(if show_subtitle { s.spaced(2.0) } else { 0.0 })
                 .child(
                     text(note.title.clone())
-                        .font(k.ty.ui_medium)
+                        .font(title_font)
                         .color(if lit { accent } else { k.c.text_base })
                         .truncate(),
                 )
-                .child(
+                .child(if show_subtitle {
                     text(subtitle)
                         .font(caption(k))
                         .color(k.c.text_faint)
-                        .truncate(),
-                ),
+                        .truncate()
+                } else {
+                    el()
+                }),
         )
         // Kanban slice 3: a kanban note is still a note; the glyph says so.
         .child(if note.is_kanban() && !note.is_locked() {
@@ -4261,8 +4314,10 @@ fn main(s: &State, k: &Kit) -> El {
     }
     if focus {
         // The one piece of chrome Focus keeps: a faint way out with the
-        // pointer, since the button that entered it went with the title bar.
-        page = page.child(focus_exit(k, s.touch_chrome()));
+        // pointer (plus, on touch, the palette entry the hidden topbar would
+        // otherwise provide), since the button that entered it went with the
+        // title bar.
+        page = page.child(focus_chrome(s, k));
     }
     page
 }
@@ -6599,7 +6654,7 @@ fn topbar(s: &State, k: &Kit) -> El {
                 "phone-palette",
                 t(TextKey::PaletteTitle),
                 &ic::MAGNIFYING_GLASS,
-                |s: &mut State| s.open_palette(),
+                |s: &mut State| s.open_palette_from_chrome(),
             ));
         let mut modes = row()
             .w_full()
@@ -6674,7 +6729,7 @@ fn topbar(s: &State, k: &Kit) -> El {
             "phone-palette",
             t(TextKey::PaletteTitle),
             &ic::MAGNIFYING_GLASS,
-            |s: &mut State| s.open_palette(),
+            |s: &mut State| s.open_palette_from_chrome(),
         ));
         if s.mode.is_note_mode() {
             bar = bar.child(compact_icon_button(
@@ -6810,53 +6865,120 @@ fn sidebar_toggle(s: &State, k: &Kit) -> El {
         )
 }
 
-/// #112: enter or leave Focus mode (also ⇧⌘F, and the palette's action).
-/// It sits beside the sidebar toggle, the other piece of chrome a writer
-/// hides; in Focus the title bar is gone, so [`focus_exit`] is the way back.
-fn focus_toggle(s: &State, k: &Kit) -> El {
-    chrome_icon_button(k, "focus-toggle", k.c.border_muted, s.touch_chrome())
-        .label(if s.focus_active() {
-            t(TextKey::FocusExit)
-        } else {
-            t(TextKey::FocusEnter)
-        })
-        .help(focus_help(crate::focus::FOCUS_CHORD))
-        .on_press_tx(|s: &mut State, tx: &mut Tx| {
-            s.toggle_focus_mode();
-            if s.reduced_motion() {
-                tx.instant();
-            }
-        })
-        .child(icon(&FOCUS_EXPAND, 14.0).color(if s.focus_active() {
-            k.c.text_accent
-        } else {
-            k.c.text_muted
-        }))
+/// Styling and labelling for [`focus_icon_chip`].
+struct FocusIconChip<'a> {
+    key: &'static str,
+    label: &'a str,
+    help: &'a str,
+    glyph: &'static rune::Icon,
+    border: Color,
+    color: Color,
+    touch: bool,
 }
 
-/// #112: the one control Focus keeps — a faint chip pinned to the page's top
-/// right, so the mode can be left with the pointer after the title bar (and
-/// its button) went away. It enters on Rune's fade, which reduced motion
-/// makes instant along with every other chrome change.
-fn focus_exit(k: &Kit, touch: bool) -> El {
-    let exit = chrome_icon_button(k, "focus-exit", k.alpha(k.c.border_muted, 0.7), touch).pin(
-        None,
-        Some(10.0),
-        Some(12.0),
-        None,
-    );
-    exit.radius(999.0)
-        .fill(k.alpha(k.c.bg_base, 0.72))
-        .label(t(TextKey::FocusExit))
-        .help(focus_exit_help(crate::focus::FOCUS_CHORD))
-        .transition(Transition::opacity())
-        .on_press_tx(|s: &mut State, tx: &mut Tx| {
-            s.leave_focus_mode();
-            if s.reduced_motion() {
-                tx.instant();
-            }
-        })
-        .child(icon(&FOCUS_EXPAND, 14.0).color(k.c.text_faint))
+/// The shared glyph frame for the Focus-mode chips (enter/leave, and the
+/// touch palette entry): a named, role=button bordered icon target.
+fn focus_icon_chip(k: &Kit, chip: FocusIconChip<'_>) -> El {
+    chrome_icon_button(k, chip.key, chip.border, chip.touch)
+        .label(chip.label)
+        .help(chip.help)
+        .child(icon(chip.glyph, 14.0).color(chip.color))
+}
+
+/// #112: enter or leave Focus mode (also ⇧⌘F, and the palette's action).
+/// It sits beside the sidebar toggle, the other piece of chrome a writer
+/// hides; in Focus the title bar is gone, so [`focus_chrome`] is the way back.
+fn focus_toggle(s: &State, k: &Kit) -> El {
+    let active = s.focus_active();
+    let chips = if active {
+        (t(TextKey::FocusExit), k.c.text_accent)
+    } else {
+        (t(TextKey::FocusEnter), k.c.text_muted)
+    };
+    focus_icon_chip(
+        k,
+        FocusIconChip {
+            key: "focus-toggle",
+            label: chips.0,
+            help: &focus_help(crate::focus::FOCUS_CHORD),
+            glyph: &FOCUS_EXPAND,
+            border: k.c.border_muted,
+            color: chips.1,
+            touch: s.touch_chrome(),
+        },
+    )
+    .on_press_tx(|s: &mut State, tx: &mut Tx| {
+        s.toggle_focus_mode();
+        if s.reduced_motion() {
+            tx.instant();
+        }
+    })
+}
+
+/// #112/#518: the controls Focus keeps. A faint exit chip is pinned to the
+/// page's top right; on touch a matching 48 pt palette chip sits beside it
+/// because the hidden topbar was the only touch route to the palette. Both
+/// enter on Rune's fade, which reduced motion makes instant along with every
+/// other chrome change.
+fn focus_chrome(s: &State, k: &Kit) -> El {
+    let touch = s.touch_chrome();
+    let exit = focus_exit_chip(k, touch);
+    if !touch {
+        return exit.pin(None, Some(10.0), Some(12.0), None);
+    }
+    row()
+        .key("focus-chrome")
+        .pin(None, Some(10.0), Some(12.0), None)
+        .gap(s.spaced(8.0))
+        .child(focus_palette_chip(k))
+        .child(exit)
+}
+
+fn focus_palette_chip(k: &Kit) -> El {
+    let label = t(TextKey::PaletteTitle);
+    focus_icon_chip(
+        k,
+        FocusIconChip {
+            key: "focus-palette",
+            label,
+            help: label,
+            glyph: &ic::MAGNIFYING_GLASS,
+            border: k.alpha(k.c.border_muted, 0.7),
+            color: k.c.text_faint,
+            touch: true,
+        },
+    )
+    .radius(999.0)
+    .fill(k.alpha(k.c.bg_base, 0.72))
+    .focusable(true)
+    .focus_ring(2.0, 1.0, k.c.text_accent)
+    .press_on_return()
+    .transition(Transition::opacity())
+    .on_press(|s: &mut State| s.open_palette_from_chrome())
+}
+
+fn focus_exit_chip(k: &Kit, touch: bool) -> El {
+    focus_icon_chip(
+        k,
+        FocusIconChip {
+            key: "focus-exit",
+            label: t(TextKey::FocusExit),
+            help: &focus_exit_help(crate::focus::FOCUS_CHORD),
+            glyph: &FOCUS_EXPAND,
+            border: k.alpha(k.c.border_muted, 0.7),
+            color: k.c.text_faint,
+            touch,
+        },
+    )
+    .radius(999.0)
+    .fill(k.alpha(k.c.bg_base, 0.72))
+    .transition(Transition::opacity())
+    .on_press_tx(|s: &mut State, tx: &mut Tx| {
+        s.leave_focus_mode();
+        if s.reduced_motion() {
+            tx.instant();
+        }
+    })
 }
 
 /// M2 NAV-03: a compact Back/Forward chip. Disabled chips dim but keep their
@@ -7313,8 +7435,6 @@ fn preview(s: &State, k: &Kit) -> El {
     // EDT-04: top-level heading blocks get stable keys so a deep link can
     // scroll one into view. Offsets are computed against the preview source
     // (link rewriting changes byte lengths), matching `Markdown::block_keys`.
-    let block_keys = heading_keys(&source);
-    let accent = k.c.text_accent;
     // Note ids are positional and are renumbered on a vault reload or switch.
     // Include the vault-relative path so `preview-0` from another vault or a
     // different test cannot reuse a cached tree with the wrong source.
@@ -7333,13 +7453,15 @@ fn preview(s: &State, k: &Kit) -> El {
         ),
         move || {
             rune_kit::math::collect(&key, || {
-                let style = MarkdownStyle::from_kit(k)
-                    .body_font(k.ty.body.lh(scaled_line(k, 25.0)))
-                    .link(accent)
-                    .link_underline(k.alpha(accent, 0.35));
+                let style = preview_style(k, k.c.text_accent);
                 Markdown::new(&source)
                     .style(style)
-                    .block_keys(block_keys)
+                    .block_keys(heading_keys(&source))
+                    // #517: notes are written as lines, not wrapped CommonMark:
+                    // one newline draws as a line break; a blank line still
+                    // separates paragraphs.
+                    .hard_breaks(true)
+                    .selectable(true)
                     .on_link_tx(|s: &mut State, url: &str, tx: &mut Tx| s.open_link(url, tx))
                     .link_style(missing_link_style(k))
                     .build(k)

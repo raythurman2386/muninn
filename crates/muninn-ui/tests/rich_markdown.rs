@@ -59,6 +59,18 @@ const INLINE: &str = "Euler's identity is $e^{i\\pi} + 1 = 0$.\n";
 
 const PRICES: &str = "Prices such as $5 and $6 stay plain text.\n";
 
+const LINES: &str = "\
+Alpha one
+Alpha two
+Alpha three
+Alpha four
+
+Bravo one
+Bravo two
+
+Charlie
+";
+
 fn runtime(tmp: &TempVault, note: &str, theme: ThemeMode) -> Runtime<State> {
     let mut state =
         State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
@@ -286,4 +298,65 @@ fn math_renders_in_light_and_dark() {
             "the latex fence draws its equation ({theme:?})"
         );
     }
+}
+
+/// #517: Read view keeps authored single newlines as compact line breaks
+/// inside a paragraph, while blank lines still separate paragraphs; selecting
+/// all and copying keeps the same newlines.
+#[test]
+fn read_view_keeps_single_line_breaks_and_copy_preserves_them() {
+    let tmp = TempVault::new(&[("Lines.md", LINES)]);
+    let mut rt = runtime(&tmp, "Lines.md", ThemeMode::Light);
+    let find = |want: &str| -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|element| {
+                element
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| plain(text) == want)
+            })
+            .unwrap_or_else(|| panic!("no text element for {want:?}"))
+    };
+    let four = find("Alpha one\nAlpha two\nAlpha three\nAlpha four");
+    let two = find("Bravo one\nBravo two");
+    let one = find("Charlie");
+
+    let line = one.rect[3];
+    assert!(
+        line > 0.0,
+        "the one-line paragraph lays out: {:?}",
+        one.rect
+    );
+    assert!(
+        four.rect[3] >= line * 3.5 && four.rect[3] <= line * 4.5,
+        "four single-newline lines draw on four lines with no paragraph \
+         spacing between them: height {} vs one line {line}",
+        four.rect[3]
+    );
+    assert!(
+        two.rect[3] >= line * 1.5 && two.rect[3] <= line * 2.5,
+        "two single-newline lines draw on two lines: height {} vs one line {line}",
+        two.rect[3]
+    );
+
+    let gap = two.rect[1] - (four.rect[1] + four.rect[3]);
+    assert!(
+        gap >= 8.0,
+        "a blank line still separates paragraphs: gap {gap} between {:?} and {:?}",
+        four.rect,
+        two.rect
+    );
+    let next_gap = one.rect[1] - (two.rect[1] + two.rect[3]);
+    assert!(
+        next_gap >= 8.0,
+        "the next blank-line paragraph is spaced too: gap {next_gap}"
+    );
+
+    rt.update(|_, tx| tx.select_all_text("preview-pane"));
+    frame(&mut rt);
+    assert_eq!(
+        rt.selected_text().as_deref(),
+        Some("Alpha one\nAlpha two\nAlpha three\nAlpha four\n\nBravo one\nBravo two\n\nCharlie")
+    );
 }
