@@ -867,6 +867,29 @@ fn phone_palette_dismissal_returns_the_keyboard_to_write() {
         !rt.state.editor.focused,
         "dismissing over Read does not force editor focus"
     );
+
+    // The broken-links panel replaces the editor; dismissing the palette must
+    // not focus the unmounted Write buffer behind it.
+    rt.update(|s, _| {
+        s.set_mode(Mode::Editor);
+        s.open_broken_links();
+    });
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.broken_panel);
+    click(&mut rt, "phone-palette");
+    assert!(rt.state.palette_open());
+    rt.pointer_down(4.0, 4.0);
+    rt.pointer_up(4.0, 4.0);
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.palette_open());
+    assert!(
+        !rt.state.editor.focused,
+        "dismissing over the broken-links panel must not focus the hidden editor"
+    );
 }
 
 #[test]

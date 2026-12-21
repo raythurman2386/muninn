@@ -575,6 +575,7 @@ impl State {
     pub(crate) fn open_palette_from_chrome(&mut self) {
         self.open_palette();
         let editor = self.mode == Mode::Editor
+            && !self.broken_panel
             && self
                 .selected
                 .and_then(|id| self.vault.notes.get(id))
