@@ -176,3 +176,29 @@ fn ocr_reads_image_bytes_through_the_vault_store() {
     assert_eq!(jobs[0].bytes, b"saf-image-bytes");
     let _ = fs::remove_dir_all(home);
 }
+
+#[test]
+fn model_health_is_rechecked_when_a_catalog_file_changes() {
+    let vault = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
+    let config = unique_dir("health-config");
+    let state_home = unique_dir("health-state");
+    let state = State::with_settings(
+        vault.path().to_path_buf(),
+        state_home.clone(),
+        config.clone(),
+        Settings::default(),
+    );
+    let missing = state.ocr_model_health();
+    assert_eq!(missing, state.ocr_model_health());
+    assert_ne!(missing, muninn_ocr::ModelHealth::Ok);
+
+    let dir = state_home.join("muninn").join("models").join("ocr");
+    fs::create_dir_all(&dir).expect("model dir");
+    fs::write(dir.join("text-detection.onnx"), b"short").expect("stub model");
+    let changed = state.ocr_model_health();
+    assert_ne!(changed, missing);
+    assert_eq!(changed, state.ocr_model_health());
+
+    let _ = fs::remove_dir_all(config);
+    let _ = fs::remove_dir_all(state_home);
+}
