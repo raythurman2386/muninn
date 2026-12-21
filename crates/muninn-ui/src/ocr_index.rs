@@ -27,6 +27,28 @@ use crate::recovery::vault_id;
 /// How often `poll` checks an OCR run in flight.
 pub(crate) const OCR_WAKE: Duration = Duration::from_millis(120);
 
+/// Cached catalog check: file sizes and mtimes, plus the health they produced.
+pub(crate) type ModelHealthCache = (Vec<(u64, u128)>, ModelHealth);
+
+/// Size and modification time of each catalog file, or zeros when it is absent.
+fn model_stamp(dir: &Path) -> Vec<(u64, u128)> {
+    MODELS
+        .iter()
+        .map(|model| {
+            let Ok(meta) = std::fs::metadata(dir.join(model.name)) else {
+                return (0, 0);
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            (meta.len(), mtime)
+        })
+        .collect()
+}
+
 /// Visible OCR status for settings and the status bar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OcrStatus {
@@ -72,9 +94,22 @@ impl State {
     }
 
     /// Model folder health for the open state home.
+    ///
+    /// The catalog check reads and hashes every model file. Settings and the
+    /// background poll ask on every frame, so the result is reused until a
+    /// catalog file's size or modification time changes.
     #[must_use]
     pub fn ocr_model_health(&self) -> ModelHealth {
-        check_models(Some(&model_dir(&self.state_home)))
+        let dir = model_dir(&self.state_home);
+        let stamp = model_stamp(&dir);
+        if let Some((cached_stamp, health)) = self.ocr_health.borrow().as_ref()
+            && *cached_stamp == stamp
+        {
+            return health.clone();
+        }
+        let health = check_models(Some(&dir));
+        *self.ocr_health.borrow_mut() = Some((stamp, health.clone()));
+        health
     }
 
     /// Start a model download. Only the settings button calls this.
