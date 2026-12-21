@@ -11,6 +11,8 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -70,6 +72,13 @@ pub(crate) enum ImportMessage {
     Panicked {
         name: String,
     },
+    /// Scanned-page OCR is still running.
+    Progress {
+        done: u32,
+        total: u32,
+    },
+    /// Cancel stopped OCR before the note was written.
+    Cancelled,
 }
 
 impl State {
@@ -125,6 +134,11 @@ impl State {
 
         let (sender, receiver) = mpsc::channel();
         self.import_inbox = Some(receiver);
+        self.import_cancel.store(false, Ordering::SeqCst);
+        let cancel = Arc::clone(&self.import_cancel);
+        let ocr = self.settings.recognize_text_in_images
+            && self.ocr_model_health() == muninn_ocr::ModelHealth::Ok;
+        let model_dir = muninn_ocr::model_dir(&self.state_home);
         thread::spawn(move || {
             // A parser panic is one failed import: catch the unwind, then let
             // the default hook print the panic like any other thread. The
@@ -138,11 +152,19 @@ impl State {
                     name,
                     converted,
                 },
+                Ok(Err(ImportError::NeedsOcr { pages, page_count })) if ocr => ocr_import(
+                    &item, &name, &pages, page_count, &model_dir, &cancel, &sender,
+                ),
                 Ok(Err(error)) => ImportMessage::Failed { name, error },
                 Err(_) => ImportMessage::Panicked { name },
             };
             let _ = sender.send(message);
         });
+    }
+
+    /// Stop a scanned-PDF OCR import. The current page may still finish.
+    pub fn cancel_import(&mut self) {
+        self.import_cancel.store(true, Ordering::SeqCst);
     }
 
     /// Drain finished conversions. Called once per frame from [`crate::poll`].
@@ -171,24 +193,43 @@ impl State {
             self.start_next_import();
             return true;
         }
+        let mut finished = false;
         for message in messages {
-            self.import_inbox = None;
             match message {
+                ImportMessage::Progress { done, total } => {
+                    self.notice = Some(format!("{} {done}/{total}", t(TextKey::ImportOcrProgress)));
+                }
                 ImportMessage::Converted {
                     path,
                     folder,
                     name,
                     converted,
-                } => self.finish_import(&path, &folder, &name, converted),
+                } => {
+                    self.import_inbox = None;
+                    self.finish_import(&path, &folder, &name, converted);
+                    finished = true;
+                }
                 ImportMessage::Failed { name, error } => {
+                    self.import_inbox = None;
                     self.notice = None;
                     self.error = Some(import_error_text(&name, &error));
+                    finished = true;
                 }
                 ImportMessage::Panicked { name } => {
+                    self.import_inbox = None;
                     self.notice = None;
                     self.error = Some(import_failed(&name));
+                    finished = true;
+                }
+                ImportMessage::Cancelled => {
+                    self.import_inbox = None;
+                    self.notice = None;
+                    self.error = Some(t(TextKey::ImportOcrCancelled).to_owned());
+                    finished = true;
                 }
             }
+        }
+        if finished {
             self.start_next_import();
         }
         true
@@ -282,6 +323,66 @@ impl State {
     }
 }
 
+/// OCR a scanned PDF on the import worker. Progress is sent as pages finish.
+fn ocr_import(
+    item: &ImportQueueItem,
+    name: &str,
+    pages: &[u32],
+    page_count: u32,
+    model_dir: &Path,
+    cancel: &AtomicBool,
+    sender: &mpsc::Sender<ImportMessage>,
+) -> ImportMessage {
+    let Ok(bytes) = std::fs::read(&item.path) else {
+        return ImportMessage::Failed {
+            name: name.to_owned(),
+            error: ImportError::Io,
+        };
+    };
+    let reader = match muninn_ocr::OcrsReader::from_model_dir(model_dir) {
+        Ok(reader) => reader,
+        Err(_) => {
+            return ImportMessage::Failed {
+                name: name.to_owned(),
+                error: ImportError::NeedsOcr {
+                    pages: pages.to_vec(),
+                    page_count,
+                },
+            };
+        }
+    };
+    match muninn_ocr::ocr_pdf(&bytes, pages, page_count, &reader, cancel, |done, total| {
+        let _ = sender.send(ImportMessage::Progress { done, total });
+    }) {
+        Ok(text) if !text.markdown.trim().is_empty() => ImportMessage::Converted {
+            path: item.path.clone(),
+            folder: item.folder.clone(),
+            name: name.to_owned(),
+            converted: Converted {
+                markdown: text.markdown,
+                assets: Vec::new(),
+                source_name: name.to_owned(),
+                skipped_assets: 0,
+            },
+        },
+        Ok(_) => ImportMessage::Failed {
+            name: name.to_owned(),
+            error: ImportError::NeedsOcr {
+                pages: pages.to_vec(),
+                page_count,
+            },
+        },
+        Err(muninn_ocr::PdfOcrError::Cancelled) => ImportMessage::Cancelled,
+        Err(_) => ImportMessage::Failed {
+            name: name.to_owned(),
+            error: ImportError::NeedsOcr {
+                pages: pages.to_vec(),
+                page_count,
+            },
+        },
+    }
+}
+
 /// The first `# ` heading, else the source file stem.
 fn document_title(markdown: &str, source_name: &str) -> String {
     markdown
@@ -333,7 +434,11 @@ fn unique_name(dir: &Path, name: &str, reserved: &mut HashSet<String>) -> String
 pub(crate) fn import_error_text(name: &str, error: &ImportError) -> String {
     match error {
         ImportError::Unsupported => import_unsupported(name),
-        ImportError::NeedsOcr { pages, page_count } => import_needs_ocr(name, pages, *page_count),
+        ImportError::NeedsOcr { pages, page_count } => format!(
+            "{} {}",
+            import_needs_ocr(name, pages, *page_count),
+            t(TextKey::ImportNeedsOcrHint)
+        ),
         ImportError::Encrypted => import_encrypted(name),
         ImportError::Malformed { .. } => import_malformed(name),
         ImportError::ResourceLimit => import_resource_limit(name),

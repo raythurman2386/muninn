@@ -448,3 +448,145 @@ fn the_help_page_lists_the_import_chord() {
         "the Help page draws {action:?}"
     );
 }
+
+#[test]
+fn ocr_off_keeps_the_needs_ocr_message_for_a_scanned_pdf() {
+    let vault = TempVault::new(&[("Home.md", "# Home\n")]);
+    let drop_dir = DropDir::new();
+    let png = include_bytes!("../../muninn-ocr/tests/fixtures/hello.png");
+    let image = image::load_from_memory(png).expect("png").to_rgb8();
+    let mut jpeg = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("jpeg");
+    let pdf = scanned_pdf(&jpeg, image.width(), image.height());
+    let source = drop_dir.write("scan.pdf", &pdf);
+    let mut rt = runtime(&vault);
+    let before = snapshot(vault.path());
+    rt.state.import_files(&[source]);
+    pump(&mut rt);
+    let error = rt.state.error.clone().unwrap_or_default();
+    assert!(error.contains("needs OCR"), "{error}");
+    assert!(
+        error.contains("Recognize text in images"),
+        "the hint should name the setting: {error}"
+    );
+    assert_eq!(snapshot(vault.path()), before);
+}
+
+#[test]
+fn ocr_on_imports_scanned_pdf_text_when_models_are_present() {
+    let Some(models) = std::env::var_os("MUNINN_OCR_MODELS") else {
+        eprintln!("skipping scanned PDF import smoke: MUNINN_OCR_MODELS is not set");
+        return;
+    };
+    let vault = TempVault::new(&[("Home.md", "# Home\n")]);
+    let drop_dir = DropDir::new();
+    let png = include_bytes!("../../muninn-ocr/tests/fixtures/hello.png");
+    let image = image::load_from_memory(png).expect("png").to_rgb8();
+    let mut jpeg = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("jpeg");
+    let source = drop_dir.write(
+        "scan.pdf",
+        &scanned_pdf(&jpeg, image.width(), image.height()),
+    );
+    let state_home = vault.path().with_extension("state");
+    let model_dir = state_home.join("muninn/models/ocr");
+    fs::create_dir_all(&model_dir).expect("model dir");
+    for name in ["text-detection.onnx", "text-recognition.onnx"] {
+        fs::copy(
+            std::path::Path::new(&models).join(name),
+            model_dir.join(name),
+        )
+        .expect("model");
+    }
+    let settings = muninn_ui::Settings {
+        recognize_text_in_images: true,
+        ..muninn_ui::Settings::default()
+    };
+    let config = vault.path().with_extension("config");
+    let mut rt = Runtime::new(
+        State::with_settings(vault.path().to_path_buf(), state_home, config, settings),
+        view,
+        (1180.0, 780.0),
+        Env::new(true, 2.0),
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt.state.import_files(&[source]);
+    pump(&mut rt);
+    let note = fs::read_dir(vault.path())
+        .expect("vault")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("md")
+                && path.file_name().and_then(|n| n.to_str()) != Some("Home.md")
+        })
+        .expect("imported note");
+    let body = fs::read_to_string(&note).expect("note");
+    let upper = body.to_ascii_uppercase();
+    assert!(
+        upper.contains("HELLO") && upper.contains("MUNINN"),
+        "{body}"
+    );
+}
+
+fn scanned_pdf(jpeg: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let content = format!("q {width} 0 0 {height} 0 0 cm /Im0 Do Q");
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+        )
+        .into_bytes(),
+        {
+            let mut object = format!(
+                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                jpeg.len()
+            )
+            .into_bytes();
+            object.extend_from_slice(jpeg);
+            object.extend_from_slice(b"\nendstream");
+            object
+        },
+        {
+            let mut object = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+            object.extend_from_slice(content.as_bytes());
+            object.extend_from_slice(b"\nendstream");
+            object
+        },
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
