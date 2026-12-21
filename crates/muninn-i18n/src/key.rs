@@ -1016,4 +1016,6 @@ keys! {
     ImportNeedsOcrHint => "import.needs_ocr.hint",
     ImportOcrProgress => "import.ocr.progress",
     ImportOcrCancelled => "import.ocr.cancelled",
+    PreviewImageMissing => "preview.image.missing",
+    PreviewImageBroken => "preview.image.broken",
 }

@@ -1355,5 +1355,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::ImportOcrProgress => "Lendo páginas digitalizadas…",
         Key::ImportOcrCancelled => "Importação cancelada.",
+        Key::PreviewImageMissing => "Imagem ausente",
+        Key::PreviewImageBroken => "Imagem inválida",
     }
 }

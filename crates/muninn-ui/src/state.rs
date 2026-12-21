@@ -1187,6 +1187,18 @@ pub struct State {
     /// native: OCR search.
     #[cfg(feature = "native")]
     pub(crate) ocr_search_ready: bool,
+    /// Content-addressed image decoder. The host installs its waker in setup.
+    pub(crate) image_cache: std::sync::Arc<rune::ImageCache>,
+    /// Bumped when a decode finishes so the reader rebuilds.
+    pub(crate) image_epoch: std::cell::Cell<u64>,
+    /// Images still decoding.
+    pub(crate) image_pending: std::cell::RefCell<Vec<rune::Image>>,
+    /// Decoded pictures kept alive for the reader. The cache holds only weak
+    /// references, so the last handle has to stay here.
+    pub(crate) image_ready: std::cell::RefCell<std::collections::HashMap<String, rune::Image>>,
+    /// Sources whose decode failed. Remembered so a broken file is not decoded
+    /// again on every frame.
+    pub(crate) image_failed: std::cell::RefCell<std::collections::HashSet<String>>,
     /// The optional tray icon ([`crate::tray`]).
     /// native: tray.
     #[cfg(feature = "native")]
@@ -1598,6 +1610,11 @@ impl State {
             ocr_hashes: std::collections::BTreeMap::new(),
             #[cfg(feature = "native")]
             ocr_search_ready: false,
+            image_cache: std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
+            image_epoch: std::cell::Cell::new(0),
+            image_pending: std::cell::RefCell::new(Vec::new()),
+            image_ready: std::cell::RefCell::new(std::collections::HashMap::new()),
+            image_failed: std::cell::RefCell::new(std::collections::HashSet::new()),
             // native: tray and autostart.
             #[cfg(feature = "native")]
             tray: crate::tray::TrayLink::default(),
@@ -8171,7 +8188,8 @@ impl State {
                 let key = self.selected.and_then(|id| {
                     // #294: the reader draws `preview_note` (wikilinks *and*
                     // tags), so heading keys must come from that same source.
-                    let source = self.vault.preview_note(&self.editor.text, id);
+                    let rewritten = self.vault.preview_note(&self.editor.text, id);
+                    let (source, _) = self.prepare_preview_images(&rewritten, id);
                     jump_offset(&source, heading).map(|offset| format!("heading-{offset}"))
                 });
                 match key {

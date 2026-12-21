@@ -406,7 +406,8 @@ pub fn start() {
 /// Give the phone window's math client the runtime waker: a background
 /// render wakes it, and `poll` rebuilds the rows that waited on it.
 fn setup(s: &mut State, wake: rune::Waker) {
-    s.math.set_waker(wake);
+    s.math.set_waker(wake.clone());
+    s.set_image_waker(wake);
 }
 
 /// The shared UI's poll plus the outcomes the SAF picker workers finished.

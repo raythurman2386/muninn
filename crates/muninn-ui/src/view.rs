@@ -8,8 +8,8 @@ use rune::{
     text, text_input,
 };
 use rune_kit::{
-    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, SegmentedMetrics,
-    Select, Switch, TextArea, TextInput,
+    Button, ButtonVariant, Kit, Markdown, MarkdownStyle, MissingImage, SegmentedControl,
+    SegmentedMetrics, Select, Switch, TextArea, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -308,6 +308,7 @@ fn preview_style(k: &Kit, accent: Color) -> MarkdownStyle {
         .heading_margin(4, 16.0, 6.0)
         .link(accent)
         .link_underline(k.alpha(accent, 0.35))
+        .image_margin(16.0, 16.0)
 }
 
 /// Muninn's caption: the kit's `small` role on its 16 pt line, with the line
@@ -7597,7 +7598,8 @@ fn preview(s: &State, k: &Kit) -> El {
     }
     // #294: tags become `tag:` links in Read; `goto_heading` computes its
     // block keys from this same rewritten source (EDT-04).
-    let source = s.vault.preview_note(&s.editor.text, id);
+    let rewritten = s.vault.preview_note(&s.editor.text, id);
+    let (source, pictures) = s.prepare_preview_images(&rewritten, id);
     // EDT-04: top-level heading blocks get stable keys so a deep link can
     // scroll one into view. Offsets are computed against the preview source
     // (link rewriting changes byte lengths), matching `Markdown::block_keys`.
@@ -7616,6 +7618,7 @@ fn preview(s: &State, k: &Kit) -> El {
             source.clone(),
             crate::omarchy::kit_id(s, k.dark),
             rune_kit::math::version(&key),
+            s.image_epoch.get(),
         ),
         move || {
             rune_kit::math::collect(&key, || {
@@ -7628,6 +7631,12 @@ fn preview(s: &State, k: &Kit) -> El {
                     // separates paragraphs.
                     .hard_breaks(true)
                     .selectable(true)
+                    .images({
+                        let pictures = pictures.clone();
+                        move |src| pictures.get(src).cloned()
+                    })
+                    .image_frame(|picture, _| picture.radius(8.0))
+                    .missing_image(MissingImage::Hidden)
                     .on_link_tx(|s: &mut State, url: &str, tx: &mut Tx| s.open_link(url, tx))
                     .link_style(missing_link_style(k))
                     .build(k)
