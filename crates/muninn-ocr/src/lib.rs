@@ -34,7 +34,7 @@ pub use decode::{MAX_DIMENSION, MAX_INPUT_BYTES, MAX_PIXELS, decode_rgb};
 pub use engine::{EngineId, OcrError, OcrLine, OcrOutput, RgbImage, TextReader};
 #[cfg(feature = "ocrs")]
 pub use engines::OcrsReader;
-pub use index::{IndexControl, IndexEvent, IndexJob, run_index};
+pub use index::{IndexControl, IndexEvent, IndexJob, run_index, write_indexed};
 pub use models::{
     MODELS, ModelFile, ModelHealth, WEIGHTS_CREATOR, WEIGHTS_LICENSE, WEIGHTS_LICENSE_NAME,
     WEIGHTS_LICENSE_URL, WEIGHTS_SOURCE, catalog_hashes, check_models, install_model, model_dir,
