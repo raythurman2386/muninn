@@ -19,8 +19,8 @@ Attribution-ShareAlike 4.0 International. Creator: Robert Knight. Source:
 https://github.com/robertknight/ocrs. License:
 https://creativecommons.org/licenses/by-sa/4.0/. The full license text is
 in `crates/muninn-ocr/LICENSE-CC-BY-SA-4.0.txt`. Muninn does not bundle
-or download the weights in this change; a later explicit user action may
-fetch them into the app state home. The ocrs and rten crates are MIT or
+the weights. Settings › Editor shows the same credit beside Download OCR
+models, which fetches them only when you press that button. The ocrs and rten crates are MIT or
 Apache-2.0 and do not relicense the weights.
 
 notes-app-research and Ente informed the OCR design only. No code from

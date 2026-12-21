@@ -1,0 +1,397 @@
+//! Background OCR of image attachments (#M3).
+//!
+//! One worker at a time, like document import: a `std::thread` sends progress
+//! through `mpsc`, and [`crate::poll`] drains it. Bytes come from
+//! [`muninn_core::VaultStore::read_bytes`], never from a raw path walk, so a
+//! later Android SAF vault can use the same planner. The cache stays in the
+//! state home. Locked notes never produce a vault sidecar, and an attachment
+//! that is not referenced by any readable note is skipped while a locked note
+//! is still closed.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use muninn_core::Vault;
+use muninn_i18n::{Key as TextKey, t};
+use muninn_ocr::{
+    AttachmentRef, DerivedCache, IndexControl, IndexEvent, IndexJob, MODELS, ModelHealth,
+    OcrsReader, check_models, install_model, is_image_attachment, model_dir, plan_jobs, sha256_hex,
+};
+
+use crate::State;
+use crate::recovery::vault_id;
+
+/// How often `poll` checks an OCR run in flight.
+pub(crate) const OCR_WAKE: Duration = Duration::from_millis(120);
+
+/// Visible OCR status for settings and the status bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OcrStatus {
+    pub done: usize,
+    pub total: usize,
+    pub running: bool,
+    pub paused: bool,
+    pub message: Option<String>,
+}
+
+/// Download outcome from the model worker.
+pub(crate) enum DownloadMessage {
+    Ok,
+    Failed(String),
+}
+
+impl State {
+    /// Whether OCR work or a model download is in flight.
+    #[must_use]
+    pub fn ocr_busy(&self) -> bool {
+        self.ocr_inbox.is_some() || self.ocr_download.is_some()
+    }
+
+    /// Settings › Editor › Recognize text in images.
+    #[must_use]
+    pub fn recognize_text_in_images(&self) -> bool {
+        self.settings.recognize_text_in_images
+    }
+
+    /// Flip the OCR toggle. Off cancels any run; on starts one when models are ready.
+    pub fn set_recognize_text_in_images(&mut self, on: bool) {
+        if self.settings.recognize_text_in_images == on {
+            return;
+        }
+        self.settings.recognize_text_in_images = on;
+        self.save_settings_soon();
+        if on {
+            self.start_ocr_if_ready();
+        } else {
+            self.cancel_ocr();
+            self.ocr_status = OcrStatus::default();
+        }
+    }
+
+    /// Model folder health for the open state home.
+    #[must_use]
+    pub fn ocr_model_health(&self) -> ModelHealth {
+        check_models(Some(&model_dir(&self.state_home)))
+    }
+
+    /// Start a model download. Only the settings button calls this.
+    pub fn download_ocr_models(&mut self) {
+        if self.ocr_download.is_some() {
+            return;
+        }
+        let dir = model_dir(&self.state_home);
+        let (sender, receiver) = mpsc::channel();
+        self.ocr_download = Some(receiver);
+        self.ocr_status.message = Some(t(TextKey::SettingsOcrDownloading).to_owned());
+        thread::spawn(move || {
+            let message = match download_models(&dir) {
+                Ok(()) => DownloadMessage::Ok,
+                Err(error) => DownloadMessage::Failed(error),
+            };
+            let _ = sender.send(message);
+        });
+    }
+
+    /// Delete this vault's OCR cache.
+    pub fn clear_ocr_cache(&mut self) {
+        self.cancel_ocr();
+        if let Ok(cache) = self.ocr_cache() {
+            let _ = cache.clear();
+        }
+        self.ocr_status = OcrStatus::default();
+        self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
+    }
+
+    /// Drain OCR progress and download results. Called from [`crate::poll`].
+    pub(crate) fn poll_ocr(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(inbox) = self.ocr_download.as_ref() {
+            match inbox.try_recv() {
+                Ok(DownloadMessage::Ok) => {
+                    self.ocr_download = None;
+                    self.ocr_status.message = Some(t(TextKey::SettingsOcrDownloadDone).to_owned());
+                    changed = true;
+                    self.start_ocr_if_ready();
+                }
+                Ok(DownloadMessage::Failed(error)) => {
+                    self.ocr_download = None;
+                    self.ocr_status.message = Some(error);
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ocr_download = None;
+                    changed = true;
+                }
+            }
+        }
+
+        if !self.settings.recognize_text_in_images {
+            if self.ocr_inbox.is_some() {
+                self.cancel_ocr();
+                changed = true;
+            }
+            return changed;
+        }
+
+        if let Some(control) = self.ocr_control.as_ref() {
+            if self.is_typing() {
+                if !control.is_paused() {
+                    control.pause();
+                    self.ocr_status.paused = true;
+                    changed = true;
+                }
+            } else if control.is_paused() {
+                control.resume();
+                self.ocr_status.paused = false;
+                changed = true;
+            }
+        }
+
+        let mut finished = false;
+        if let Some(inbox) = self.ocr_inbox.as_ref() {
+            loop {
+                match inbox.try_recv() {
+                    Ok(IndexEvent::Progress { done, total, .. }) => {
+                        self.ocr_status.done = done;
+                        self.ocr_status.total = total;
+                        self.ocr_status.running = true;
+                        changed = true;
+                    }
+                    Ok(IndexEvent::Paused) => {
+                        self.ocr_status.paused = true;
+                        changed = true;
+                    }
+                    Ok(IndexEvent::Finished { done }) => {
+                        self.ocr_status.done = done;
+                        self.ocr_status.running = false;
+                        self.ocr_status.paused = false;
+                        finished = true;
+                        changed = true;
+                    }
+                    Ok(IndexEvent::Cancelled { done }) => {
+                        self.ocr_status.done = done;
+                        self.ocr_status.running = false;
+                        self.ocr_status.paused = false;
+                        finished = true;
+                        changed = true;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if finished {
+            self.ocr_inbox = None;
+            self.ocr_control = None;
+        } else if self.ocr_inbox.is_none() {
+            self.start_ocr_if_ready();
+        }
+        changed
+    }
+
+    /// Stop the worker. The current item may still finish.
+    pub(crate) fn cancel_ocr(&mut self) {
+        if let Some(control) = self.ocr_control.as_ref() {
+            control.cancel();
+        }
+        self.ocr_inbox = None;
+        self.ocr_control = None;
+        self.ocr_status.running = false;
+        self.ocr_status.paused = false;
+    }
+
+    fn start_ocr_if_ready(&mut self) {
+        if !self.settings.recognize_text_in_images || self.ocr_inbox.is_some() || self.loading() {
+            return;
+        }
+        match self.ocr_model_health() {
+            ModelHealth::Ok => {}
+            other => {
+                self.ocr_status.message = Some(other.describe());
+                return;
+            }
+        }
+        let Ok(cache) = self.ocr_cache() else {
+            return;
+        };
+        let jobs = plan_vault_jobs(&self.vault, &cache);
+        let _ = cache.drop_missing(
+            &self
+                .vault
+                .files()
+                .into_iter()
+                .filter(|file| is_image_attachment(&file.rel))
+                .filter_map(|file| {
+                    let path = self.vault.root.join(&file.rel);
+                    self.vault
+                        .store()
+                        .read_bytes(&path)
+                        .ok()
+                        .map(|bytes| sha256_hex(&bytes))
+                })
+                .collect::<Vec<_>>(),
+        );
+        if jobs.is_empty() {
+            self.ocr_status.running = false;
+            self.ocr_status.total = 0;
+            self.ocr_status.done = 0;
+            return;
+        }
+        let reader = match OcrsReader::from_model_dir(&model_dir(&self.state_home)) {
+            Ok(reader) => reader,
+            Err(error) => {
+                self.ocr_status.message = Some(error.to_string());
+                return;
+            }
+        };
+        let control = IndexControl::new();
+        let (sender, receiver) = mpsc::channel();
+        self.ocr_control = Some(control.clone());
+        self.ocr_inbox = Some(receiver);
+        self.ocr_status.running = true;
+        self.ocr_status.total = jobs.len();
+        self.ocr_status.done = 0;
+        thread::spawn(move || {
+            muninn_ocr::run_index(&reader, &cache, &jobs, &control, &sender);
+        });
+    }
+
+    fn ocr_cache(&self) -> Result<DerivedCache, muninn_ocr::CacheError> {
+        DerivedCache::open(
+            &self.state_home,
+            &vault_id(&self.vault.root),
+            Some(&self.vault.root),
+        )
+    }
+}
+
+/// Image attachments that still need OCR, skipping locked-only files.
+pub(crate) fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
+    let allowed = readable_attachments(vault);
+    let hide_unknown = vault
+        .notes
+        .iter()
+        .any(|note| note.is_locked() && note.readable_source().is_none());
+    let store = vault.store();
+    let mut files = Vec::new();
+    let mut jobs = Vec::new();
+    for file in vault.files() {
+        if !is_image_attachment(&file.rel) {
+            continue;
+        }
+        if hide_unknown && !allowed.contains(&file.rel) && !allowed_by_name(&allowed, &file) {
+            continue;
+        }
+        let path = vault.root.join(&file.rel);
+        let Ok(bytes) = store.read_bytes(&path) else {
+            continue;
+        };
+        files.push((
+            AttachmentRef {
+                rel: file.rel.clone(),
+                sha256: sha256_hex(&bytes),
+            },
+            bytes,
+        ));
+    }
+    let planned = plan_jobs(
+        &files
+            .iter()
+            .map(|(file, _)| file.clone())
+            .collect::<Vec<_>>(),
+        &cache.load_all(),
+        &muninn_ocr::EngineId::new("ocrs", "0.14.0", muninn_ocr::catalog_hashes()),
+    );
+    for plan in planned {
+        if let Some((_, bytes)) = files.iter().find(|(file, _)| file.rel == plan.rel) {
+            jobs.push(IndexJob {
+                rel: plan.rel,
+                bytes: bytes.clone(),
+            });
+        }
+    }
+    jobs
+}
+
+fn readable_attachments(vault: &Vault) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for note in &vault.notes {
+        let Some(source) = note.readable_source() else {
+            continue;
+        };
+        for attachment in vault.attachments(source, note.id) {
+            if let Some(path) = attachment.path
+                && let Ok(rel) = path.strip_prefix(&vault.root)
+            {
+                out.insert(rel.to_string_lossy().replace('\\', "/"));
+            }
+            out.insert(attachment.name);
+        }
+    }
+    out
+}
+
+fn allowed_by_name(allowed: &BTreeSet<String>, file: &muninn_core::VaultFile) -> bool {
+    allowed.contains(&file.rel) || allowed.contains(&file.name)
+}
+
+fn download_models(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|error| error.to_string())?;
+    for model in &MODELS {
+        let bytes = client
+            .get(model.url)
+            .send()
+            .and_then(|response| response.error_for_status())
+            .and_then(|response| response.bytes())
+            .map_err(|error| format!("{}: {error}", model.url))?;
+        install_model(dir, model, &bytes)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use muninn_core::lock;
+    use muninn_core::testing::TempVault;
+
+    #[test]
+    fn a_closed_locked_note_keeps_its_unshared_image_out_of_the_queue() {
+        let envelope = lock("# Secret\n\n![[secret.png]]\n", "pw", "Secret").expect("lock");
+        let vault_dir = TempVault::new(&[
+            ("Secret.md", envelope.as_str()),
+            ("Open.md", "# Open\n\n![[open.png]]\n"),
+        ]);
+        let png = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../muninn-ocr/tests/fixtures/hello.png"),
+        )
+        .expect("fixture");
+        std::fs::write(vault_dir.path().join("secret.png"), &png).expect("secret image");
+        std::fs::write(vault_dir.path().join("open.png"), &png).expect("open image");
+        let vault = Vault::load(vault_dir.path()).expect("open");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-plan-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let cache = DerivedCache::open(&home, "vault", Some(vault_dir.path())).expect("cache");
+        let jobs = plan_vault_jobs(&vault, &cache);
+        let rels: Vec<_> = jobs.iter().map(|job| job.rel.as_str()).collect();
+        assert!(rels.contains(&"open.png"), "{rels:?}");
+        assert!(!rels.contains(&"secret.png"), "{rels:?}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+}

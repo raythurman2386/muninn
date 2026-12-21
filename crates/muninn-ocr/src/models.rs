@@ -143,6 +143,39 @@ pub fn catalog_hashes() -> Vec<String> {
     MODELS.iter().map(|model| model.sha256.to_owned()).collect()
 }
 
+/// Write `bytes` as `model` after checking size and SHA-256.
+///
+/// Used by the settings download action after an explicit user press. Tests
+/// never call a network; they only exercise this check with local bytes.
+///
+/// # Errors
+///
+/// Returns a message when the bytes do not match the catalog or the write
+/// fails. A failed check leaves any previous file untouched.
+pub fn install_model(dir: &Path, model: &ModelFile, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 != model.size {
+        return Err(format!(
+            "{} came back with {} bytes, expected {}.",
+            model.name,
+            bytes.len(),
+            model.size
+        ));
+    }
+    let hash = sha256_hex(bytes);
+    if hash != model.sha256 {
+        return Err(format!("{} came back with the wrong checksum.", model.name));
+    }
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let target = dir.join(model.name);
+    let tmp = dir.join(format!("{}.part", model.name));
+    fs::write(&tmp, bytes).map_err(|error| format!("{}: {error}", tmp.display()))?;
+    fs::rename(&tmp, &target).map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {error}", target.display())
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +209,15 @@ mod tests {
         let dir = temp_dir("size");
         fs::write(dir.join("text-detection.onnx"), b"short").expect("file");
         assert!(matches!(check_models(Some(&dir)), ModelHealth::Corrupt(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_model_rejects_bytes_that_fail_the_checksum() {
+        let dir = temp_dir("install");
+        let error = install_model(&dir, &MODELS[0], b"short").expect_err("bad bytes");
+        assert!(error.contains("text-detection.onnx"));
+        assert!(!dir.join("text-detection.onnx").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
