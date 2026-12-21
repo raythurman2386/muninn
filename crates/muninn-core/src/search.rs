@@ -141,9 +141,8 @@ impl Vault {
             for attachment in self.attachments(source, note.id) {
                 refs.names.insert(attachment.name.clone());
                 if let Some(path) = attachment.path.as_ref()
-                    && let Ok(rel) = path.strip_prefix(&self.root)
+                    && let Some(rel) = rel_under_root(&self.root, path)
                 {
-                    let rel = rel.to_string_lossy().replace('\\', "/");
                     refs.paths.insert(rel.clone());
                     refs.notes.entry(rel).or_insert(note.id);
                 }
@@ -173,6 +172,16 @@ impl ReadableAttachments {
                 .and_then(|name| self.by_name.get(name).copied())
         })
     }
+}
+
+/// Vault-relative path of `path`. The attachment path is canonical, and on
+/// macOS the vault root often is not (`/var` vs `/private/var`).
+fn rel_under_root(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    path.strip_prefix(&root)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
 }
 
 fn snippet_around(text: &str, query: &str) -> String {
