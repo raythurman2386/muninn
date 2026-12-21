@@ -319,6 +319,17 @@ fn phone_focus_mode_keeps_a_touch_palette_entry_that_dismisses_back_to_focus() {
         assert!(rt.find("focus-palette").is_some());
         assert!(rt.find("focus-exit").is_some());
         assert!(rt.find("editor").is_some(), "the note is still editable");
+        assert!(
+            rt.state.editor.focused,
+            "dismissal returns the keyboard to Write at {size:?}"
+        );
+        let before = rt.state.editor.text.clone();
+        rt.key(text("Q"));
+        frames(&mut rt, 1);
+        assert_ne!(
+            rt.state.editor.text, before,
+            "typing reaches the note after dismissal at {size:?}"
+        );
 
         // The exit chip still leaves Focus and restores the phone shell.
         tap(&mut rt, "focus-exit");

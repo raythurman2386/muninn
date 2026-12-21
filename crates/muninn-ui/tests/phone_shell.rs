@@ -808,6 +808,68 @@ fn vault_index_opens_from_the_phone_palette_with_touch_rows() {
 }
 
 #[test]
+fn phone_palette_dismissal_returns_the_keyboard_to_write() {
+    let (_vault, mut rt) = runtime((390.0, 780.0));
+    let assert_editor_takes_typing = |rt: &mut Runtime<State>, label: &str| {
+        assert!(rt.state.editor.focused, "the editor regains focus {label}");
+        let before = rt.state.editor.text.clone();
+        rt.key(KeyEvent {
+            key: Key::Text("Q".to_owned()),
+            mods: Mods::default(),
+        });
+        for _ in 0..2 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_ne!(
+            rt.state.editor.text, before,
+            "typing still reaches the note {label}"
+        );
+    };
+
+    // A touch outside the palette card.
+    click(&mut rt, "phone-palette");
+    assert!(rt.state.palette_open());
+    rt.pointer_down(4.0, 4.0);
+    rt.pointer_up(4.0, 4.0);
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.palette_open(), "outside touch closes the palette");
+    assert_editor_takes_typing(&mut rt, "after an outside touch");
+
+    // Escape on the palette input.
+    click(&mut rt, "phone-palette");
+    assert!(rt.state.palette_open());
+    key_and_settle(
+        &mut rt,
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        },
+    );
+    assert!(!rt.state.palette_open(), "Escape closes the palette");
+    assert_editor_takes_typing(&mut rt, "after Escape");
+
+    // Read (Preview) mode has no Write editor to hand the keyboard back to.
+    rt.update(|s, _| s.set_mode(Mode::Preview));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    click(&mut rt, "phone-palette");
+    assert!(rt.state.palette_open());
+    rt.pointer_down(4.0, 4.0);
+    rt.pointer_up(4.0, 4.0);
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.palette_open());
+    assert!(
+        !rt.state.editor.focused,
+        "dismissing over Read does not force editor focus"
+    );
+}
+
+#[test]
 fn phone_bottom_bar_has_five_readable_destinations_at_320() {
     let (_vault, rt) = runtime((320.0, 700.0));
     let modes = [

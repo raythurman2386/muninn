@@ -6654,7 +6654,7 @@ fn topbar(s: &State, k: &Kit) -> El {
                 "phone-palette",
                 t(TextKey::PaletteTitle),
                 &ic::MAGNIFYING_GLASS,
-                |s: &mut State| s.open_palette(),
+                |s: &mut State| s.open_palette_from_chrome(),
             ));
         let mut modes = row()
             .w_full()
@@ -6729,7 +6729,7 @@ fn topbar(s: &State, k: &Kit) -> El {
             "phone-palette",
             t(TextKey::PaletteTitle),
             &ic::MAGNIFYING_GLASS,
-            |s: &mut State| s.open_palette(),
+            |s: &mut State| s.open_palette_from_chrome(),
         ));
         if s.mode.is_note_mode() {
             bar = bar.child(compact_icon_button(
@@ -6948,7 +6948,7 @@ fn focus_palette_chip(k: &Kit) -> El {
     .focus_ring(2.0, 1.0, k.c.text_accent)
     .press_on_return()
     .transition(Transition::opacity())
-    .on_press(|s: &mut State| s.open_palette())
+    .on_press(|s: &mut State| s.open_palette_from_chrome())
 }
 
 fn focus_exit_chip(k: &Kit, touch: bool) -> El {
