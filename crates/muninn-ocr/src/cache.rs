@@ -131,9 +131,10 @@ impl DerivedCache {
         vault_id: &str,
         vault_root: Option<&Path>,
     ) -> Result<Self, CacheError> {
-        let root = cache_dir(state_home, vault_id)?;
+        let planned = cache_dir(state_home, vault_id)?;
+        let root = resolve_fs(&planned);
         if let Some(vault_root) = vault_root
-            && is_inside(&root, vault_root)
+            && is_inside(&root, &resolve_fs(vault_root))
         {
             return Err(CacheError::InsideVault);
         }
@@ -264,16 +265,41 @@ fn valid_vault_id(vault_id: &str) -> bool {
         && !vault_id.contains('/')
         && !vault_id.contains('\\')
         && !vault_id.contains('\0')
+        && !vault_id.contains(':')
 }
 
+/// True when `path` is `root` or a descendant. Both arguments are already
+/// resolved to comparable filesystem locations.
 fn is_inside(path: &Path, root: &Path) -> bool {
-    let path = normalize(path);
-    let root = normalize(root);
-    path == root || path.starts_with(&root)
+    path == root || path.starts_with(root)
 }
 
-fn normalize(path: &Path) -> PathBuf {
-    path.components().collect()
+/// Absolute filesystem location of `path`, following symlinks through the
+/// nearest existing ancestor so a not-yet-created cache directory still
+/// resolves.
+fn resolve_fs(path: &Path) -> PathBuf {
+    let mut pending = Vec::new();
+    let mut cursor = path.to_path_buf();
+    loop {
+        if cursor.exists() {
+            let mut resolved = fs::canonicalize(&cursor).unwrap_or(cursor);
+            for name in pending.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+        let Some(name) = cursor.file_name().map(|name| name.to_os_string()) else {
+            break;
+        };
+        pending.push(name);
+        if !cursor.pop() {
+            break;
+        }
+    }
+    match std::env::current_dir() {
+        Ok(cwd) if path.is_relative() => cwd.join(path),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -360,6 +386,7 @@ mod tests {
         assert_eq!(dir, PathBuf::from("/state/muninn/index/vault-a/ocr"));
         assert!(cache_dir(home, "../vault").is_err());
         assert!(cache_dir(home, "a/b").is_err());
+        assert!(cache_dir(home, "D:cache").is_err());
     }
 
     #[test]
@@ -368,6 +395,19 @@ mod tests {
         let err = DerivedCache::open(&vault, "v1", Some(&vault)).expect_err("inside vault");
         assert!(matches!(err, CacheError::InsideVault));
         let _ = fs::remove_dir_all(&vault);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_refuses_a_symlink_that_resolves_inside_the_vault() {
+        let base = temp_home("symlink-base");
+        let vault = base.join("vault");
+        fs::create_dir(&vault).expect("vault");
+        let link = base.join("state-link");
+        std::os::unix::fs::symlink(&vault, &link).expect("symlink");
+        let err = DerivedCache::open(&link, "v1", Some(&vault)).expect_err("symlink into vault");
+        assert!(matches!(err, CacheError::InsideVault));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
