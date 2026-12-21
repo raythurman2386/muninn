@@ -1649,7 +1649,7 @@ impl State {
             #[cfg(feature = "ocr")]
             ocr_search_ready: false,
             #[cfg(feature = "ocr")]
-            ocr_power_limited: false,
+            ocr_power_limited: crate::ocr_index::ocr_power_limited_default(),
             #[cfg(feature = "ocr")]
             ocr_charging: true,
             #[cfg(feature = "ocr")]

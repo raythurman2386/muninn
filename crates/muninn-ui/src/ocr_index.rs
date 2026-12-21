@@ -49,9 +49,30 @@ pub fn ocr_may_run(limited: bool, charging: bool, percent: u8, on_demand: bool) 
 ///
 /// The Android host calls this from its poll. Desktop never limits OCR this way.
 pub fn set_ocr_power(state: &mut State, limited: bool, charging: bool, percent: u8) {
+    let was_allowed = ocr_may_run(
+        state.ocr_power_limited,
+        state.ocr_charging,
+        state.ocr_battery_percent,
+        state.ocr_on_demand,
+    );
     state.ocr_power_limited = limited;
     state.ocr_charging = charging;
     state.ocr_battery_percent = percent.min(100);
+    let now_allowed = ocr_may_run(
+        state.ocr_power_limited,
+        state.ocr_charging,
+        state.ocr_battery_percent,
+        state.ocr_on_demand,
+    );
+    if !was_allowed && now_allowed {
+        state.request_ocr_plan();
+    }
+}
+
+/// Android starts limited until Kotlin reports a battery state. Desktop does not.
+#[must_use]
+pub fn ocr_power_limited_default() -> bool {
+    cfg!(target_os = "android")
 }
 
 /// How long OCR waits after the last edit before the next image.
@@ -220,6 +241,7 @@ impl State {
 
         if !self.settings.recognize_text_in_images {
             self.ocr_plan_requested = false;
+            self.ocr_on_demand = false;
             if self.ocr_inbox.is_some() {
                 self.cancel_ocr();
                 changed = true;
@@ -323,6 +345,7 @@ impl State {
         self.ocr_control = None;
         self.ocr_status.running = false;
         self.ocr_status.paused = false;
+        self.ocr_on_demand = false;
     }
 
     /// Run the current OCR queue even when the phone is on battery.
@@ -343,7 +366,12 @@ impl State {
     }
 
     fn start_ocr_if_ready(&mut self) {
-        if !self.settings.recognize_text_in_images || self.ocr_inbox.is_some() || self.loading() {
+        if !self.settings.recognize_text_in_images {
+            self.ocr_on_demand = false;
+            self.ocr_plan_requested = false;
+            return;
+        }
+        if self.ocr_inbox.is_some() || self.loading() {
             self.ocr_plan_requested = true;
             return;
         }
@@ -353,6 +381,7 @@ impl State {
             self.ocr_battery_percent,
             self.ocr_on_demand,
         ) {
+            self.ocr_plan_requested = true;
             self.ocr_status.paused = true;
             self.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
             return;
@@ -360,11 +389,13 @@ impl State {
         match self.ocr_model_health() {
             ModelHealth::Ok => {}
             other => {
+                self.ocr_on_demand = false;
                 self.ocr_status.message = Some(other.describe());
                 return;
             }
         }
         let Ok(cache) = self.ocr_cache() else {
+            self.ocr_on_demand = false;
             return;
         };
         let rels = candidate_rels(&self.vault);
@@ -826,6 +857,51 @@ mod tests {
         state.now = 12.0;
         state.poll_ocr();
         assert!(!control.is_paused());
+    }
+
+    fn battery_state() -> crate::State {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        state.settings.recognize_text_in_images = true;
+        set_ocr_power(&mut state, true, false, 10);
+        state.ocr_plan_requested = false;
+        state.ocr_on_demand = false;
+        state
+    }
+
+    #[test]
+    fn recognize_now_does_not_keep_the_battery_gate_open() {
+        let mut state = battery_state();
+        state.recognize_ocr_now();
+        state.set_recognize_text_in_images(false);
+        state.set_recognize_text_in_images(true);
+        set_ocr_power(&mut state, true, false, 10);
+        assert!(!state.ocr_on_demand);
+        assert!(state.ocr_waiting_for_power());
+        state.recognize_ocr_now();
+        state.cancel_ocr();
+        assert!(!state.ocr_on_demand);
+        assert!(state.ocr_waiting_for_power());
+    }
+
+    #[test]
+    fn a_plan_made_on_battery_starts_after_charging_resumes() {
+        let mut state = battery_state();
+        state.request_ocr_plan();
+        state.poll_ocr();
+        assert!(state.ocr_plan_requested);
+        assert!(state.ocr_waiting_for_power());
+        set_ocr_power(&mut state, true, true, 50);
+        assert!(state.ocr_plan_requested);
+        assert!(!state.ocr_waiting_for_power());
+    }
+
+    #[test]
+    fn android_without_a_power_report_stays_limited() {
+        assert_eq!(ocr_power_limited_default(), cfg!(target_os = "android"));
+        assert!(!ocr_may_run(true, false, 100, false));
     }
 
     #[test]

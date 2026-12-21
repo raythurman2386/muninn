@@ -19,7 +19,6 @@ object MuninnPower {
     /** Start watching battery changes and report the current state. */
     fun install(context: Context) {
         if (!watching) {
-            watching = true
             val app = context.applicationContext
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_BATTERY_CHANGED)
@@ -31,10 +30,15 @@ object MuninnPower {
                     report(context)
                 }
             }
-            if (Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                app.registerReceiver(receiver, filter)
+            val registered = runCatching {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    app.registerReceiver(receiver, filter)
+                }
+            }
+            if (registered.isSuccess) {
+                watching = true
             }
         }
         report(context)
