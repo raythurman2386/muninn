@@ -89,10 +89,9 @@ impl Vault {
         out
     }
 
-    /// DES-02: the reader source. Attachment embeds (`![[pic.png]]`) become a
-    /// filename-and-size placeholder before the ordinary wikilink rewrite runs,
-    /// because Rune's Markdown view has no image pipeline and would otherwise
-    /// paint them as faint missing note links.
+    /// DES-02: the reader source. Image embeds (`![[pic.png]]`) become Markdown
+    /// images the reader draws inline. Other attachment embeds become a
+    /// filename-and-size placeholder before the ordinary wikilink rewrite runs.
     #[must_use]
     pub fn preview_with_attachments(&self, source: &str, current: usize) -> String {
         let source = self.rewrite_attachments(source, current);
@@ -235,7 +234,12 @@ impl Vault {
                 .as_deref()
                 .and_then(|path| self.store.metadata(path).ok())
                 .map(|meta| meta.len);
-            attachment_placeholder(&link, size, &mut out);
+            let name = attachment_name(&link.target).unwrap_or(&link.target);
+            if is_inline_image(name) {
+                inline_image(&link, name, &mut out);
+            } else {
+                attachment_placeholder(&link, size, &mut out);
+            }
             last = link.end;
         }
         out.push_str(&source[last..]);
@@ -299,6 +303,29 @@ fn attachment_name(target: &str) -> Option<&str> {
 pub(crate) fn is_board_name(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(crate::BOARD_EXTENSION))
+}
+
+/// Image extensions the reader draws inline.
+#[must_use]
+pub fn is_inline_image(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
+        )
+    })
+}
+
+/// An image embed becomes a Markdown image the reader can draw. The
+/// destination is `attachment:` plus the target as written, so a missing file
+/// still names the image instead of becoming a note link.
+fn inline_image(link: &WikiLink, name: &str, out: &mut String) {
+    let alt = link.alias.as_deref().unwrap_or(name);
+    out.push_str("![");
+    escape_label(alt, out);
+    out.push_str("](<attachment:");
+    out.push_str(&link.target);
+    out.push_str(">)");
 }
 
 /// A reader-visible placeholder for an attachment embed. Rune has no image
@@ -435,12 +462,22 @@ mod tests {
 
     #[test]
     fn attachment_embeds_render_a_placeholder_not_a_missing_link() {
-        let tmp = TempVault::new(&[("Home.md", "![[pic.png]] and ![[assets/shot.jpg|A shot]]\n")]);
+        let tmp = TempVault::new(&[
+            (
+                "Home.md",
+                "![[pic.png]] and ![[assets/shot.jpg|A shot]] and ![[notes.pdf]]\n",
+            ),
+            ("notes.pdf", "pdf"),
+        ]);
         let v = tmp.load();
         let home = v.resolve("Home").unwrap();
         let out = v.preview_with_attachments(&v.note(home).source, home);
-        assert!(out.contains("`pic.png` (attachment)"), "{out}");
-        assert!(out.contains("`shot.jpg` (attachment — A shot)"), "{out}");
+        assert!(out.contains("![pic.png](<attachment:pic.png>)"), "{out}");
+        assert!(
+            out.contains("![A shot](<attachment:assets/shot.jpg>)"),
+            "{out}"
+        );
+        assert!(out.contains("`notes.pdf` (attachment)"), "{out}");
         assert!(!out.contains("missing:pic.png"), "{out}");
         assert!(!out.contains("![[pic.png]]"), "{out}");
         // A plain (non-embed) attachment link and a ![[Note]] embed are not
@@ -526,7 +563,7 @@ mod preview_note_tests {
         assert!(out.contains("[Target](<note:Target#Part>)"), "{out}");
         assert!(!out.contains("tag:Part"), "{out}");
         assert!(out.contains("[#alpha](<tag:alpha>)"), "{out}");
-        assert!(out.contains("`pic.png` (attachment)"), "{out}");
+        assert!(out.contains("![pic.png](<attachment:pic.png>)"), "{out}");
 
         // The Kanban card path keeps its own tag chips: no double link.
         let card = "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] Ship #release\n";

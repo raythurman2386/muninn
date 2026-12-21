@@ -1251,6 +1251,8 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::ImportOcrProgress => "Reading scanned pages…",
         Key::ImportOcrCancelled => "Import cancelled.",
+        Key::PreviewImageMissing => "Missing image",
+        Key::PreviewImageBroken => "Broken image",
         Key::ErrorSaveNoteBeforeImport => "Save or resolve the current note before importing",
         Key::SearchOpenImageResult => "Open image result",
     }

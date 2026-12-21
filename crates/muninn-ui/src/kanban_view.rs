@@ -82,7 +82,7 @@ use muninn_i18n::{
     not_saved, t,
 };
 use rune::{Drag, El, Key, KeyEvent, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
+use rune_kit::{Kit, Markdown, MarkdownStyle, MissingImage, TextArea};
 use rune_theme_opencode::icons as ic;
 
 use crate::board_view::{BoardStatus, placeholder, unsaved_label};
@@ -1809,7 +1809,11 @@ fn card_view(
     // Wikilinks open the note. A note embed stays a link: the spec allows
     // `![[Note]]` in a card and does not say to inline the note. An attachment
     // embed keeps the reader's filename placeholder.
-    let source = card_markdown(&s.vault, when.note, &display_text);
+    let rewritten = card_markdown(&s.vault, when.note, &display_text);
+    let (source, pictures) = match when.note {
+        Some(id) => s.prepare_preview_images(&rewritten, id),
+        None => (rewritten, std::collections::HashMap::new()),
+    };
     let first = display_text.lines().next().unwrap_or_default().to_owned();
     let mark = card_checkbox(k, i, j, done, &first, s.touch_chrome());
     let selected = s.kanban_selected == Some((i, j));
@@ -1897,6 +1901,12 @@ fn card_view(
                 .min_w(0.0)
                 .child(
                     Markdown::new(source)
+                        .images({
+                            let pictures = pictures.clone();
+                            move |src| pictures.get(src).cloned()
+                        })
+                        .image_frame(|picture, _| picture.radius(8.0))
+                        .missing_image(MissingImage::Hidden)
                         .style(MarkdownStyle::from_kit(k).link(k.c.text_accent))
                         .link_style(crate::view::missing_link_style(k))
                         // #72: every card link says where it goes.
