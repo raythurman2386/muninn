@@ -1,48 +1,35 @@
+version: 3
 language: en-US
 
 reviews:
-  profile: chill
-  high_level_summary: true
-  review_status: true
-  review_details: false
-  collapse_walkthrough: true
-  sequence_diagrams: false
-  estimate_code_review_effort: false
-  related_prs: false
-  poem: false
-  in_progress_fortune: false
-  enable_prompt_for_ai_agents: true
-  path_filters:
-    - "!target/**"
-    - "!vendor/**"
-    - "!Cargo.lock"
-    - "!site/package-lock.json"
-    - "!site/src/data/github-release-snapshot.json"
-  path_instructions:
-    - path: "crates/muninn-ui/**"
-      instructions: |
-        Shared UI serves desktop, Android and web. Preserve desktop pointer chrome,
-        the 48 dp touch-target floor, safe-area/IME layout, and fixed reading
-        widths and shell geometry. Behavior changes need headless runtime tests in
-        crates/muninn-ui/tests. Do not treat device-only checks as verified without
-        evidence.
-    - path: "crates/muninn-android/**"
-      instructions: |
-        Android is a native Rune host; keep Kotlin/Rust JNI contracts in sync.
-        Never log tokens or plaintext keys. Device verification items in
-        docs/android.md are manual gates unless evidence is present.
-    - path: "crates/muninn-core/**"
-      instructions: |
-        Vault, note, Kanban and Excalidraw formats are compatibility contracts.
-        Flag changes that can silently alter user files, links, atomic writes,
-        trash, sync recovery or per-note encryption.
-    - path: "crates/muninn-sync/**"
-      instructions: |
-        Credentials and tokens must never appear in logs, errors or settings.
-        Sync failures must fail closed without deleting local or remote notes.
-    - path: "CHANGELOG.md"
-      instructions: |
-        User-visible changes belong under ## [Unreleased] in Keep a Changelog style.
+  behavior:
+    profile: chill
+    path_filters:
+      - "!target/**"
+      - "!vendor/**"
+      - "!Cargo.lock"
+      - "!site/package-lock.json"
+      - "!site/src/data/github-release-snapshot.json"
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - files: "CONTRIBUTING.md, docs/a11y-checklist.md"
+          applyTo: "**/*"
+    status:
+      progress_updates: true
+      fail_on_error: false
+  output:
+    review_info: true
+    review_details: false
+    agent_fixes: true
+    summary:
+      placement: description
+    walkthrough:
+      collapse: true
+      review_status: true
+      changed_files_summary: true
+      related_issues: true
+      related_prs: false
   tools:
     clippy:
       enabled: true
@@ -50,10 +37,3 @@ reviews:
       enabled: true
     zizmor:
       enabled: true
-
-knowledge_base:
-  code_guidelines:
-    enabled: true
-    filePatterns:
-      - files: "CONTRIBUTING.md, docs/a11y-checklist.md"
-        applyTo: "**/*"
