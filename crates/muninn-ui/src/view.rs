@@ -6865,22 +6865,24 @@ fn sidebar_toggle(s: &State, k: &Kit) -> El {
         )
 }
 
-/// The shared glyph frame for the Focus-mode chips (enter/leave, and the
-/// touch palette entry): a named, role=button bordered icon target.
-fn focus_icon_chip(
-    k: &Kit,
+/// Styling and labelling for [`focus_icon_chip`].
+struct FocusIconChip<'a> {
     key: &'static str,
-    label: &str,
-    help: &str,
+    label: &'a str,
+    help: &'a str,
     glyph: &'static rune::Icon,
     border: Color,
     color: Color,
     touch: bool,
-) -> El {
-    chrome_icon_button(k, key, border, touch)
-        .label(label)
-        .help(help)
-        .child(icon(glyph, 14.0).color(color))
+}
+
+/// The shared glyph frame for the Focus-mode chips (enter/leave, and the
+/// touch palette entry): a named, role=button bordered icon target.
+fn focus_icon_chip(k: &Kit, chip: FocusIconChip<'_>) -> El {
+    chrome_icon_button(k, chip.key, chip.border, chip.touch)
+        .label(chip.label)
+        .help(chip.help)
+        .child(icon(chip.glyph, 14.0).color(chip.color))
 }
 
 /// #112: enter or leave Focus mode (also ⇧⌘F, and the palette's action).
@@ -6895,13 +6897,15 @@ fn focus_toggle(s: &State, k: &Kit) -> El {
     };
     focus_icon_chip(
         k,
-        "focus-toggle",
-        chips.0,
-        &focus_help(crate::focus::FOCUS_CHORD),
-        &FOCUS_EXPAND,
-        k.c.border_muted,
-        chips.1,
-        s.touch_chrome(),
+        FocusIconChip {
+            key: "focus-toggle",
+            label: chips.0,
+            help: &focus_help(crate::focus::FOCUS_CHORD),
+            glyph: &FOCUS_EXPAND,
+            border: k.c.border_muted,
+            color: chips.1,
+            touch: s.touch_chrome(),
+        },
     )
     .on_press_tx(|s: &mut State, tx: &mut Tx| {
         s.toggle_focus_mode();
@@ -6934,13 +6938,15 @@ fn focus_palette_chip(k: &Kit) -> El {
     let label = t(TextKey::PaletteTitle);
     focus_icon_chip(
         k,
-        "focus-palette",
-        label,
-        label,
-        &ic::MAGNIFYING_GLASS,
-        k.alpha(k.c.border_muted, 0.7),
-        k.c.text_faint,
-        true,
+        FocusIconChip {
+            key: "focus-palette",
+            label,
+            help: label,
+            glyph: &ic::MAGNIFYING_GLASS,
+            border: k.alpha(k.c.border_muted, 0.7),
+            color: k.c.text_faint,
+            touch: true,
+        },
     )
     .radius(999.0)
     .fill(k.alpha(k.c.bg_base, 0.72))
@@ -6954,13 +6960,15 @@ fn focus_palette_chip(k: &Kit) -> El {
 fn focus_exit_chip(k: &Kit, touch: bool) -> El {
     focus_icon_chip(
         k,
-        "focus-exit",
-        t(TextKey::FocusExit),
-        &focus_exit_help(crate::focus::FOCUS_CHORD),
-        &FOCUS_EXPAND,
-        k.alpha(k.c.border_muted, 0.7),
-        k.c.text_faint,
-        touch,
+        FocusIconChip {
+            key: "focus-exit",
+            label: t(TextKey::FocusExit),
+            help: &focus_exit_help(crate::focus::FOCUS_CHORD),
+            glyph: &FOCUS_EXPAND,
+            border: k.alpha(k.c.border_muted, 0.7),
+            color: k.c.text_faint,
+            touch,
+        },
     )
     .radius(999.0)
     .fill(k.alpha(k.c.bg_base, 0.72))
