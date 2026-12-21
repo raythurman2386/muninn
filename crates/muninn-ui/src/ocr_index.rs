@@ -715,6 +715,14 @@ fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
     jobs
 }
 
+fn rel_under_root(root: &Path, path: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    path.strip_prefix(&root)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+}
+
 fn readable_paths(vault: &Vault) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for note in &vault.notes {
@@ -723,9 +731,9 @@ fn readable_paths(vault: &Vault) -> BTreeSet<String> {
         };
         for attachment in vault.attachments(source, note.id) {
             if let Some(path) = attachment.path
-                && let Ok(rel) = path.strip_prefix(&vault.root)
+                && let Some(rel) = rel_under_root(&vault.root, &path)
             {
-                out.insert(rel.to_string_lossy().replace('\\', "/"));
+                out.insert(rel);
             }
         }
     }
