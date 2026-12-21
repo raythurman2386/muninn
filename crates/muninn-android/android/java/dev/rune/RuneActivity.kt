@@ -126,6 +126,10 @@ open class RuneActivity : Activity() {
         // reach Play services; the bridge itself keeps only a weak reference.
         runCatching { MuninnAuthorization.install(this) }
         runeView = RuneView(this, nativeLibraryName())
+        // Muninn patch (#512): forward the OS font scale to the shared view
+        // before the first frame. Installing after RuneView guarantees the
+        // native library is loaded; a missing bridge stays a caught failure.
+        runCatching { MuninnTextScale.install(this) }
         // Stage 4b: remember the application context and hand the SAF tree
         // wrapper to the Rust bridge. Stage 4c (#471): also give it a way to
         // start `ACTION_OPEN_DOCUMENT_TREE`, so Settings › Vaults can open a
@@ -186,6 +190,14 @@ open class RuneActivity : Activity() {
             runeViewOrNull()?.onDarkModeChanged(dark)
         }
         applySystemBarAppearance(dark)
+        // Muninn patch (#512): the manifest handles fontScale changes in
+        // place. Update the shared view's override and ask Rune for a frame so
+        // typography and memoized chrome rebuild with the new scale.
+        runCatching {
+            if (MuninnTextScale.update(newConfig)) {
+                runeViewOrNull()?.scheduleFrame()
+            }
+        }
     }
 
     /** Starts a Storage Access Framework picker intent on behalf of [runeView]. */

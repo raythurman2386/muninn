@@ -636,6 +636,7 @@ fn setting_row(
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
                 .center_y()
                 .gap(s.spaced(8.0))
                 .child(
@@ -643,13 +644,16 @@ fn setting_row(
                         .key(format!("kanban-setting-{}-label", entry.key))
                         .font(k.ty.ui_compact)
                         .color(k.c.text_base)
-                        .grow(1.0),
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
                 )
                 .child(
                     text(source)
                         .key(format!("kanban-setting-{}-source", entry.key))
                         .font(crate::view::caption(k))
-                        .color(source_color),
+                        .color(source_color)
+                        .wrap(),
                 ),
         )
         .child(

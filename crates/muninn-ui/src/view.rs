@@ -117,8 +117,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // the fallback. Probe once, before the first string is drawn.
     s.probe_system_locale(cx);
     // 200% system text is honoured through the type scale, clamped so the
-    // chrome cannot overflow its own fixed targets.
-    let text_scale = cx.system_text_scale().clamp(1.0, 2.0);
+    // chrome cannot overflow its own fixed targets. Rune's pinned Android host
+    // does not sample Configuration.fontScale, so the Android JNI bridge
+    // installs a host override; desktop, iOS, web and headless runs leave it
+    // unset and keep Rune's own value.
+    let text_scale = crate::system_text_scale::effective(cx.system_text_scale()).clamp(1.0, 2.0);
     s.system_text_scale.set(text_scale);
     let (window_width, window_height) = cx.window_size();
     // Pass-1 viewport from Rune, not the old post-draw report: the compact
@@ -922,14 +925,22 @@ fn folder_slug(folder: &str) -> String {
 /// subtitle), Comfortable keeps the two-line 48 pt row, and Spacious grows
 /// both the type and the row height. Every choice stays at or above the 48 pt
 /// touch floor; the desktop sidebar keeps today's row layout at every density.
+///
+/// OS text scaling (#512) grows the row with its title and subtitle instead of
+/// letting both lines spill into their neighbours at 200 percent.
 fn note_row_density(s: &State, k: &Kit, duplicate: bool) -> (f32, TextStyle, bool) {
+    let scaled_height = |base: f32| (base * text_scale(k).clamp(1.0, 2.0)).max(48.0);
     if !s.compact() {
-        return (48.0, k.ty.ui_medium, true);
+        return (scaled_height(48.0), k.ty.ui_medium, true);
     }
     match s.density() {
-        Density::Compact => (48.0, k.ty.text_xsmall_medium, duplicate),
-        Density::Comfortable => (48.0, k.ty.ui_medium, true),
-        Density::Spacious => (s.density().spacing(48.0), k.ty.body_medium, true),
+        Density::Compact => (scaled_height(48.0), k.ty.text_xsmall_medium, duplicate),
+        Density::Comfortable => (scaled_height(48.0), k.ty.ui_medium, true),
+        Density::Spacious => (
+            scaled_height(s.density().spacing(48.0)),
+            k.ty.body_medium,
+            true,
+        ),
     }
 }
 
@@ -5218,12 +5229,14 @@ fn palette_layer(s: &State, k: &Kit) -> El {
     let available_h = (s.window_height.get() - safe[0] - bottom - v_margin * 2.0).max(0.0);
     // Search row (52) + divider (1) + footer (34). In a short landscape window
     // with the IME open, keep at least one result row visible and drop the
-    // footer so the card never clips the result list away.
+    // footer so the card never clips the result list away; the footer also
+    // drops when its count + hint cannot fit the card width at the current
+    // scale (for example a phone at 200% system text).
+    let items = s.palette_items();
     let footer_h = 34.0;
-    let show_footer = available_h >= 52.0 + 1.0 + footer_h + 48.0;
+    let show_footer = palette_footer_fits(s, k, safe, margin, footer_h, available_h, items.len());
     let palette_chrome_h = 52.0 + 1.0 + if show_footer { footer_h } else { 0.0 };
     let results_max_h = (available_h - palette_chrome_h).clamp(0.0, 360.0);
-    let items = s.palette_items();
     let selected = s.palette_selected();
     let mut rows = col()
         .key("palette-items")
@@ -5387,6 +5400,33 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .center()
                 .child(card),
         )
+}
+
+/// Whether the command-palette footer has room: enough height for the search
+/// row, one result row and the footer, and enough card width for its results
+/// count plus keyboard hint at the current text scale. The footer is
+/// non-action chrome; omitting it keeps the result rows readable instead of
+/// drawing clipped copy on a narrow 200% phone layout.
+fn palette_footer_fits(
+    s: &State,
+    k: &Kit,
+    safe: [f32; 4],
+    margin: f32,
+    footer_h: f32,
+    available_h: f32,
+    items: usize,
+) -> bool {
+    if available_h < 52.0 + 1.0 + footer_h + 48.0 {
+        return false;
+    }
+    let footer_style = caption(k);
+    let card_w = (s.window_width.get() - safe[3] - safe[1] - margin * 2.0).clamp(0.0, 560.0);
+    let inner_w = (card_w - s.spaced(14.0) * 2.0 - s.spaced(10.0) * 2.0).max(0.0);
+    let count_text = results(items);
+    let hint_text = t(TextKey::PaletteFooter);
+    let count_w = rune::text::measure(&count_text, &[], footer_style, None).0;
+    let hint_w = rune::text::measure(hint_text, &[], footer_style, None).0;
+    count_w + hint_w <= inner_w
 }
 
 fn palette_section(k: &Kit, title: &str) -> El {

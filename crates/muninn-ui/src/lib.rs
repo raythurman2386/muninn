@@ -68,6 +68,7 @@ pub mod state_home;
 mod sync_session;
 #[cfg(feature = "native")]
 mod sync_ui;
+pub mod system_text_scale;
 #[cfg(test)]
 mod test_support;
 #[cfg(feature = "native")]

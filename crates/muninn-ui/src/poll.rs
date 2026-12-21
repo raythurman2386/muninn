@@ -23,17 +23,21 @@ pub(crate) const SYNC_WAKE: std::time::Duration = std::time::Duration::from_mill
 
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.now = t;
+    // A host-installed system text scale (Android #512) is not one of Rune's
+    // own runtime settings, so Rune does not mark the view dirty when it
+    // changes. Report the difference here; the view applies the new scale and
+    // `pending_change` clears on the next poll.
+    let mut changed = crate::system_text_scale::pending_change(s.system_text_scale.get());
     // A large vault is still scanning: advance one bounded chunk and keep the
     // progress bar moving. Autosave/watch/graph all wait for a real vault, and
     // the status bar has nothing to save while the placeholder is empty.
     if s.loading() {
-        let changed = s.scan_tick();
-        if changed {
+        let scan_changed = s.scan_tick();
+        if scan_changed {
             tx.instant();
         }
-        return changed;
+        return changed || scan_changed;
     }
-    let mut changed = false;
     // The phone's Links sheet belongs to the note it lists. A vanished
     // selection or a window that grew back to the desktop shell must not leave
     // it armed for the next note. The sheet is not drawn in either case, so
