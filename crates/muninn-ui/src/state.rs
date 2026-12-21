@@ -1171,6 +1171,11 @@ pub struct State {
     /// native: OCR.
     #[cfg(feature = "native")]
     pub(crate) ocr_status: crate::ocr_index::OcrStatus,
+    /// Last model-folder check, reused while the catalog files keep the same size and mtime.
+    /// Hashing the ONNX files on every frame stalls the window.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_health: std::cell::RefCell<Option<crate::ocr_index::ModelHealthCache>>,
     /// The optional tray icon ([`crate::tray`]).
     /// native: tray.
     #[cfg(feature = "native")]
@@ -1574,6 +1579,8 @@ impl State {
             ocr_download: None,
             #[cfg(feature = "native")]
             ocr_status: crate::ocr_index::OcrStatus::default(),
+            #[cfg(feature = "native")]
+            ocr_health: std::cell::RefCell::new(None),
             // native: tray and autostart.
             #[cfg(feature = "native")]
             tray: crate::tray::TrayLink::default(),
