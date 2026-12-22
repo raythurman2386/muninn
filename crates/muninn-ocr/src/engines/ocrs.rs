@@ -94,7 +94,7 @@ impl OcrsReader {
             recognition_model: Some(recognition_model),
             ..Default::default()
         })
-        .map_err(|error| OcrError::Failed(error.to_string()))?;
+        .map_err(|error| OcrError::Model(error.to_string()))?;
         Ok(Self {
             engine,
             id: EngineId::new("ocrs", OCRS_ENGINE_VERSION, model_hashes),
@@ -108,6 +108,7 @@ impl TextReader for OcrsReader {
     }
 
     fn read(&self, image: &RgbImage) -> Result<OcrOutput, OcrError> {
+        validate_rgb(image)?;
         let source = ImageSource::from_bytes(&image.pixels, (image.width, image.height))
             .map_err(|error| OcrError::Decode(error.to_string()))?;
         let input = self
@@ -146,6 +147,17 @@ impl TextReader for OcrsReader {
     }
 }
 
+fn validate_rgb(image: &RgbImage) -> Result<(), OcrError> {
+    let expected = (image.width as usize)
+        .checked_mul(image.height as usize)
+        .and_then(|pixels| pixels.checked_mul(3))
+        .ok_or(OcrError::InvalidImage)?;
+    if image.pixels.len() != expected {
+        return Err(OcrError::InvalidImage);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +169,27 @@ mod tests {
             Err(other) => panic!("expected a model error, got {other}"),
             Ok(_) => panic!("bad model bytes must not load"),
         }
+    }
+
+    #[test]
+    fn malformed_rgb_buffers_are_invalid_images() {
+        let short = RgbImage {
+            width: 4,
+            height: 3,
+            pixels: vec![0; 12],
+        };
+        assert_eq!(validate_rgb(&short), Err(OcrError::InvalidImage));
+        let overflow = RgbImage {
+            width: u32::MAX,
+            height: u32::MAX,
+            pixels: Vec::new(),
+        };
+        assert_eq!(validate_rgb(&overflow), Err(OcrError::InvalidImage));
+        let valid = RgbImage {
+            width: 2,
+            height: 2,
+            pixels: vec![0; 12],
+        };
+        assert!(validate_rgb(&valid).is_ok());
     }
 }

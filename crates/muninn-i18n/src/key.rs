@@ -1016,4 +1016,5 @@ keys! {
     ImportNeedsOcrHint => "import.needs_ocr.hint",
     ImportOcrProgress => "import.ocr.progress",
     ImportOcrCancelled => "import.ocr.cancelled",
+    SearchOpenImageResult => "search.open_image_result",
 }

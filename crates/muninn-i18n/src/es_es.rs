@@ -1372,5 +1372,6 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::ImportOcrProgress => "Leyendo páginas escaneadas…",
         Key::ImportOcrCancelled => "Importación cancelada.",
+        Key::SearchOpenImageResult => "Abrir resultado de imagen",
     }
 }
