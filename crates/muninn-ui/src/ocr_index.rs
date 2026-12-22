@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
@@ -417,8 +417,12 @@ fn scan_image_hashes(
             thread::sleep(Duration::from_millis(40));
         }
         let path = root.join(rel);
+        if !path_stays_in_vault(root, &path) {
+            incomplete = true;
+            continue;
+        }
         if let Ok(meta) = store.metadata(&path)
-            && (meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 || !path_stays_in_vault(root, &path))
+            && meta.len > muninn_ocr::MAX_INPUT_BYTES as u64
         {
             incomplete = true;
             continue;
@@ -442,13 +446,38 @@ fn scan_image_hashes(
 }
 
 fn path_stays_in_vault(root: &Path, path: &Path) -> bool {
-    let Ok(root) = std::fs::canonicalize(root) else {
+    // Desktop vaults resolve through the real filesystem so a symlink cannot
+    // leave the tree. An Android SAF root is a synthetic `/android-saf/<hash>`
+    // identity that does not exist on disk, so canonicalize fails; those paths
+    // are checked lexically instead.
+    if let Ok(real_root) = std::fs::canonicalize(root) {
+        let Ok(real_path) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        return real_path == real_root || real_path.starts_with(real_root);
+    }
+    lexical_path_stays_in_vault(root, path)
+}
+
+fn lexical_path_stays_in_vault(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
-    let Ok(path) = std::fs::canonicalize(path) else {
-        return false;
-    };
-    path == root || path.starts_with(&root)
+    let mut depth = 0usize;
+    for component in relative.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// Read each candidate once, hash it once, and OCR only the hashes that are not current.
@@ -769,6 +798,48 @@ mod tests {
         );
         assert!(failed);
         assert_eq!(cache.load_all().len(), 1, "a failed read must not prune");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_synthetic_saf_root_still_plans_and_hashes_its_images() {
+        let root = PathBuf::from("/android-saf/0123456789abcdef");
+        assert!(
+            std::fs::canonicalize(&root).is_err(),
+            "the SAF root must stay off disk"
+        );
+        let store = muninn_core::MemoryStore::new(&root);
+        store.put_file("Home.md", b"# Home\n\n![[pic.png]]\n");
+        store.put_file("pic.png", b"saf-image-bytes");
+        let vault = Vault::open(std::sync::Arc::new(store)).expect("vault");
+        let home = std::env::temp_dir().join(format!("muninn-ocr-saf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let cache = DerivedCache::open(&home, "saf", Some(&vault.root)).expect("cache");
+        let jobs = plan_vault_jobs(&vault, &cache);
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs[0].rel, "pic.png");
+
+        let store = vault.store();
+        let (refs, failed) = scan_image_hashes(
+            store.as_ref(),
+            &vault.root,
+            &["pic.png".to_owned()],
+            &IndexControl::new(),
+        );
+        assert!(!failed);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].rel, "pic.png");
+
+        let escape = vault.root.join("../escape.png");
+        assert!(!path_stays_in_vault(&vault.root, &escape));
+        let (escaped, failed) = scan_image_hashes(
+            store.as_ref(),
+            &vault.root,
+            &["../escape.png".to_owned()],
+            &IndexControl::new(),
+        );
+        assert!(failed);
+        assert!(escaped.is_empty(), "{escaped:?}");
         let _ = std::fs::remove_dir_all(home);
     }
 
