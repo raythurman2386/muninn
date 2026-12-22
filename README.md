@@ -250,6 +250,16 @@ titles, and `2` when the folder cannot be read; it never creates a missing folde
 prints one sorted `referrer -> target` line per wikilink, with unresolved targets prefixed
 `missing:`.
 
+### Optional Blood vault lint
+
+[muninn-vault-lint](https://github.com/raythurman2386/muninn-vault-lint) is an optional,
+read-only companion CLI written in Blood. In addition to broken links and duplicate titles, it
+checks missing heading and block fragments (`[[Note#Heading]]`, `[[Note#^block]]`) and supports
+`--json` reports and `--list-links` output compatible with Muninn. A pinned Linux x86-64 binary
+is published in its [v0.1.0 release](https://github.com/raythurman2386/muninn-vault-lint/releases/tag/v0.1.0).
+See [docs/vault-lint.md](docs/vault-lint.md) for usage and CI details; an optional pinned check
+runs in [`.github/workflows/vault-lint.yml`](.github/workflows/vault-lint.yml).
+
 ## Sync
 
 Settings › **Sync** binds the open vault to one provider, and **Sync Now** is a manual action:
@@ -325,6 +335,7 @@ original name binding until it is renamed back. The
 - [Sync safety](docs/sync-safety.md) — what sync will and will not do with a note.
 - [Kanban format](docs/kanban-format.md) — the frontmatter, lanes, cards, dates and settings
   footer.
+- [Vault lint](docs/vault-lint.md) — optional Blood-built companion CLI and its pinned CI check.
 - [Accessibility checklist](docs/a11y-checklist.md) — a screen-reader pass and what is covered.
 - [Internationalisation](docs/i18n.md) — the catalog seam and the locale packs.
 
