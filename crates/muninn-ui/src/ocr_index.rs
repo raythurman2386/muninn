@@ -9,12 +9,13 @@
 //! is still closed.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use muninn_core::{EntryKind, Vault, VaultStore};
 use muninn_i18n::{Key as TextKey, t};
@@ -48,7 +49,7 @@ pub fn ocr_may_run(limited: bool, charging: bool, percent: u8, on_demand: bool) 
 /// Record the phone's charging state and battery percent.
 ///
 /// The Android host calls this from its poll. Desktop never limits OCR this way.
-pub fn set_ocr_power(state: &mut State, limited: bool, charging: bool, percent: u8) {
+pub fn set_ocr_power(state: &mut State, limited: bool, charging: bool, percent: u8) -> bool {
     let was_allowed = ocr_may_run(
         state.ocr_power_limited,
         state.ocr_charging,
@@ -65,8 +66,10 @@ pub fn set_ocr_power(state: &mut State, limited: bool, charging: bool, percent: 
         state.ocr_on_demand,
     );
     if !was_allowed && now_allowed {
+        state.ocr_search_ready = false;
         state.request_ocr_plan();
     }
+    was_allowed != now_allowed
 }
 
 /// Android starts limited until Kotlin reports a battery state. Desktop does not.
@@ -153,6 +156,8 @@ impl State {
             #[cfg(feature = "native")]
             self.cancel_import();
             self.ocr_status = OcrStatus::default();
+            self.ocr_search_generation = self.ocr_search_generation.wrapping_add(1);
+            self.ocr_refresh = None;
             self.ocr_search.clear();
             self.ocr_hashes.clear();
             self.ocr_search_ready = false;
@@ -206,6 +211,8 @@ impl State {
         self.ocr_inbox = None;
         self.ocr_control = None;
         self.ocr_status = OcrStatus::default();
+        self.ocr_on_demand = false;
+        self.ocr_on_demand_pending = false;
         let result = self.ocr_cache().and_then(|cache| cache.clear());
         // Rebuild the in-memory copy even after a partial delete: otherwise
         // entries already removed from disk keep matching from memory.
@@ -233,6 +240,8 @@ impl State {
     /// hashes even when models are missing, then plan any new OCR work.
     pub(crate) fn note_ocr_images_changed(&mut self) {
         if self.settings.recognize_text_in_images {
+            self.ocr_search_generation = self.ocr_search_generation.wrapping_add(1);
+            self.ocr_refresh = None;
             self.ocr_search_ready = false;
             self.request_ocr_plan();
         }
@@ -263,16 +272,57 @@ impl State {
             }
         }
 
+        if let Some((generation, outcome)) = self
+            .ocr_refresh
+            .as_ref()
+            .map(|(generation, receiver)| (*generation, receiver.try_recv()))
+        {
+            match outcome {
+                Ok(result) => {
+                    self.ocr_refresh = None;
+                    if generation == self.ocr_search_generation
+                        && ocr_may_run(
+                            self.ocr_power_limited,
+                            self.ocr_charging,
+                            self.ocr_battery_percent,
+                            self.ocr_on_demand,
+                        )
+                    {
+                        match result {
+                            OcrRefreshResult::Loaded(snapshot) => {
+                                self.ocr_hashes = snapshot.hashes;
+                                self.ocr_hash_stamp = snapshot.stamps;
+                                self.ocr_search = snapshot.entries;
+                                self.ocr_search_ready = true;
+                            }
+                            OcrRefreshResult::Failed => {
+                                self.ocr_hashes.clear();
+                                self.ocr_hash_stamp.clear();
+                                self.ocr_search.clear();
+                                self.ocr_search_ready = false;
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ocr_refresh = None;
+                }
+            }
+        }
+
         if !self.settings.recognize_text_in_images {
             self.ocr_plan_requested = false;
             self.ocr_on_demand = false;
+            self.ocr_on_demand_pending = false;
             if self.ocr_inbox.is_some() {
                 self.cancel_ocr();
                 changed = true;
             }
             return changed;
         }
-        if !self.ocr_search_ready && !self.loading() {
+        if !self.ocr_search_ready && self.ocr_refresh.is_none() && !self.loading() {
             self.reload_ocr_search();
         }
 
@@ -350,7 +400,8 @@ impl State {
         if finished {
             self.ocr_inbox = None;
             self.ocr_control = None;
-            self.ocr_on_demand = false;
+            self.ocr_on_demand = self.ocr_on_demand_pending && self.ocr_plan_requested;
+            self.ocr_on_demand_pending = false;
         }
         if self.ocr_inbox.is_none() && self.ocr_plan_requested && !self.loading() {
             let power_ok = ocr_may_run(
@@ -392,12 +443,30 @@ impl State {
         self.ocr_status.running = false;
         self.ocr_status.paused = false;
         self.ocr_on_demand = false;
+        self.ocr_on_demand_pending = false;
     }
 
     /// Run the current OCR queue even when the phone is on battery.
+    ///
+    /// When a worker is already active, the press also authorizes the pending
+    /// follow-up plan so images discovered during the run are not stranded.
     pub fn recognize_ocr_now(&mut self) {
         self.ocr_on_demand = true;
+        if self.ocr_inbox.is_some() {
+            self.ocr_on_demand_pending = true;
+        }
         self.start_ocr_if_ready();
+    }
+
+    /// Stop crossing images when the Android host backgrounds the window.
+    ///
+    /// Frame polling stops while paused, so a later unplug cannot reach the
+    /// worker through the scheduler. Pausing at the lifecycle boundary keeps
+    /// at most the current in-progress image finishing in the background.
+    pub fn pause_ocr_for_background(&mut self) {
+        if let Some(control) = self.ocr_control.as_ref() {
+            control.pause();
+        }
     }
 
     /// Whether Android power rules are currently holding OCR back.
@@ -437,12 +506,14 @@ impl State {
             ModelHealth::Ok => {}
             other => {
                 self.ocr_on_demand = false;
+                self.ocr_on_demand_pending = false;
                 self.ocr_status.message = Some(other.describe());
                 return;
             }
         }
         let Ok(cache) = self.ocr_cache() else {
             self.ocr_on_demand = false;
+            self.ocr_on_demand_pending = false;
             return;
         };
         let rels = candidate_rels(&self.vault);
@@ -472,7 +543,19 @@ impl State {
     pub(crate) fn reload_ocr_search(&mut self) {
         self.ocr_search.clear();
         self.ocr_search_ready = false;
+        self.ocr_search_generation = self.ocr_search_generation.wrapping_add(1);
+        self.ocr_refresh = None;
         if !self.settings.recognize_text_in_images {
+            self.ocr_hashes.clear();
+            self.ocr_hash_stamp.clear();
+            return;
+        }
+        if !ocr_may_run(
+            self.ocr_power_limited,
+            self.ocr_charging,
+            self.ocr_battery_percent,
+            self.ocr_on_demand,
+        ) {
             self.ocr_hashes.clear();
             self.ocr_hash_stamp.clear();
             return;
@@ -486,67 +569,52 @@ impl State {
             self.ocr_search_ready = true;
             return;
         }
+        let rels = candidate_rels(&self.vault);
         let store = self.vault.store();
-        let reliable_mtime = store.capabilities().reliable_mtime;
-        let mut live = std::collections::BTreeSet::new();
-        for rel in candidate_rels(&self.vault) {
-            live.insert(rel.clone());
-            let path = self.vault.root.join(&rel);
-            if !path_stays_in_vault(&self.vault.root, &path) {
-                self.ocr_hashes.remove(&rel);
-                self.ocr_hash_stamp.remove(&rel);
-                continue;
-            }
-            let Ok(meta) = store.metadata(&path) else {
-                self.ocr_hashes.remove(&rel);
-                self.ocr_hash_stamp.remove(&rel);
-                continue;
-            };
-            if meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 {
-                self.ocr_hashes.remove(&rel);
-                self.ocr_hash_stamp.remove(&rel);
-                continue;
-            }
-            let stamp = (meta.len, meta.modified);
-            if reliable_mtime
-                && meta.modified.is_some()
-                && self.ocr_hash_stamp.get(&rel) == Some(&stamp)
-                && self.ocr_hashes.contains_key(&rel)
-            {
-                continue;
-            }
-            match store.read_bytes(&path) {
-                Ok(bytes) if bytes.len() <= muninn_ocr::MAX_INPUT_BYTES => {
-                    self.ocr_hashes.insert(rel.clone(), sha256_hex(&bytes));
-                    self.ocr_hash_stamp.insert(rel, stamp);
+        let root = self.vault.root.clone();
+        if store.capabilities().local_path {
+            match build_search_snapshot(
+                store.as_ref(),
+                &root,
+                &rels,
+                &cache,
+                self.ocr_hashes.clone(),
+                self.ocr_hash_stamp.clone(),
+            ) {
+                Some(snapshot) => {
+                    self.ocr_hashes = snapshot.hashes;
+                    self.ocr_hash_stamp = snapshot.stamps;
+                    self.ocr_search = snapshot.entries;
+                    self.ocr_search_ready = true;
                 }
-                _ => {
-                    self.ocr_hashes.remove(&rel);
-                    self.ocr_hash_stamp.remove(&rel);
+                None => {
+                    self.ocr_hashes.clear();
+                    self.ocr_hash_stamp.clear();
                 }
             }
-        }
-        self.ocr_hashes.retain(|rel, _| live.contains(rel));
-        self.ocr_hash_stamp.retain(|rel, _| live.contains(rel));
-        let Ok(entries) = cache.try_load_all() else {
-            return;
-        };
-        for entry in entries {
-            self.ocr_search.push(muninn_core::DerivedAttachment {
-                rel: entry.source_rel,
-                sha256: entry.source_sha256,
-                text: entry.text,
-                lines: entry
-                    .lines
-                    .into_iter()
-                    .map(|line| muninn_core::AttachmentLine {
-                        text: line.text,
-                        quad: line.quad,
-                    })
-                    .collect(),
+        } else {
+            // A SAF provider can stall for an unbounded time. Keep its reads
+            // off the UI thread and publish the snapshot when poll drains it.
+            let generation = self.ocr_search_generation;
+            let (sender, receiver) = mpsc::channel();
+            self.ocr_refresh = Some((generation, receiver));
+            let hashes = self.ocr_hashes.clone();
+            let stamps = self.ocr_hash_stamp.clone();
+            thread::spawn(move || {
+                let result = match build_search_snapshot(
+                    store.as_ref(),
+                    &root,
+                    &rels,
+                    &cache,
+                    hashes,
+                    stamps,
+                ) {
+                    Some(snapshot) => OcrRefreshResult::Loaded(snapshot),
+                    None => OcrRefreshResult::Failed,
+                };
+                let _ = sender.send(result);
             });
         }
-        self.ocr_search_ready = true;
     }
 
     /// Open the note that embeds the hit, or the attachment itself.
@@ -574,6 +642,8 @@ impl State {
         self.cancel_ocr();
         self.ocr_text_hash = None;
         self.ocr_last_input = None;
+        self.ocr_search_generation = self.ocr_search_generation.wrapping_add(1);
+        self.ocr_refresh = None;
         self.ocr_search.clear();
         self.ocr_hashes.clear();
         self.ocr_hash_stamp.clear();
@@ -612,6 +682,93 @@ impl State {
 /// Bytes come from the vault store, so a SAF vault uses the same planner.
 pub fn ocr_plan_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
     plan_vault_jobs(vault, cache)
+}
+
+/// The search index snapshot built off the UI thread for a logical store.
+pub(crate) struct OcrSearchSnapshot {
+    hashes: BTreeMap<String, String>,
+    stamps: BTreeMap<String, (u64, Option<SystemTime>)>,
+    entries: Vec<muninn_core::DerivedAttachment>,
+}
+
+/// Outcome of one background search-hash refresh.
+pub(crate) enum OcrRefreshResult {
+    Loaded(OcrSearchSnapshot),
+    Failed,
+}
+
+fn build_search_snapshot(
+    store: &dyn VaultStore,
+    root: &Path,
+    rels: &[String],
+    cache: &DerivedCache,
+    mut hashes: BTreeMap<String, String>,
+    mut stamps: BTreeMap<String, (u64, Option<SystemTime>)>,
+) -> Option<OcrSearchSnapshot> {
+    let reliable_mtime = store.capabilities().reliable_mtime;
+    let mut live = BTreeSet::new();
+    for rel in rels {
+        live.insert(rel.clone());
+        let path = root.join(rel);
+        if !path_stays_in_vault(root, &path) {
+            hashes.remove(rel);
+            stamps.remove(rel);
+            continue;
+        }
+        let Ok(meta) = store.metadata(&path) else {
+            hashes.remove(rel);
+            stamps.remove(rel);
+            continue;
+        };
+        if meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 {
+            hashes.remove(rel);
+            stamps.remove(rel);
+            continue;
+        }
+        let stamp = (meta.len, meta.modified);
+        if reliable_mtime
+            && meta.modified.is_some()
+            && stamps.get(rel) == Some(&stamp)
+            && hashes.contains_key(rel)
+        {
+            continue;
+        }
+        match store.read_bytes(&path) {
+            Ok(bytes) if bytes.len() <= muninn_ocr::MAX_INPUT_BYTES => {
+                hashes.insert(rel.clone(), sha256_hex(&bytes));
+                stamps.insert(rel.clone(), stamp);
+            }
+            _ => {
+                hashes.remove(rel);
+                stamps.remove(rel);
+            }
+        }
+    }
+    hashes.retain(|rel, _| live.contains(rel));
+    stamps.retain(|rel, _| live.contains(rel));
+    let entries = cache
+        .try_load_all()
+        .ok()?
+        .into_iter()
+        .map(|entry| muninn_core::DerivedAttachment {
+            rel: entry.source_rel,
+            sha256: entry.source_sha256,
+            text: entry.text,
+            lines: entry
+                .lines
+                .into_iter()
+                .map(|line| muninn_core::AttachmentLine {
+                    text: line.text,
+                    quad: line.quad,
+                })
+                .collect(),
+        })
+        .collect();
+    Some(OcrSearchSnapshot {
+        hashes,
+        stamps,
+        entries,
+    })
 }
 
 /// Image paths OCR may read. Metadata only: no file bytes and no hashes.
@@ -1598,6 +1755,143 @@ mod tests {
         rt.key(key(Key::Enter));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.selected, Some(alpha));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn set_ocr_power_reports_when_eligibility_changes() {
+        let mut state = battery_state();
+        assert!(!set_ocr_power(&mut state, true, false, 10));
+        assert!(set_ocr_power(&mut state, true, true, 50));
+        assert!(!set_ocr_power(&mut state, true, true, 50));
+        assert!(set_ocr_power(&mut state, true, false, 50));
+    }
+
+    #[test]
+    fn clear_cache_drops_recognize_now_and_pending_overrides() {
+        let mut state = battery_state();
+        state.ocr_on_demand = true;
+        state.ocr_on_demand_pending = true;
+        state.clear_ocr_cache();
+        assert!(!state.ocr_on_demand);
+        assert!(!state.ocr_on_demand_pending);
+        assert!(state.ocr_waiting_for_power());
+    }
+
+    #[test]
+    fn recognize_now_during_active_run_authorizes_the_follow_up_plan() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-followup-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        set_ocr_power(&mut state, true, false, 10);
+        mark_models_ready(&mut state);
+        let control = IndexControl::new();
+        let (tx, rx) = mpsc::channel();
+        state.ocr_control = Some(control);
+        state.ocr_inbox = Some(rx);
+        state.ocr_plan_requested = true;
+        state.recognize_ocr_now();
+        assert!(state.ocr_on_demand);
+        assert!(state.ocr_on_demand_pending);
+        tx.send(IndexEvent::Finished { done: 0 }).expect("finish");
+        assert!(state.poll_ocr());
+        assert!(
+            state.ocr_on_demand,
+            "override must carry into the pending follow-up queue"
+        );
+        assert!(state.ocr_inbox.is_some(), "follow-up worker started");
+        assert!(!state.ocr_on_demand_pending);
+        state.cancel_ocr();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn background_boundary_pauses_the_worker() {
+        let mut state = battery_state();
+        let control = IndexControl::new();
+        state.ocr_control = Some(control.clone());
+        state.pause_ocr_for_background();
+        assert!(control.is_paused());
+    }
+
+    #[test]
+    fn search_refresh_defers_saf_reads_until_power_is_allowed() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n\n![[pic.png]]\n")]);
+        std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-power-search-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        set_ocr_power(&mut state, true, false, 10);
+        state.reload_ocr_search();
+        assert!(state.ocr_hashes.is_empty());
+        assert!(!state.ocr_search_ready);
+        set_ocr_power(&mut state, true, true, 50);
+        state.reload_ocr_search();
+        assert!(state.ocr_hashes.contains_key("pic.png"));
+        assert!(state.ocr_search_ready);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn logical_store_search_refresh_runs_off_the_ui_thread() {
+        let tmp = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-logical-{}-{}",
+            std::process::id(),
+            tmp.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(tmp.path().to_path_buf(), home.clone());
+        let store = muninn_core::MemoryStore::new("/android-saf/logical-test");
+        store.put_file("Home.md", b"# Home\n\n![[pic.png]]\n");
+        let bytes = b"saf-image-bytes";
+        store.put_file("pic.png", bytes);
+        state
+            .install_store(std::sync::Arc::new(store))
+            .expect("store");
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        let cache = state.ocr_cache().expect("cache");
+        cache
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(bytes),
+                producer: "fake@1".to_owned(),
+                page: None,
+                text: "orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        state.reload_ocr_search();
+        assert!(
+            state.ocr_refresh.is_some(),
+            "logical-store reads must move off the UI thread"
+        );
+        for _ in 0..200 {
+            state.poll_ocr();
+            if state.ocr_search_ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(state.ocr_search_ready);
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
         let _ = std::fs::remove_dir_all(home);
     }
 }

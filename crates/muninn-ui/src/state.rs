@@ -1217,6 +1217,19 @@ pub struct State {
     /// A Recognize now press runs OCR until the current queue finishes.
     #[cfg(feature = "ocr")]
     pub(crate) ocr_on_demand: bool,
+    /// Recognize now was pressed while a worker was active: carry the
+    /// battery exception into the pending follow-up plan.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_on_demand_pending: bool,
+    /// In-flight background search-hash refresh for a logical store (SAF).
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_refresh: Option<(
+        u64,
+        std::sync::mpsc::Receiver<crate::ocr_index::OcrRefreshResult>,
+    )>,
+    /// Invalidates an in-flight search refresh when the vault or images change.
+    #[cfg(feature = "ocr")]
+    pub(crate) ocr_search_generation: u64,
     /// Last model-folder check, reused while the catalog files keep the same size and mtime.
     /// Hashing the ONNX files on every frame stalls the window.
     /// ocr: OCR.
@@ -1676,6 +1689,12 @@ impl State {
             ocr_battery_percent: 0,
             #[cfg(feature = "ocr")]
             ocr_on_demand: false,
+            #[cfg(feature = "ocr")]
+            ocr_on_demand_pending: false,
+            #[cfg(feature = "ocr")]
+            ocr_refresh: None,
+            #[cfg(feature = "ocr")]
+            ocr_search_generation: 0,
             #[cfg(feature = "ocr")]
             ocr_health: std::cell::RefCell::new(None),
             #[cfg(feature = "ocr")]
