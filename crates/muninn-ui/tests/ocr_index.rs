@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{Settings, SettingsTab, State, poll, view};
+use muninn_i18n::{Key, t};
+use muninn_ui::{Settings, SettingsTab, State, poll, set_ocr_power, view};
 use rune::{Env, Runtime};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -133,11 +134,10 @@ fn ocr_off_hides_image_hits_and_on_shows_them() {
         state.vault.search("orchard")
     );
     state.set_recognize_text_in_images(true);
-    let hits = state.search_image_hits_for("orchard");
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].name, "pic.png");
-    assert!(hits[0].snippet.contains("orchard"));
-    assert_eq!(hits[0].lines.len(), 1);
+    assert!(
+        state.search_image_hits_for("orchard").is_empty(),
+        "without ready models the refresh must not read image bytes or publish hits"
+    );
     let _ = fs::remove_dir_all(config);
     let _ = fs::remove_dir_all(state_home);
 }
@@ -199,6 +199,93 @@ fn model_health_is_rechecked_when_a_catalog_file_changes() {
     assert_ne!(changed, missing);
     assert_eq!(changed, state.ocr_model_health());
 
+    let _ = fs::remove_dir_all(config);
+    let _ = fs::remove_dir_all(state_home);
+}
+
+#[test]
+fn power_controls_render_and_recognize_now_runs_from_the_settings_page() {
+    let vault = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
+    let config = unique_dir("power-config");
+    let state_home = unique_dir("power-state");
+    let settings = Settings {
+        recognize_text_in_images: true,
+        ..Settings::default()
+    };
+    let mut state = State::with_settings(
+        vault.path().to_path_buf(),
+        state_home.clone(),
+        config.clone(),
+        settings,
+    );
+    set_ocr_power(&mut state, true, false, 10);
+    let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
+    rt.poll = Some(poll);
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.update(|s, _| {
+        s.open_settings();
+        s.set_settings_tab(SettingsTab::Editor);
+    });
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    let battery = t(Key::SettingsOcrBatteryPaused);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some(battery)),
+        "the battery-pause status is visible: {:?}",
+        rt.elements()
+            .iter()
+            .filter_map(|element| element.text.clone())
+            .collect::<Vec<_>>()
+    );
+    for _ in 0..12 {
+        rt.wheel(600.0, 450.0, -200.0);
+        rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = rt.find("settings-ocr-now").expect("Recognize now button");
+    let button = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("settings-ocr-now"))
+        .expect("button element");
+    assert_eq!(button.role, "button");
+    assert_eq!(
+        button.label.as_deref(),
+        Some(t(Key::SettingsOcrRecognizeNow))
+    );
+    // Pause polling while observing the press so the follow-up poll cannot
+    // overwrite the model-failure status with the blocked-power message.
+    rt.poll = None;
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    let missing = muninn_ocr::ModelHealth::Missing("text-detection.onnx".to_owned()).describe();
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some(missing.as_str())),
+        "Recognize now ran and reported the missing models: {:?}",
+        rt.elements()
+            .iter()
+            .filter_map(|element| element.text.clone())
+            .collect::<Vec<_>>()
+    );
+
+    // Once charging is allowed the battery controls disappear.
+    rt.poll = Some(poll);
+    rt.update(|s, _| {
+        set_ocr_power(s, true, true, 80);
+    });
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("settings-ocr-now").is_none());
     let _ = fs::remove_dir_all(config);
     let _ = fs::remove_dir_all(state_home);
 }

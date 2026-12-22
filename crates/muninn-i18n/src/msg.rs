@@ -193,6 +193,7 @@ messages! {
     ImportMissingPart => "msg.import.missing_part", 1;
     ImportIo => "msg.import.io", 1;
     ImportFailed => "msg.import.failed", 1;
+    ImportOcrFailed => "msg.import.ocr_failed", 1;
     ImportTooLarge => "msg.import.too_large", 3;
     ImportBodyTooLarge => "msg.import.body_too_large", 3;
     RefusedNotAFile => "msg.import.refused_not_a_file", 1;

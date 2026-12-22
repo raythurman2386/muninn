@@ -36,7 +36,7 @@ pub use engine::{EngineId, OcrError, OcrLine, OcrOutput, RgbImage, TextReader};
 pub use engines::OcrsReader;
 #[cfg(feature = "paddle-onnx")]
 pub use engines::PaddleReader;
-pub use index::{IndexControl, IndexEvent, IndexJob, run_index, write_indexed};
+pub use index::{IndexControl, IndexEvent, IndexJob, IndexWriteError, run_index, write_indexed};
 pub use models::{
     MODELS, ModelFile, ModelHealth, WEIGHTS_CREATOR, WEIGHTS_LICENSE, WEIGHTS_LICENSE_NAME,
     WEIGHTS_LICENSE_URL, WEIGHTS_SOURCE, catalog_hashes, check_models, install_model, model_dir,

@@ -187,8 +187,21 @@ impl DerivedCache {
     /// Every readable, current-schema entry. Corrupt files are skipped.
     #[must_use]
     pub fn load_all(&self) -> Vec<CacheEntry> {
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return Vec::new();
+        self.try_load_all().unwrap_or_default()
+    }
+
+    /// Every readable, current-schema entry, or an error when the cache
+    /// directory cannot be listed. Callers that publish a searchable snapshot
+    /// use this to distinguish an empty cache from a failed scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError`] when the cache directory cannot be read.
+    pub fn try_load_all(&self) -> Result<Vec<CacheEntry>, CacheError> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
         };
         let mut loaded = Vec::new();
         for entry in entries.flatten() {
@@ -204,7 +217,7 @@ impl DerivedCache {
             }
         }
         loaded.sort_by(|a, b| a.source_sha256.cmp(&b.source_sha256));
-        loaded
+        Ok(loaded)
     }
 
     /// Drop entries whose content hash is not among `live_hashes`.
