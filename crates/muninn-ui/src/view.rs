@@ -2445,6 +2445,8 @@ fn settings_ocr_section(s: &State, k: &Kit) -> El {
         let health = s.ocr_model_health();
         let status = if !enabled {
             t(TextKey::SettingsOcrCaption).to_owned()
+        } else if let Some(message) = s.ocr_status.message.clone() {
+            message
         } else if health != muninn_ocr::ModelHealth::Ok {
             t(TextKey::SettingsOcrNotSetUp).to_owned()
         } else if s.ocr_waiting_for_power() {
