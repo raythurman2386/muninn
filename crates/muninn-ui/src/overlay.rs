@@ -337,6 +337,9 @@ pub enum PaletteItem {
     Action(PaletteAction),
     /// A kanban note by name; it opens on the Kanban page.
     Kanban(usize),
+    /// An image whose recognized text matched the query. The index is into
+    /// the current image-hit list for that query.
+    Image(usize),
 }
 
 impl PaletteItem {
@@ -348,6 +351,7 @@ impl PaletteItem {
             PaletteItem::Note(_) => TextKey::PaletteSectionNotes,
             PaletteItem::Action(_) => TextKey::PaletteSectionActions,
             PaletteItem::Kanban(_) => TextKey::PaletteSectionKanbans,
+            PaletteItem::Image(_) => TextKey::SearchFoundInImages,
         })
     }
 }

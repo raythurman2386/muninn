@@ -1171,6 +1171,23 @@ pub struct State {
     /// native: OCR.
     #[cfg(feature = "native")]
     pub(crate) ocr_status: crate::ocr_index::OcrStatus,
+    /// Derived attachment text loaded once per vault and refreshed when OCR writes.
+    /// native: OCR search.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_search: Vec<muninn_core::DerivedAttachment>,
+    /// Current SHA-256 of each image attachment, loaded with [`Self::ocr_search`].
+    /// native: OCR search.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_hashes: std::collections::BTreeMap<String, String>,
+    /// `(len, mtime)` last hashed for each image, so a search refresh can skip unchanged files.
+    /// native: OCR search.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_hash_stamp:
+        std::collections::BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
+    /// Whether the in-memory OCR search index matches the open vault.
+    /// native: OCR search.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_search_ready: bool,
     /// Last model-folder check, reused while the catalog files keep the same size and mtime.
     /// Hashing the ONNX files on every frame stalls the window.
     /// native: OCR.
@@ -1592,6 +1609,14 @@ impl State {
             ocr_download: None,
             #[cfg(feature = "native")]
             ocr_status: crate::ocr_index::OcrStatus::default(),
+            #[cfg(feature = "native")]
+            ocr_search: Vec::new(),
+            #[cfg(feature = "native")]
+            ocr_hashes: std::collections::BTreeMap::new(),
+            #[cfg(feature = "native")]
+            ocr_hash_stamp: std::collections::BTreeMap::new(),
+            #[cfg(feature = "native")]
+            ocr_search_ready: false,
             #[cfg(feature = "native")]
             ocr_health: std::cell::RefCell::new(None),
             #[cfg(feature = "native")]
@@ -2792,8 +2817,16 @@ impl State {
     /// titles rank above body-only matches, then the matching actions.
     #[must_use]
     pub fn palette_items(&self) -> Vec<PaletteItem> {
+        self.palette_items_with_hits().0
+    }
+
+    /// Palette rows plus the image-hit snapshot they index into, so a view
+    /// build filters and builds snippets once instead of once per image row.
+    pub(crate) fn palette_items_with_hits(
+        &self,
+    ) -> (Vec<PaletteItem>, Vec<muninn_core::AttachmentHit>) {
         if self.palette.is_none() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let query = self.palette_field.text.trim().to_lowercase();
         let mut actions = PaletteAction::ALL.to_vec();
@@ -2844,6 +2877,7 @@ impl State {
             })
             .map(|note| PaletteItem::Kanban(note.id));
         let mut items = Vec::new();
+        let mut image_hits = Vec::new();
         if query.is_empty() {
             items.extend(actions.into_iter().map(PaletteItem::Action));
             items.extend(self.recent_note_ids().into_iter().map(PaletteItem::Recent));
@@ -2854,6 +2888,8 @@ impl State {
                     .into_iter()
                     .map(PaletteItem::Note),
             );
+            image_hits = self.search_image_hits_for(&query);
+            items.extend((0..image_hits.len()).map(PaletteItem::Image));
             items.extend(kanbans);
             items.extend(
                 actions
@@ -2862,7 +2898,7 @@ impl State {
                     .map(PaletteItem::Action),
             );
         }
-        items
+        (items, image_hits)
     }
 
     /// Newest-first notes from this session's history, de-duplicated.
@@ -2949,6 +2985,7 @@ impl State {
         let Some(item) = self.palette_items().get(index).cloned() else {
             return;
         };
+        let palette_query = self.palette_field.text.clone();
         // Running a row is a navigation, not an Escape: do not hand the
         // keyboard back to the field that opened the palette. Rune may route
         // a queued shell chord after this handler, and restoring search focus
@@ -2958,6 +2995,15 @@ impl State {
             PaletteItem::Recent(id) | PaletteItem::Note(id) => self.open_note(id),
             PaletteItem::Action(action) => self.palette_run_action(action, tx),
             PaletteItem::Kanban(id) => self.open_kanban(id),
+            PaletteItem::Image(index) => {
+                if let Some(hit) = self
+                    .search_image_hits_for(&palette_query)
+                    .get(index)
+                    .cloned()
+                {
+                    self.open_image_hit(&hit);
+                }
+            }
         }
         // Rune rescues focus when the modal's field unmounts; a poll-time
         // `tx.blur()` is too early for that. Drop it here, in the key/press
@@ -3436,11 +3482,39 @@ impl State {
         self.vault.search(query)
     }
 
+    /// Image hits for `query`. Empty when OCR is off or the cache is empty.
+    #[must_use]
+    pub fn search_image_hits_for(&self, query: &str) -> Vec<muninn_core::AttachmentHit> {
+        #[cfg(feature = "native")]
+        {
+            if !self.settings.recognize_text_in_images || !self.ocr_search_ready {
+                return Vec::new();
+            }
+            self.vault
+                .search_attachments(query, &self.ocr_search, &self.ocr_hashes)
+        }
+        #[cfg(not(feature = "native"))]
+        {
+            let _ = query;
+            Vec::new()
+        }
+    }
+
+    /// Image hits for the sidebar query.
+    #[must_use]
+    pub fn search_image_hits(&self) -> Vec<muninn_core::AttachmentHit> {
+        self.search_image_hits_for(&self.search.text)
+    }
+
+    /// Browser builds have no OCR cache, so an image hit cannot be opened.
+    #[cfg(not(feature = "native"))]
+    pub fn open_image_hit(&mut self, _hit: &muninn_core::AttachmentHit) {}
+
     /// Move the search highlight by `delta`, wrapping at both ends. The first
     /// Down selects the first row; the first Up selects the last.
     pub fn search_step(&mut self, delta: isize) {
         self.search_tick();
-        let len = self.search_results().len();
+        let len = self.search_results().len() + self.search_image_hits().len();
         if len == 0 {
             self.search_selected = None;
             return;
@@ -3458,13 +3532,19 @@ impl State {
     pub fn open_search_selected(&mut self) {
         self.search_tick();
         let results = self.search_results();
+        let images = self.search_image_hits();
+        let len = results.len() + images.len();
         if let Some(index) = self
             .search_selected
-            .filter(|index| *index < results.len())
-            .or(if results.is_empty() { None } else { Some(0) })
+            .filter(|index| *index < len)
+            .or(if len == 0 { None } else { Some(0) })
         {
             self.search_selected = Some(index);
-            self.open_from_search(results[index]);
+            if index < results.len() {
+                self.open_from_search(results[index]);
+            } else {
+                self.open_image_hit(&images[index - results.len()]);
+            }
         }
     }
 
@@ -5403,6 +5483,8 @@ impl State {
         // and snippets see the note again without `Note.source` ever holding
         // it. `forget_unlocked_note` and the idle sweep drop this overlay.
         self.vault.set_unlocked_source(id, text.clone());
+        #[cfg(feature = "native")]
+        self.reload_ocr_search();
         Ok(text)
     }
 
@@ -5680,6 +5762,7 @@ impl State {
         self.purge_unlocked_buffer(id);
         #[cfg(feature = "native")]
         {
+            self.ocr_search_ready = false;
             self.cancel_ocr();
             self.request_ocr_plan();
         }
@@ -5955,7 +6038,7 @@ impl State {
             .as_ref()
             .is_some_and(|previous| previous.images != next.images)
         {
-            self.request_ocr_plan();
+            self.note_ocr_images_changed();
         }
         self.watched = Some(next);
     }
@@ -5999,7 +6082,7 @@ impl State {
         {
             self.watched = Some(snapshot);
             #[cfg(feature = "native")]
-            self.request_ocr_plan();
+            self.note_ocr_images_changed();
             return true;
         }
         // A pending conflict already owns the next user action; do not stack
@@ -6007,7 +6090,7 @@ impl State {
         if self.conflict.is_some() {
             #[cfg(feature = "native")]
             if previous.images != snapshot.images {
-                self.request_ocr_plan();
+                self.note_ocr_images_changed();
             }
             self.watched = Some(snapshot);
             return false;
@@ -6397,7 +6480,7 @@ impl State {
                 self.refresh_watch();
                 self.refresh_vault_index();
                 #[cfg(feature = "native")]
-                self.request_ocr_plan();
+                self.note_ocr_images_changed();
             }
             Err(e) => self.error = Some(could_not_read_vault(e)),
         }
@@ -6597,6 +6680,10 @@ impl State {
         // The chunked path had no note bodies at startup, so this is where a
         // locked note's stale plaintext recovery copy is cleared (#132).
         self.sweep_locked_recovery();
+        #[cfg(feature = "native")]
+        {
+            self.ocr_search_ready = false;
+        }
         if !same_vault {
             self.clear_boards();
             self.clear_kanban();

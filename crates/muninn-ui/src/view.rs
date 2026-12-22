@@ -337,7 +337,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
     let picked = s
         .search_selected
         .and_then(|index| results.get(index).copied());
-    let empty = results.is_empty();
+    let image_hits = s.search_image_hits();
+    let empty = results.is_empty() && image_hits.is_empty();
     // #294: a tag filter groups like a query — only folders holding matches,
     // never collapsed — while an empty tag list shows the "no match" hint.
     let filtering = !s.search.text.trim().is_empty() || s.note_tag_filter.is_some();
@@ -419,6 +420,53 @@ fn sidebar(s: &State, k: &Kit) -> El {
                     list = list.child(move_picker(s, k, id));
                 }
             }
+        }
+    }
+    if !image_hits.is_empty() {
+        list = list.child(
+            text(t(TextKey::SearchFoundInImages).to_owned())
+                .key("search-found-in-images")
+                .font(caption(k))
+                .color(k.c.text_faint),
+        );
+        for (index, hit) in image_hits.iter().enumerate() {
+            let picked_image = s.search_selected == Some(results.len() + index);
+            let hit_open = hit.clone();
+            let label = format!("{}: {}", t(TextKey::SearchOpenImageResult), hit.name);
+            list = list.child(
+                col()
+                    .key(format!("search-image-{index}"))
+                    .w_full()
+                    .px(s.spaced(8.0))
+                    .py(s.spaced(6.0))
+                    .gap(s.spaced(2.0))
+                    .radius(7.0)
+                    .fill(if picked_image {
+                        k.alpha(k.c.text_accent, 0.10)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(k.c.hover)
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label(label)
+                    .focusable(true)
+                    .focus_ring(2.0, 1.0, k.c.text_accent)
+                    .press_on_return()
+                    .on_press(move |s: &mut State| s.open_image_hit(&hit_open))
+                    .child(
+                        text(hit.name.clone())
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base)
+                            .truncate(),
+                    )
+                    .child(
+                        text(hit.snippet.clone())
+                            .font(caption(k))
+                            .color(k.c.text_muted)
+                            .truncate(),
+                    ),
+            );
         }
     }
     if empty && !(s.vault.notes.is_empty() && s.startup_error.is_some()) {
@@ -5308,7 +5356,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
     // footer so the card never clips the result list away; the footer also
     // drops when its count + hint cannot fit the card width at the current
     // scale (for example a phone at 200% system text).
-    let items = s.palette_items();
+    let (items, image_hits) = s.palette_items_with_hits();
     let footer_h = 34.0;
     let show_footer = palette_footer_fits(s, k, safe, margin, footer_h, available_h, items.len());
     let palette_chrome_h = 52.0 + 1.0 + if show_footer { footer_h } else { 0.0 };
@@ -5326,7 +5374,14 @@ fn palette_layer(s: &State, k: &Kit) -> El {
             section = item.section();
             rows = rows.child(palette_section(k, section));
         }
-        rows = rows.child(palette_row(s, k, index, item, index == selected));
+        rows = rows.child(palette_row(
+            s,
+            k,
+            index,
+            item,
+            index == selected,
+            &image_hits,
+        ));
     }
     if items.is_empty() {
         rows = rows.child(
@@ -5522,7 +5577,14 @@ fn palette_section(k: &Kit, title: &str) -> El {
         )
 }
 
-fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: bool) -> El {
+fn palette_row(
+    s: &State,
+    k: &Kit,
+    index: usize,
+    item: &PaletteItem,
+    selected: bool,
+    image_hits: &[muninn_core::AttachmentHit],
+) -> El {
     let (title, subtitle, hint, dot) = match item {
         PaletteItem::Recent(id) | PaletteItem::Note(id) => {
             let note = s.vault.notes.get(*id);
@@ -5558,6 +5620,15 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
             action.hint().to_owned(),
             k.c.text_muted,
         ),
+        PaletteItem::Image(index) => {
+            let hit = image_hits.get(*index).cloned();
+            let title = hit
+                .as_ref()
+                .map(|hit| hit.name.clone())
+                .unwrap_or_else(|| t(TextKey::SearchFoundInImages).to_owned());
+            let subtitle = hit.map(|hit| hit.snippet).unwrap_or_default();
+            (title, subtitle, String::new(), k.c.text_accent)
+        }
     };
     let mut text_column = col().grow(1.0).min_w(0.0).gap(s.spaced(1.0)).child(
         text(title.clone())
