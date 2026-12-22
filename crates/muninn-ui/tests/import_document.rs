@@ -9,7 +9,7 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use muninn_core::testing::TempVault;
 use muninn_i18n::{
@@ -74,7 +74,8 @@ fn frame(rt: &mut Runtime<State>) {
 
 /// Drive frames until the worker has landed its result.
 fn pump(rt: &mut Runtime<State>) {
-    for _ in 0..600 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
         frame(rt);
         if !rt.state.import_busy() {
             return;
