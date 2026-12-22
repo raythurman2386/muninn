@@ -142,6 +142,138 @@ fn ocr_off_hides_image_hits_and_on_shows_them() {
     let _ = fs::remove_dir_all(state_home);
 }
 
+fn install_ocr_models(state_home: &std::path::Path) -> bool {
+    let source = std::env::var_os("MUNINN_OCR_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/muninn-ocr-models"));
+    if muninn_ocr::check_models(Some(&source)) != muninn_ocr::ModelHealth::Ok {
+        return false;
+    }
+    let dest = muninn_ocr::model_dir(state_home);
+    fs::create_dir_all(&dest).expect("model dir");
+    for model in muninn_ocr::MODELS {
+        fs::copy(source.join(model.name), dest.join(model.name)).expect("copy model");
+    }
+    muninn_ocr::check_models(Some(&dest)) == muninn_ocr::ModelHealth::Ok
+}
+
+#[test]
+fn cached_image_hits_stay_searchable_while_power_blocks_ocr() {
+    let vault = TempVault::new(&[("Alpha.md", "# Alpha\n\n![[pic.png]]\n")]);
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../muninn-ocr/tests/fixtures/hello.png"),
+    )
+    .expect("fixture");
+    fs::write(vault.path().join("pic.png"), &bytes).expect("image");
+    let config = unique_dir("power-search-config");
+    let state_home = unique_dir("power-search-state");
+    if !install_ocr_models(&state_home) {
+        eprintln!("skipping power-blocked search: OCR models are not available");
+        let _ = fs::remove_dir_all(config);
+        let _ = fs::remove_dir_all(state_home);
+        return;
+    }
+    let cache =
+        muninn_ocr::DerivedCache::open(&state_home, &vault_id(vault.path()), Some(vault.path()))
+            .expect("cache");
+    cache
+        .write(&muninn_ocr::CacheEntry {
+            schema: muninn_ocr::CACHE_SCHEMA,
+            source_rel: "pic.png".to_owned(),
+            source_sha256: muninn_ocr::sha256_hex(&bytes),
+            producer: muninn_ocr::EngineId::new("ocrs", "0.14.0", muninn_ocr::catalog_hashes())
+                .producer_id(),
+            page: None,
+            text: "hidden orchard".to_owned(),
+            lines: Vec::new(),
+        })
+        .expect("write");
+    let mut state = State::with_settings(
+        vault.path().to_path_buf(),
+        state_home.clone(),
+        config.clone(),
+        Settings::default(),
+    );
+    set_ocr_power(&mut state, true, false, 10);
+    state.set_recognize_text_in_images(true);
+    let mut runtime = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 1.0));
+    runtime.poll = Some(poll);
+    for step in 0..40 {
+        runtime.frame(step as f64 / 60.0);
+    }
+    runtime.update(|state, _| {
+        assert!(state.ocr_waiting_for_power());
+        assert!(!state.ocr_busy());
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+    });
+
+    let png = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../muninn-ocr/tests/fixtures/two-column.png"),
+    )
+    .expect("fixture");
+    fs::write(vault.path().join("columns.png"), &png).expect("new image");
+    fs::write(
+        vault.path().join("Alpha.md"),
+        "# Alpha\n\n![[pic.png]]\n\n![[columns.png]]\n",
+    )
+    .expect("note");
+    runtime.update(|state, _| {
+        assert!(state.open_vault(&vault.path().to_string_lossy()));
+        set_ocr_power(state, true, false, 10);
+        state.set_recognize_text_in_images(true);
+    });
+    for step in 0..40 {
+        runtime.frame(1.0 + step as f64 / 60.0);
+    }
+    runtime.update(|state, _| {
+        assert!(state.ocr_waiting_for_power());
+        assert!(!state.ocr_busy());
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+    });
+    assert!(
+        cache.read(&muninn_ocr::sha256_hex(&png)).is_none(),
+        "a power block must not index the new image"
+    );
+
+    runtime.update(|state, _| {
+        set_ocr_power(state, true, true, 50);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        runtime.frame(2.0);
+        let indexed = cache.read(&muninn_ocr::sha256_hex(&png));
+        let busy = {
+            let mut busy = false;
+            runtime.update(|state, _| busy = state.ocr_busy());
+            busy
+        };
+        if indexed.is_some() && !busy {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "allowed OCR did not index the new image"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let indexed = cache
+        .read(&muninn_ocr::sha256_hex(&png))
+        .expect("new image indexed");
+    assert!(
+        indexed.text.to_ascii_uppercase().contains("ALPHA")
+            || indexed.text.to_ascii_uppercase().contains("BETA"),
+        "indexed text was {:?}",
+        indexed.text
+    );
+    runtime.update(|state, _| {
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+    });
+
+    let _ = fs::remove_dir_all(config);
+    let _ = fs::remove_dir_all(state_home);
+}
+
 #[test]
 fn android_ocr_waits_for_charging_unless_asked_now() {
     use muninn_ui::ocr_may_run;

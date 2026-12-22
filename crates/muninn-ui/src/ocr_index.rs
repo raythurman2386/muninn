@@ -280,14 +280,7 @@ impl State {
             match outcome {
                 Ok(result) => {
                     self.ocr_refresh = None;
-                    if generation == self.ocr_search_generation
-                        && ocr_may_run(
-                            self.ocr_power_limited,
-                            self.ocr_charging,
-                            self.ocr_battery_percent,
-                            self.ocr_on_demand,
-                        )
-                    {
+                    if generation == self.ocr_search_generation {
                         match result {
                             OcrRefreshResult::Loaded(snapshot) => {
                                 self.ocr_hashes = snapshot.hashes;
@@ -539,23 +532,14 @@ impl State {
     /// keystroke. Unchanged images keep the hash from the last load. The index
     /// only publishes as ready after the cache load succeeds, and it never
     /// reads image bytes for attachments the background worker would skip or
-    /// before the recognition models are ready.
+    /// before the recognition models are ready. A power block stops new
+    /// recognition only; cached text stays searchable.
     pub(crate) fn reload_ocr_search(&mut self) {
         self.ocr_search.clear();
         self.ocr_search_ready = false;
         self.ocr_search_generation = self.ocr_search_generation.wrapping_add(1);
         self.ocr_refresh = None;
         if !self.settings.recognize_text_in_images {
-            self.ocr_hashes.clear();
-            self.ocr_hash_stamp.clear();
-            return;
-        }
-        if !ocr_may_run(
-            self.ocr_power_limited,
-            self.ocr_charging,
-            self.ocr_battery_percent,
-            self.ocr_on_demand,
-        ) {
             self.ocr_hashes.clear();
             self.ocr_hash_stamp.clear();
             return;
@@ -1830,8 +1814,23 @@ mod tests {
         assert!(control.is_paused());
     }
 
+    fn install_ocr_models(state_home: &std::path::Path) -> bool {
+        let source = std::env::var_os("MUNINN_OCR_MODELS")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/muninn-ocr-models"));
+        if check_models(Some(&source)) != ModelHealth::Ok {
+            return false;
+        }
+        let dest = model_dir(state_home);
+        std::fs::create_dir_all(&dest).expect("model dir");
+        for model in MODELS {
+            std::fs::copy(source.join(model.name), dest.join(model.name)).expect("copy model");
+        }
+        check_models(Some(&dest)) == ModelHealth::Ok
+    }
+
     #[test]
-    fn search_refresh_defers_saf_reads_until_power_is_allowed() {
+    fn cached_image_hits_stay_searchable_while_power_blocks_ocr() {
         let vault_dir = TempVault::new(&[("Home.md", "# Home\n\n![[pic.png]]\n")]);
         std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
         let home = std::env::temp_dir().join(format!(
@@ -1843,15 +1842,117 @@ mod tests {
         std::fs::create_dir_all(&home).expect("state");
         let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
         state.settings.recognize_text_in_images = true;
-        mark_models_ready(&mut state);
+        let models_installed = install_ocr_models(&home);
+        if !models_installed {
+            mark_models_ready(&mut state);
+        }
+        let cached_bytes = if models_installed {
+            let png = std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../muninn-ocr/tests/fixtures/hello.png"),
+            )
+            .expect("fixture");
+            std::fs::write(vault_dir.path().join("pic.png"), &png).expect("image");
+            state.reload(None);
+            png
+        } else {
+            b"image-bytes".to_vec()
+        };
+        let producer = if models_installed {
+            muninn_ocr::EngineId::new("ocrs", "0.14.0", muninn_ocr::catalog_hashes()).producer_id()
+        } else {
+            "fake@1".to_owned()
+        };
+        state
+            .ocr_cache()
+            .expect("cache")
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(&cached_bytes),
+                producer,
+                page: None,
+                text: "hidden orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
         set_ocr_power(&mut state, true, false, 10);
         state.reload_ocr_search();
-        assert!(state.ocr_hashes.is_empty());
-        assert!(!state.ocr_search_ready);
-        set_ocr_power(&mut state, true, true, 50);
-        state.reload_ocr_search();
-        assert!(state.ocr_hashes.contains_key("pic.png"));
+        assert!(state.ocr_waiting_for_power());
         assert!(state.ocr_search_ready);
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+        state.request_ocr_plan();
+        state.poll_ocr();
+        assert!(
+            state.ocr_inbox.is_none(),
+            "power must still block new recognition"
+        );
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+
+        if models_installed {
+            let png = std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../muninn-ocr/tests/fixtures/two-column.png"),
+            )
+            .expect("fixture");
+            std::fs::write(vault_dir.path().join("columns.png"), &png).expect("new image");
+            std::fs::write(
+                vault_dir.path().join("Home.md"),
+                "# Home\n\n![[pic.png]]\n\n![[columns.png]]\n",
+            )
+            .expect("note");
+            state.reload(None);
+            set_ocr_power(&mut state, true, false, 10);
+            state.reload_ocr_search();
+            assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+            assert!(
+                state
+                    .ocr_cache()
+                    .expect("cache")
+                    .read(&sha256_hex(&png))
+                    .is_none(),
+                "a power block must not index the new image"
+            );
+
+            set_ocr_power(&mut state, true, true, 50);
+            state.request_ocr_plan();
+            // Reload counted as editor input. Advance the clock past the idle
+            // window so the allowed run is not held by the typing pause.
+            state.now = 10.0;
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                state.now += 0.05;
+                state.poll_ocr();
+                if state
+                    .ocr_cache()
+                    .expect("cache")
+                    .read(&sha256_hex(&png))
+                    .is_some()
+                    && !state.ocr_busy()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "allowed OCR did not index the new image: {:?}",
+                    state.ocr_status.message
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            state.reload_ocr_search();
+            assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+            let indexed = state
+                .ocr_cache()
+                .expect("cache")
+                .read(&sha256_hex(&png))
+                .expect("new image indexed");
+            assert!(
+                indexed.text.to_ascii_uppercase().contains("ALPHA")
+                    || indexed.text.to_ascii_uppercase().contains("BETA"),
+                "indexed text was {:?}",
+                indexed.text
+            );
+        }
         let _ = std::fs::remove_dir_all(home);
     }
 
