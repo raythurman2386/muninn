@@ -4,11 +4,13 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.21.0] - 2026-12-22
 
 ### Added
 
-- **Local image OCR:** Settings › Editor › Recognize text in images is off by default. Turning it on reads image attachments on this machine, after you download the models. Recognized text stays in the app state directory, not in the vault. A closed locked note's image is skipped unless a readable note embeds that same path. On Android, background recognition waits until the phone is charging and the battery is at least 20%, unless Recognize now is pressed for that run.
+- **Local image OCR:** Settings › Editor › Recognize text in images is off by default. Turning it on reads printed text in image attachments on this machine, after you download the models. Recognized text stays in the app state directory, not in the vault. A closed locked note's image is skipped unless a readable note embeds that same path. On Android, background recognition waits until the phone is charging and the battery is at least 20%, unless Recognize now is pressed for that run.
+- **Inline images and image search:** Read mode shows image attachments in place, with missing or broken files kept as named placeholders. When OCR is on, search includes recognized image text under **Found in images**, and hits open the note that embeds the picture or the attachment itself.
+- **Scanned PDF OCR on import:** When OCR is on and the models are downloaded, importing a scanned PDF writes its recognized page text into the new note; with OCR off, the import reports the pages that need text recognition. Document import stays desktop-only.
 
 ### Fixed
 
