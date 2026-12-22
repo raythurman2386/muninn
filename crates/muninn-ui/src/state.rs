@@ -5759,6 +5759,8 @@ impl State {
         #[cfg(feature = "native")]
         {
             self.ocr_search_ready = false;
+            self.cancel_ocr();
+            self.request_ocr_plan();
         }
     }
 
@@ -6020,7 +6022,16 @@ impl State {
     /// Re-baseline the watcher after this process writes to the vault, so our
     /// own atomic writes are not mistaken for somebody else's edits.
     pub(crate) fn refresh_watch(&mut self) {
-        self.watched = Some(watch::snapshot(&self.vault));
+        let next = watch::snapshot(&self.vault);
+        #[cfg(feature = "native")]
+        if self
+            .watched
+            .as_ref()
+            .is_some_and(|previous| previous.images != next.images)
+        {
+            self.request_ocr_plan();
+        }
+        self.watched = Some(next);
     }
 
     /// Compare vault metadata with the last snapshot every
@@ -6056,9 +6067,22 @@ impl State {
             self.watched = Some(snapshot);
             return false;
         }
+        if previous.notes == snapshot.notes
+            && previous.dirs == snapshot.dirs
+            && previous.images != snapshot.images
+        {
+            self.watched = Some(snapshot);
+            #[cfg(feature = "native")]
+            self.request_ocr_plan();
+            return true;
+        }
         // A pending conflict already owns the next user action; do not stack
         // another one or reload underneath the resolution bar.
         if self.conflict.is_some() {
+            #[cfg(feature = "native")]
+            if previous.images != snapshot.images {
+                self.request_ocr_plan();
+            }
             self.watched = Some(snapshot);
             return false;
         }
