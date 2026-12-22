@@ -159,10 +159,13 @@ impl State {
         self.ocr_inbox = None;
         self.ocr_control = None;
         self.ocr_status = OcrStatus::default();
-        match self.ocr_cache().and_then(|cache| cache.clear()) {
+        let result = self.ocr_cache().and_then(|cache| cache.clear());
+        // Rebuild the in-memory copy even after a partial delete: otherwise
+        // entries already removed from disk keep matching from memory.
+        self.reload_ocr_search();
+        match result {
             Ok(_) => {
                 self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
-                self.reload_ocr_search();
                 self.request_ocr_plan();
             }
             Err(error) => {
@@ -344,10 +347,13 @@ impl State {
     /// Load cache entries and current image hashes into memory.
     ///
     /// Search reads this index. It does not open the JSON files again on each
-    /// keystroke. Unchanged images keep the hash from the last load.
+    /// keystroke. Unchanged images keep the hash from the last load. The index
+    /// only publishes as ready after the cache load succeeds, and it never
+    /// reads image bytes for attachments the background worker would skip or
+    /// before the recognition models are ready.
     pub(crate) fn reload_ocr_search(&mut self) {
         self.ocr_search.clear();
-        self.ocr_search_ready = true;
+        self.ocr_search_ready = false;
         if !self.settings.recognize_text_in_images {
             self.ocr_hashes.clear();
             self.ocr_hash_stamp.clear();
@@ -356,52 +362,58 @@ impl State {
         let Ok(cache) = self.ocr_cache() else {
             return;
         };
+        if self.ocr_model_health() != ModelHealth::Ok {
+            self.ocr_hashes.clear();
+            self.ocr_hash_stamp.clear();
+            self.ocr_search_ready = true;
+            return;
+        }
         let store = self.vault.store();
         let reliable_mtime = store.capabilities().reliable_mtime;
         let mut live = std::collections::BTreeSet::new();
-        for file in self.vault.files() {
-            if !is_image_attachment(&file.rel) {
-                continue;
-            }
-            live.insert(file.rel.clone());
-            let path = self.vault.root.join(&file.rel);
+        for rel in candidate_rels(&self.vault) {
+            live.insert(rel.clone());
+            let path = self.vault.root.join(&rel);
             if !path_stays_in_vault(&self.vault.root, &path) {
-                self.ocr_hashes.remove(&file.rel);
-                self.ocr_hash_stamp.remove(&file.rel);
+                self.ocr_hashes.remove(&rel);
+                self.ocr_hash_stamp.remove(&rel);
                 continue;
             }
             let Ok(meta) = store.metadata(&path) else {
-                self.ocr_hashes.remove(&file.rel);
-                self.ocr_hash_stamp.remove(&file.rel);
+                self.ocr_hashes.remove(&rel);
+                self.ocr_hash_stamp.remove(&rel);
                 continue;
             };
             if meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 {
-                self.ocr_hashes.remove(&file.rel);
-                self.ocr_hash_stamp.remove(&file.rel);
+                self.ocr_hashes.remove(&rel);
+                self.ocr_hash_stamp.remove(&rel);
                 continue;
             }
             let stamp = (meta.len, meta.modified);
             if reliable_mtime
                 && meta.modified.is_some()
-                && self.ocr_hash_stamp.get(&file.rel) == Some(&stamp)
-                && self.ocr_hashes.contains_key(&file.rel)
+                && self.ocr_hash_stamp.get(&rel) == Some(&stamp)
+                && self.ocr_hashes.contains_key(&rel)
             {
                 continue;
             }
             match store.read_bytes(&path) {
                 Ok(bytes) if bytes.len() <= muninn_ocr::MAX_INPUT_BYTES => {
-                    self.ocr_hashes.insert(file.rel.clone(), sha256_hex(&bytes));
-                    self.ocr_hash_stamp.insert(file.rel, stamp);
+                    self.ocr_hashes.insert(rel.clone(), sha256_hex(&bytes));
+                    self.ocr_hash_stamp.insert(rel, stamp);
                 }
                 _ => {
-                    self.ocr_hashes.remove(&file.rel);
-                    self.ocr_hash_stamp.remove(&file.rel);
+                    self.ocr_hashes.remove(&rel);
+                    self.ocr_hash_stamp.remove(&rel);
                 }
             }
         }
         self.ocr_hashes.retain(|rel, _| live.contains(rel));
         self.ocr_hash_stamp.retain(|rel, _| live.contains(rel));
-        for entry in cache.load_all() {
+        let Ok(entries) = cache.try_load_all() else {
+            return;
+        };
+        for entry in entries {
             self.ocr_search.push(muninn_core::DerivedAttachment {
                 rel: entry.source_rel,
                 sha256: entry.source_sha256,
@@ -416,6 +428,7 @@ impl State {
                     .collect(),
             });
         }
+        self.ocr_search_ready = true;
     }
 
     /// Open the note that embeds the hit, or the attachment itself.
@@ -1174,6 +1187,7 @@ mod tests {
             .expect("sparse huge");
         let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
         state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
         state.ocr_hashes.insert("gone.png".into(), "old".into());
         state.ocr_hashes.insert("huge.png".into(), "old".into());
         state.ocr_hash_stamp.insert("gone.png".into(), (4, None));
@@ -1200,5 +1214,204 @@ mod tests {
         state.note_ocr_images_changed();
         assert!(state.ocr_plan_requested);
         assert!(!state.ocr_search_ready);
+    }
+
+    fn mark_models_ready(state: &mut crate::State) {
+        let stamp = model_stamp(&model_dir(&state.state_home));
+        *state.ocr_health.borrow_mut() = Some((stamp, ModelHealth::Ok));
+    }
+
+    #[test]
+    fn reload_requires_ready_models_and_a_readable_cache() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n\n![[pic.png]]\n")]);
+        std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-search-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        state.reload_ocr_search();
+        assert!(
+            state.ocr_hashes.is_empty(),
+            "models must be ready before hashing"
+        );
+        assert!(
+            state.ocr_search_ready,
+            "an unavailable model folder is still settled"
+        );
+        assert!(state.search_image_hits_for("orchard").is_empty());
+
+        let cache = state.ocr_cache().expect("cache");
+        cache
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(b"image-bytes"),
+                producer: "fake@1".to_owned(),
+                page: None,
+                text: "hidden orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        mark_models_ready(&mut state);
+        state.reload_ocr_search();
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+
+        // A cache directory that cannot be read must not publish as ready.
+        std::fs::remove_dir_all(cache.root()).expect("remove cache dir");
+        std::fs::write(cache.root(), b"not a directory").expect("block cache path");
+        state.reload_ocr_search();
+        assert!(!state.ocr_search_ready);
+        assert!(state.ocr_search.is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn search_refresh_skips_images_only_referenced_by_closed_locked_notes() {
+        let envelope = lock("# Secret\n\n![[secret.png]]\n", "pw", "Secret").expect("lock");
+        let vault_dir = TempVault::new(&[
+            ("Secret.md", envelope.as_str()),
+            ("Open.md", "# Open\n\n![[open.png]]\n"),
+        ]);
+        std::fs::write(vault_dir.path().join("secret.png"), b"secret-bytes").expect("secret");
+        std::fs::write(vault_dir.path().join("open.png"), b"open-bytes").expect("open");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-locked-search-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        state.reload_ocr_search();
+        assert!(state.ocr_hashes.contains_key("open.png"));
+        assert!(!state.ocr_hashes.contains_key("secret.png"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn partial_clear_failure_drops_matching_hits_from_memory() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n\n![[pic.png]]\n")]);
+        std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-clear-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        let cache = state.ocr_cache().expect("cache");
+        cache
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(b"image-bytes"),
+                producer: "fake@1".to_owned(),
+                page: None,
+                text: "orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        state.reload_ocr_search();
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+
+        // Break the cache root so clear fails. The in-memory snapshot must
+        // still be discarded instead of continuing to match stale entries.
+        let cache_root = cache.root().to_path_buf();
+        std::fs::remove_dir_all(&cache_root).expect("remove cache dir");
+        std::fs::write(&cache_root, b"not a directory").expect("block cache path");
+        state.clear_ocr_cache();
+        assert!(
+            state.ocr_status.message.is_some(),
+            "clear error is reported"
+        );
+        assert!(!state.ocr_search_ready);
+        assert!(state.search_image_hits_for("orchard").is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn sidebar_image_row_is_focusable_named_and_opens_from_the_keyboard() {
+        use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+        let vault_dir = TempVault::new(&[("Alpha.md", "# Alpha\n\n![[pic.png]]\n")]);
+        std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-row-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        state
+            .ocr_cache()
+            .expect("cache")
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(b"image-bytes"),
+                producer: "fake@1".to_owned(),
+                page: None,
+                text: "orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        state.reload_ocr_search();
+        state.search.replace_text("orchard");
+        state.editor.focused = false;
+        state.search.focused = false;
+        let alpha = state.vault.resolve("Alpha").expect("Alpha");
+        let mut rt = Runtime::new(state, crate::view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("search-image-0") && !element.exiting)
+            .expect("image row");
+        assert_eq!(row.role, "button");
+        assert!(row.focusable, "image row is a Tab stop");
+        assert!(
+            row.label
+                .as_deref()
+                .is_some_and(|label| label.contains("pic.png")),
+            "image row has a named action: {:?}",
+            row.label
+        );
+        let key = |key: Key| KeyEvent {
+            key,
+            mods: Mods::default(),
+        };
+        let focused = |rt: &Runtime<crate::State>| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.focused && !element.exiting)
+                .and_then(|element| element.key)
+        };
+        for _ in 0..240 {
+            if focused(&rt).as_deref() == Some("search-image-0") {
+                break;
+            }
+            rt.key(key(Key::Tab));
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("search-image-0"));
+        rt.key(key(Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected, Some(alpha));
+        let _ = std::fs::remove_dir_all(home);
     }
 }
