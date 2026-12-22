@@ -282,7 +282,7 @@ impl State {
                 }
             } else if control.is_paused() {
                 control.resume();
-                self.ocr_status.paused = false;
+                self.clear_power_paused();
                 changed = true;
             }
         }
@@ -339,11 +339,32 @@ impl State {
             self.ocr_on_demand = false;
         }
         if self.ocr_inbox.is_none() && self.ocr_plan_requested && !self.loading() {
-            self.ocr_plan_requested = false;
-            self.start_ocr_if_ready();
-            changed = true;
+            let power_ok = ocr_may_run(
+                self.ocr_power_limited,
+                self.ocr_charging,
+                self.ocr_battery_percent,
+                self.ocr_on_demand,
+            );
+            if power_ok {
+                self.ocr_plan_requested = false;
+                self.start_ocr_if_ready();
+                changed = true;
+            } else if !self.ocr_status.paused {
+                self.ocr_status.paused = true;
+                self.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
+                changed = true;
+            }
         }
         changed
+    }
+
+    /// Clear the battery-pause indicator when OCR is allowed to run again.
+    fn clear_power_paused(&mut self) {
+        let battery = t(TextKey::SettingsOcrBatteryPaused);
+        if self.ocr_status.message.as_deref() == Some(battery) {
+            self.ocr_status.message = None;
+        }
+        self.ocr_status.paused = false;
     }
 
     /// Stop the worker. The current item may still finish.
@@ -396,6 +417,7 @@ impl State {
             self.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
             return;
         }
+        self.clear_power_paused();
         match self.ocr_model_health() {
             ModelHealth::Ok => {}
             other => {
@@ -419,6 +441,7 @@ impl State {
         self.ocr_status.running = true;
         self.ocr_status.done = 0;
         self.ocr_status.total = rels.len();
+        self.ocr_plan_requested = false;
         thread::spawn(move || {
             index_rels(store, &root, &rels, &cache, &models, &control, &sender);
         });
@@ -973,7 +996,13 @@ mod tests {
     fn a_plan_made_on_battery_starts_after_charging_resumes() {
         let mut state = battery_state();
         state.request_ocr_plan();
-        state.poll_ocr();
+        assert!(state.poll_ocr());
+        assert!(state.ocr_plan_requested);
+        assert!(state.ocr_status.paused);
+        assert!(
+            !state.poll_ocr(),
+            "blocked plan must not report a change every poll"
+        );
         assert!(state.ocr_plan_requested);
         assert!(state.ocr_waiting_for_power());
         set_ocr_power(&mut state, true, true, 50);
@@ -985,6 +1014,17 @@ mod tests {
     fn android_without_a_power_report_stays_limited() {
         assert_eq!(ocr_power_limited_default(), cfg!(target_os = "android"));
         assert!(!ocr_may_run(true, false, 100, false));
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        assert!(!state.ocr_charging);
+        assert_eq!(state.ocr_battery_percent, 0);
+        state.ocr_status.paused = true;
+        state.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
+        state.clear_power_paused();
+        assert!(!state.ocr_status.paused);
+        assert!(state.ocr_status.message.is_none());
     }
 
     #[test]
