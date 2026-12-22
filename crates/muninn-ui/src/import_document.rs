@@ -135,7 +135,9 @@ impl State {
         let (sender, receiver) = mpsc::channel();
         self.import_inbox = Some(receiver);
         self.import_cancel.store(false, Ordering::SeqCst);
+        self.import_ocr_active.store(false, Ordering::SeqCst);
         let cancel = Arc::clone(&self.import_cancel);
+        let ocr_active = Arc::clone(&self.import_ocr_active);
         let ocr = self.settings.recognize_text_in_images
             && self.ocr_model_health() == muninn_ocr::ModelHealth::Ok;
         let model_dir = muninn_ocr::model_dir(&self.state_home);
@@ -153,7 +155,14 @@ impl State {
                     converted,
                 },
                 Ok(Err(ImportError::NeedsOcr { pages, page_count })) if ocr => ocr_import(
-                    &item, &name, &pages, page_count, &model_dir, &cancel, &sender,
+                    &item,
+                    &name,
+                    &pages,
+                    page_count,
+                    &model_dir,
+                    &cancel,
+                    &ocr_active,
+                    &sender,
                 ),
                 Ok(Err(error)) => ImportMessage::Failed { name, error },
                 Err(_) => ImportMessage::Panicked { name },
@@ -165,6 +174,14 @@ impl State {
     /// Stop a scanned-PDF OCR import. The current page may still finish.
     pub fn cancel_import(&mut self) {
         self.import_cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// True only while the active import is running OCR pages, where Escape
+    /// cancellation has an effect. Plain document conversions do not read
+    /// `import_cancel`, so Escape stays available to the page behind them.
+    #[must_use]
+    pub(crate) fn import_cancellable(&self) -> bool {
+        self.import_busy() && self.import_ocr_active.load(Ordering::SeqCst)
     }
 
     /// Drain finished conversions. Called once per frame from [`crate::poll`].
@@ -190,6 +207,7 @@ impl State {
             // The worker vanished without a message: free the slot so the
             // queue keeps moving instead of looking busy forever.
             self.import_inbox = None;
+            self.import_ocr_active.store(false, Ordering::SeqCst);
             self.start_next_import();
             return true;
         }
@@ -206,7 +224,13 @@ impl State {
                     converted,
                 } => {
                     self.import_inbox = None;
-                    self.finish_import(&path, &folder, &name, converted);
+                    self.import_ocr_active.store(false, Ordering::SeqCst);
+                    if self.import_cancel.load(Ordering::SeqCst) {
+                        self.notice = None;
+                        self.error = Some(t(TextKey::ImportOcrCancelled).to_owned());
+                    } else {
+                        self.finish_import(&path, &folder, &name, converted);
+                    }
                     finished = true;
                 }
                 ImportMessage::Failed { name, error } => {
@@ -230,6 +254,7 @@ impl State {
             }
         }
         if finished {
+            self.import_ocr_active.store(false, Ordering::SeqCst);
             self.start_next_import();
         }
         true
@@ -324,6 +349,7 @@ impl State {
 }
 
 /// OCR a scanned PDF on the import worker. Progress is sent as pages finish.
+#[allow(clippy::too_many_arguments)]
 fn ocr_import(
     item: &ImportQueueItem,
     name: &str,
@@ -331,6 +357,7 @@ fn ocr_import(
     page_count: u32,
     model_dir: &Path,
     cancel: &AtomicBool,
+    ocr_active: &AtomicBool,
     sender: &mpsc::Sender<ImportMessage>,
 ) -> ImportMessage {
     let Ok(bytes) = std::fs::read(&item.path) else {
@@ -351,9 +378,20 @@ fn ocr_import(
             };
         }
     };
-    match muninn_ocr::ocr_pdf(&bytes, pages, page_count, &reader, cancel, |done, total| {
+    ocr_active.store(true, Ordering::SeqCst);
+    let result = muninn_ocr::ocr_pdf(&bytes, pages, page_count, &reader, cancel, |done, total| {
         let _ = sender.send(ImportMessage::Progress { done, total });
-    }) {
+    });
+    ocr_active.store(false, Ordering::SeqCst);
+    match result {
+        Ok(_) if cancel.load(Ordering::SeqCst) => ImportMessage::Cancelled,
+        Ok(text) if text.markdown.len() > muninn_import::MAX_BODY_BYTES => ImportMessage::Failed {
+            name: name.to_owned(),
+            error: ImportError::BodyTooLarge {
+                size: text.markdown.len(),
+                limit: muninn_import::MAX_BODY_BYTES,
+            },
+        },
         Ok(text) if !text.markdown.trim().is_empty() => ImportMessage::Converted {
             path: item.path.clone(),
             folder: item.folder.clone(),
@@ -514,5 +552,56 @@ mod tests {
         assert_eq!(unique_name(&dir, &first, &mut reserved), first);
         reserved.insert(second);
         assert_eq!(unique_name(&dir, &first, &mut reserved), third);
+    }
+    use crate::State;
+
+    #[test]
+    fn escape_cancels_only_when_ocr_is_active() {
+        let dir = std::env::temp_dir().join(format!("muninn-import-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("vault dir");
+        let mut state = State::with_state_home(dir.clone(), dir.join("state"));
+        assert!(!state.import_cancellable());
+        let (tx, rx) = mpsc::channel();
+        state.import_inbox = Some(rx);
+        assert!(!state.import_cancellable());
+        state.import_ocr_active.store(true, Ordering::SeqCst);
+        assert!(state.import_cancellable());
+        drop(tx);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cancelled_converted_message_does_not_write_a_note() {
+        let dir =
+            std::env::temp_dir().join(format!("muninn-import-cancel-msg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("vault dir");
+        let mut state = State::with_state_home(dir.clone(), dir.join("state"));
+        let (tx, rx) = mpsc::channel();
+        state.import_inbox = Some(rx);
+        state.import_cancel.store(true, Ordering::SeqCst);
+        tx.send(ImportMessage::Converted {
+            path: dir.join("source.pdf"),
+            folder: String::new(),
+            name: "source.pdf".to_owned(),
+            converted: Converted {
+                markdown: "# Should not land".to_owned(),
+                assets: Vec::new(),
+                source_name: "source.pdf".to_owned(),
+                skipped_assets: 0,
+            },
+        })
+        .expect("send");
+        assert!(state.poll_import());
+        assert!(state.error.is_some());
+        assert!(!dir.join("Should not land.md").exists());
+        let notes = std::fs::read_dir(&dir)
+            .expect("read")
+            .flatten()
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("md"))
+            .count();
+        assert_eq!(notes, 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

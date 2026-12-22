@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use lopdf::Document;
+use lopdf::{Dictionary, Document, Object};
 
 use crate::decode::{MAX_DIMENSION, MAX_PIXELS, decode_rgb};
 use crate::engine::{RgbImage, TextReader};
@@ -17,6 +17,9 @@ pub const MAX_PDF_BYTES: usize = 50 * 1024 * 1024;
 
 /// Render scale used when the page fits the pixel limits.
 const RENDER_SCALE: f32 = 2.0;
+
+/// Largest decoded page content stream inspected for page composition.
+const MAX_PAGE_CONTENT_BYTES: usize = 4 * 1024 * 1024;
 
 /// How a page image was produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +164,9 @@ pub fn ocr_pdf(
         }
         progress(page, page_count);
     }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(PdfOcrError::Cancelled);
+    }
     Ok(PdfText {
         markdown: sections.join("\n\n"),
         skipped,
@@ -187,6 +193,9 @@ fn extract_single_image(pdf: &[u8], page: u32) -> Result<RgbImage, PageSkip> {
         return Err(PageSkip::Unreadable);
     }
     let image = &images[0];
+    if !page_is_single_image(&doc, page_id, image.id) {
+        return Err(PageSkip::Unreadable);
+    }
     let width = u32::try_from(image.width).map_err(|_| PageSkip::Unreadable)?;
     let height = u32::try_from(image.height).map_err(|_| PageSkip::Unreadable)?;
     let pixels = u64::from(width)
@@ -199,13 +208,24 @@ fn extract_single_image(pdf: &[u8], page: u32) -> Result<RgbImage, PageSkip> {
     if filters.iter().any(|filter| filter == "DCTDecode") {
         return decode_rgb(image.content).map_err(|_| PageSkip::Unreadable);
     }
-    let channels: u64 = if image.color_space.as_deref() == Some("DeviceGray") {
-        1
-    } else {
-        3
+    let channels: u64 = match image.color_space.as_deref() {
+        Some("DeviceGray") => 1,
+        Some("DeviceRGB") | None => 3,
+        _ => return Err(PageSkip::Unreadable),
     };
-    let max_bytes =
-        usize::try_from(pixels.saturating_mul(channels)).map_err(|_| PageSkip::Oversize)?;
+    if image.bits_per_component.unwrap_or(8) != 8 {
+        return Err(PageSkip::Unreadable);
+    }
+    let base_bytes = usize::try_from(pixels.checked_mul(channels).ok_or(PageSkip::Oversize)?)
+        .map_err(|_| PageSkip::Oversize)?;
+    let max_bytes = base_bytes
+        .checked_add(predictor_overhead(
+            image.origin_dict,
+            width,
+            height,
+            channels,
+        )?)
+        .ok_or(PageSkip::Oversize)?;
     let object = doc.get_object(image.id).map_err(|_| PageSkip::Unreadable)?;
     let stream = object.as_stream().map_err(|_| PageSkip::Unreadable)?;
     let raw = match stream.decompressed_content_with_limit(max_bytes) {
@@ -216,6 +236,147 @@ fn extract_single_image(pdf: &[u8], page: u32) -> Result<RgbImage, PageSkip> {
         Err(_) => return Err(PageSkip::Unreadable),
     };
     raw_to_rgb(width, height, image.color_space.as_deref(), &raw)
+}
+
+/// Bytes a Flate/LZW stream may occupy before PNG predictor reversal.
+/// lopdf bounds the decoded buffer before applying the predictor, so a valid
+/// image needs one filter byte per row; otherwise the bounded decode rejects
+/// the image before the predictor removes that overhead.
+fn predictor_overhead(
+    dict: &Dictionary,
+    width: u32,
+    height: u32,
+    channels: u64,
+) -> Result<usize, PageSkip> {
+    let Some(params) = dict.get(b"DecodeParms").ok() else {
+        return Ok(0);
+    };
+    let mut overhead = 0usize;
+    let mut check = |params: &Dictionary| -> Result<(), PageSkip> {
+        let predictor = params
+            .get(b"Predictor")
+            .and_then(Object::as_i64)
+            .unwrap_or(1);
+        match predictor {
+            1 | 2 => Ok(()),
+            10..=15 => {
+                let columns = params.get(b"Columns").and_then(Object::as_i64).unwrap_or(1);
+                let colors = params.get(b"Colors").and_then(Object::as_i64).unwrap_or(1);
+                let bits = params
+                    .get(b"BitsPerComponent")
+                    .and_then(Object::as_i64)
+                    .unwrap_or(8);
+                if columns != i64::from(width) || colors != channels as i64 || bits != 8 {
+                    return Err(PageSkip::Unreadable);
+                }
+                overhead = overhead
+                    .checked_add(height as usize)
+                    .ok_or(PageSkip::Oversize)?;
+                Ok(())
+            }
+            _ => Err(PageSkip::Unreadable),
+        }
+    };
+    match params {
+        Object::Dictionary(params) => check(params)?,
+        Object::Array(params) => {
+            for params in params {
+                if let Ok(params) = params.as_dict() {
+                    check(params)?;
+                } else if !matches!(params, Object::Null) {
+                    return Err(PageSkip::Unreadable);
+                }
+            }
+        }
+        Object::Null => {}
+        _ => return Err(PageSkip::Unreadable),
+    }
+    Ok(overhead)
+}
+
+/// The fast path is valid only when the page displays just this one image:
+/// no rotation/crop/annotations, and its content stream only sets graphics
+/// state and paints this image with `Do`.
+fn page_is_single_image(
+    doc: &Document,
+    page_id: lopdf::ObjectId,
+    image_id: lopdf::ObjectId,
+) -> bool {
+    let Ok(page) = doc.get_dictionary(page_id) else {
+        return false;
+    };
+    let mut current = Some(page_id);
+    let mut depth = 0usize;
+    while let Some(id) = current {
+        let Ok(dict) = doc.get_dictionary(id) else {
+            return false;
+        };
+        if let Ok(rotate) = dict.get(b"Rotate") {
+            match rotate.as_i64() {
+                Ok(value) if value % 360 == 0 => {}
+                _ => return false,
+            }
+        }
+        if dict.has(b"CropBox") || dict.has(b"Annots") {
+            return false;
+        }
+        depth += 1;
+        if depth > 32 {
+            return false;
+        }
+        current = dict.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+    let Ok((resource_dict, resource_ids)) = doc.get_page_resources(page_id) else {
+        return false;
+    };
+    let mut xobjects: Vec<&Dictionary> = Vec::new();
+    if let Some(resources) = resource_dict
+        && let Ok(xobject) = doc.get_dict_in_dict(resources, b"XObject")
+    {
+        xobjects.push(xobject);
+    }
+    for id in &resource_ids {
+        if let Ok(resources) = doc.get_dictionary(*id)
+            && let Ok(xobject) = doc.get_dict_in_dict(resources, b"XObject")
+        {
+            xobjects.push(xobject);
+        }
+    }
+    let Some(image_name) = xobjects.iter().flat_map(|xobject| xobject.iter()).find_map(
+        |(name, object)| match object {
+            Object::Reference(id) if *id == image_id => Some(name.clone()),
+            _ => None,
+        },
+    ) else {
+        return false;
+    };
+    let Ok(content_bytes) = doc.get_page_content_with_limit(page_id, MAX_PAGE_CONTENT_BYTES) else {
+        return false;
+    };
+    let Ok(content) = lopdf::content::Content::decode(&content_bytes) else {
+        return false;
+    };
+    let mut painted = false;
+    for operation in &content.operations {
+        match operation.operator.as_str() {
+            "q" | "Q" | "cm" | "gs" => {}
+            "Do" => {
+                if painted {
+                    return false;
+                }
+                let Some(Object::Name(name)) = operation.operands.first() else {
+                    return false;
+                };
+                if name != &image_name {
+                    return false;
+                }
+                painted = true;
+            }
+            _ => return false,
+        }
+    }
+    let _ = page;
+    painted
 }
 
 fn raw_to_rgb(
@@ -357,5 +518,44 @@ mod tests {
             Err(PageSkip::Oversize)
         ));
         assert!(matches!(page_image(&bomb, 1), Err(PageSkip::Oversize)));
+    }
+
+    #[test]
+    fn png_predictor_overhead_is_allowed_before_the_decompression_limit() {
+        let width = 100u32;
+        let height = 100u32;
+        let mut raw = Vec::with_capacity(301 * 100);
+        for _ in 0..height {
+            raw.push(0);
+            raw.extend(std::iter::repeat_n(0x7f, 300));
+        }
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        use std::io::Write;
+        encoder.write_all(&raw).expect("compress");
+        let payload = encoder.finish().expect("finish");
+        let content = format!("q {width} 0 0 {height} 0 0 cm /Im0 Do Q");
+        let header = format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /DecodeParms << /Predictor 15 /Columns {width} /Colors 3 /BitsPerComponent 8 >> /Filter /FlateDecode /Length {} >>\nstream\n",
+            payload.len()
+        );
+        let mut image = header.into_bytes();
+        image.extend_from_slice(&payload);
+        image.extend_from_slice(b"\nendstream");
+        let mut contents = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        contents.extend_from_slice(content.as_bytes());
+        contents.extend_from_slice(b"\nendstream");
+        let pdf = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+            )
+            .into_bytes(),
+            image,
+            contents,
+        ]);
+        let page = page_image(&pdf, 1).expect("predictor page");
+        assert_eq!(page.source, PageSource::Extracted);
+        assert_eq!((page.image.width, page.image.height), (width, height));
     }
 }

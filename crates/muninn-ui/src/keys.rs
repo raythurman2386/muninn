@@ -24,7 +24,7 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     #[cfg(feature = "native")]
-    if e.key == Key::Escape && s.import_busy() {
+    if e.key == Key::Escape && s.import_cancellable() {
         s.cancel_import();
         return true;
     }
