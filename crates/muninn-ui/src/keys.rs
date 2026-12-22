@@ -23,6 +23,11 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.dismiss_layer(layer);
         return true;
     }
+    #[cfg(feature = "native")]
+    if e.key == Key::Escape && s.import_cancellable() {
+        s.cancel_import();
+        return true;
+    }
     if e.key == Key::Escape && s.mode == Mode::Graph {
         s.toggle_graph();
         return true;

@@ -131,6 +131,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         MsgKey::ImportFailed => {
             "Konnte {0} nicht importieren: Das Dokument konnte nicht konvertiert werden."
         }
+        MsgKey::ImportOcrFailed => {
+            "Konnte {0} nicht importieren: Die OCR der gescannten Seiten ist fehlgeschlagen."
+        }
         MsgKey::ImportTooLarge => {
             "Konnte {0} nicht importieren: Die Datei ist {1} und überschreitet das Limit von {2}."
         }

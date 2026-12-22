@@ -1373,7 +1373,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDone => "Tresorarchiv gespeichert.",
         Key::SettingsOcrTitle => "Text in Bildern erkennen",
         Key::SettingsOcrCaption => {
-            "Liest gedruckten Text in Bildanhängen auf diesem Gerät. Standardmäßig aus. Erkannter Text bleibt in den lokalen App-Daten, nicht im Tresor."
+            "Liest gedruckten Text in Bildanhängen auf diesem Gerät und lässt importierte gescannte PDFs erkannten Text als Notiz in diesem Tresor speichern. Standardmäßig aus. Der OCR-Text von Bildanhängen bleibt in den lokalen App-Daten, nicht im Tresor."
         }
         Key::SettingsOcrToggle => "Text in Bildern erkennen",
         Key::SettingsOcrNotSetUp => {
@@ -1390,6 +1390,14 @@ pub(crate) fn text(key: Key) -> &'static str {
             "OCR-Modelle von Robert Knight (ocrs), Lizenz CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
         }
         Key::SearchFoundInImages => "In Bildern gefunden",
+        Key::ImportNeedsOcrHint => {
+            "Schalten Sie Text in Bildern erkennen in den Einstellungen ein, um gescannte Seiten als Notiz in diesen Tresor zu lesen."
+        }
+        Key::ImportOcrProgress => "Gescannte Seiten werden gelesen…",
+        Key::ImportOcrCancelled => "Import abgebrochen.",
+        Key::ErrorSaveNoteBeforeImport => {
+            "Speichern oder klären Sie die aktuelle Notiz, bevor Sie importieren"
+        }
         Key::SearchOpenImageResult => "Bildfund öffnen",
     }
 }

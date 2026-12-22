@@ -1335,7 +1335,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDone => "Arquivo do cofre salvo.",
         Key::SettingsOcrTitle => "Reconhecer texto em imagens",
         Key::SettingsOcrCaption => {
-            "Lê o texto impresso dos anexos de imagem neste dispositivo. Desligado por padrão. O texto reconhecido fica nos dados locais do aplicativo, não no cofre."
+            "Lê o texto impresso dos anexos de imagem neste dispositivo e permite que importações de PDF digitalizados salvem o texto reconhecido como uma nota neste cofre. Desligado por padrão. O texto OCR das imagens fica nos dados locais do aplicativo, não no cofre."
         }
         Key::SettingsOcrToggle => "Reconhecer texto em imagens",
         Key::SettingsOcrNotSetUp => "O OCR não está configurado. Baixe os modelos para começar.",
@@ -1350,6 +1350,12 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Modelos de OCR de Robert Knight (ocrs), licença CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
         }
         Key::SearchFoundInImages => "Encontrado em imagens",
+        Key::ImportNeedsOcrHint => {
+            "Ative Reconhecer texto em imagens em Configurações para ler as páginas digitalizadas como uma nota neste cofre."
+        }
+        Key::ImportOcrProgress => "Lendo páginas digitalizadas…",
+        Key::ImportOcrCancelled => "Importação cancelada.",
+        Key::ErrorSaveNoteBeforeImport => "Salve ou resolva a nota atual antes de importar",
         Key::SearchOpenImageResult => "Abrir resultado em imagem",
     }
 }
