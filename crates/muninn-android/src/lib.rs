@@ -423,7 +423,8 @@ fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     // (for example a dirty locked note) keeps its error for the next frame and
     // never blocks backgrounding. The frame is synchronous, so the files are
     // written before RuneView calls nativePause.
-    if jni::take_flush_request() {
+    let backgrounded = jni::take_flush_request();
+    if backgrounded {
         let before_error = s.error.clone();
         let had_unsaved = s.dirty() || s.board_dirty() || s.kanban_dirty();
         let _ = s.flush_before_quit();
@@ -431,7 +432,16 @@ fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
             changed = true;
         }
     }
+    if let Some((charging, percent)) = jni::power_report() {
+        changed |= muninn_ui::set_ocr_power(s, true, charging, percent);
+    }
     changed |= muninn_ui::poll(s, t, tx);
+    if backgrounded {
+        s.pause_ocr_for_background();
+    }
+    if s.recognize_text_in_images() && s.ocr_waiting_for_power() {
+        tx.wake_after(std::time::Duration::from_secs(2));
+    }
     // Ask for the next poll *before* draining. A worker that finishes between the
     // drain and this check would otherwise leave no wake armed, and a resting
     // window would not show its status line until the next input: the busy check

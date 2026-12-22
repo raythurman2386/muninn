@@ -36,10 +36,10 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ::jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
-use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jlong};
+use ::jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
 use ::jni::{JNIEnv, JavaVM};
 use zeroize::Zeroizing;
 
@@ -290,6 +290,42 @@ pub(crate) fn take_flush_request() -> bool {
     FLUSH_REQUESTED.swap(false, Ordering::AcqRel)
 }
 
+/// Charging flag, battery percent and seen bit packed into one atomic so a
+/// reader can never combine fields from two different battery samples.
+static POWER_REPORT: AtomicU32 = AtomicU32::new(0);
+const POWER_SEEN: u32 = 1 << 31;
+const POWER_CHARGING: u32 = 1 << 8;
+
+fn store_power_report(charging: bool, percent: jint) {
+    let percent = percent.clamp(0, 100) as u32;
+    let packed = POWER_SEEN | if charging { POWER_CHARGING } else { 0 } | percent;
+    POWER_REPORT.store(packed, Ordering::Release);
+}
+
+/// Latest battery report, if Kotlin has sent one.
+pub(crate) fn power_report() -> Option<(bool, u8)> {
+    let packed = POWER_REPORT.load(Ordering::Acquire);
+    (packed & POWER_SEEN != 0).then_some((packed & POWER_CHARGING != 0, (packed & 0xff) as u8))
+}
+
+/// `dev.rune.MuninnPower.nativeReport(boolean, int)`.
+///
+/// # Safety
+///
+/// Called by the JVM with a charging flag and a battery percent. The function
+/// stores those two values in atomics and runs inside [`catch_unwind`].
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rune_MuninnPower_nativeReport(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    charging: jni::sys::jboolean,
+    percent: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        store_power_report(charging != 0, percent);
+    }));
+}
+
 /// `dev.rune.MuninnLifecycle.nativeRequestFlush()`.
 ///
 /// # Safety
@@ -303,4 +339,21 @@ pub extern "system" fn Java_dev_rune_MuninnLifecycle_nativeRequestFlush(
     _class: JClass<'_>,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(request_flush));
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    #[test]
+    fn battery_reports_are_one_atomic_snapshot() {
+        store_power_report(true, 42);
+        assert_eq!(power_report(), Some((true, 42)));
+        store_power_report(false, 7);
+        assert_eq!(power_report(), Some((false, 7)));
+        store_power_report(true, 250);
+        assert_eq!(power_report(), Some((true, 100)));
+        store_power_report(false, -4);
+        assert_eq!(power_report(), Some((false, 0)));
+    }
 }

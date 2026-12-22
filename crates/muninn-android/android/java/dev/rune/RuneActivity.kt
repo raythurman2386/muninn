@@ -130,6 +130,9 @@ open class RuneActivity : Activity() {
         // before the first frame. Installing after RuneView guarantees the
         // native library is loaded; a missing bridge stays a caught failure.
         runCatching { MuninnTextScale.install(this) }
+        // OCR on Android waits for charging unless Recognize now is pressed.
+        // Report the battery after the native library is loaded.
+        runCatching { MuninnPower.install(this) }
         // Stage 4b: remember the application context and hand the SAF tree
         // wrapper to the Rust bridge. Stage 4c (#471): also give it a way to
         // start `ACTION_OPEN_DOCUMENT_TREE`, so Settings › Vaults can open a
@@ -175,6 +178,7 @@ open class RuneActivity : Activity() {
     override fun onResume() {
         super.onResume()
         runeViewOrNull()?.onResume()
+        runCatching { MuninnPower.install(this) }
     }
 
     override fun onPause() {

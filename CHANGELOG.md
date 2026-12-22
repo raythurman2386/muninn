@@ -8,7 +8,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Added
 
-- **Local image OCR:** Settings › Editor › Recognize text in images is off by default. Turning it on reads image attachments on this machine, after you download the models. Recognized text stays in the app state directory, not in the vault. A closed locked note's image is skipped unless a readable note embeds that same path.
+- **Local image OCR:** Settings › Editor › Recognize text in images is off by default. Turning it on reads image attachments on this machine, after you download the models. Recognized text stays in the app state directory, not in the vault. A closed locked note's image is skipped unless a readable note embeds that same path. On Android, background recognition waits until the phone is charging and the battery is at least 20%, unless Recognize now is pressed for that run.
 
 ### Fixed
 

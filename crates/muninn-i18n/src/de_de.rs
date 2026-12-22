@@ -1385,6 +1385,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsOcrClear => "Erkannten Text löschen",
         Key::SettingsOcrCacheCleared => "Erkannter Text gelöscht.",
         Key::SettingsOcrProgress => "Text in Bildern wird erkannt…",
+        Key::SettingsOcrBatteryPaused => {
+            "Die Texterkennung wartet, bis das Telefon lädt und der Akku mindestens 20 % hat."
+        }
+        Key::SettingsOcrRecognizeNow => "Jetzt erkennen",
         Key::SettingsOcrPaused => "OCR pausiert, während Sie tippen.",
         Key::SettingsOcrLicense => {
             "OCR-Modelle von Robert Knight (ocrs), Lizenz CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
