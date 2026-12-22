@@ -147,13 +147,23 @@ impl State {
 
     /// Delete this vault's OCR cache.
     pub fn clear_ocr_cache(&mut self) {
-        self.cancel_ocr();
-        if let Ok(cache) = self.ocr_cache() {
-            let _ = cache.clear();
+        let control = self.ocr_control.clone();
+        if let Some(control) = control.as_ref() {
+            control.cancel();
         }
+        let _gate = control.as_ref().map(|control| control.publish_gate());
+        self.ocr_inbox = None;
+        self.ocr_control = None;
         self.ocr_status = OcrStatus::default();
-        self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
-        self.request_ocr_plan();
+        match self.ocr_cache().and_then(|cache| cache.clear()) {
+            Ok(_) => {
+                self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
+                self.request_ocr_plan();
+            }
+            Err(error) => {
+                self.ocr_status.message = Some(error.to_string());
+            }
+        }
     }
 
     /// Ask for one OCR pass. Idle polls do not plan; a vault open, a file
@@ -392,14 +402,31 @@ fn scan_image_hashes(
     store: &dyn VaultStore,
     root: &Path,
     rels: &[String],
+    control: &IndexControl,
 ) -> (Vec<AttachmentRef>, bool) {
     let mut refs = Vec::new();
-    let mut read_failed = false;
+    let mut incomplete = false;
     for rel in rels {
-        let bytes = match store.read_bytes(&root.join(rel)) {
+        if control.is_cancelled() {
+            return (refs, true);
+        }
+        while control.is_paused() {
+            if control.is_cancelled() {
+                return (refs, true);
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        let path = root.join(rel);
+        if let Ok(meta) = store.metadata(&path)
+            && (meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 || !path_stays_in_vault(root, &path))
+        {
+            incomplete = true;
+            continue;
+        }
+        let bytes = match store.read_bytes(&path) {
             Ok(bytes) => bytes,
             Err(_) => {
-                read_failed = true;
+                incomplete = true;
                 continue;
             }
         };
@@ -411,7 +438,17 @@ fn scan_image_hashes(
             sha256,
         });
     }
-    (refs, read_failed)
+    (refs, incomplete)
+}
+
+fn path_stays_in_vault(root: &Path, path: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(root) else {
+        return false;
+    };
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    path == root || path.starts_with(&root)
 }
 
 /// Read each candidate once, hash it once, and OCR only the hashes that are not current.
@@ -426,7 +463,7 @@ fn index_rels(
     control: &IndexControl,
     sender: &mpsc::Sender<IndexEvent>,
 ) {
-    let (refs, read_failed) = scan_image_hashes(store.as_ref(), root, rels);
+    let (refs, read_failed) = scan_image_hashes(store.as_ref(), root, rels, control);
     if !read_failed {
         let live: Vec<String> = refs.iter().map(|file| file.sha256.clone()).collect();
         let _ = cache.drop_missing(&live);
@@ -463,17 +500,26 @@ fn index_rels(
             }
             thread::sleep(Duration::from_millis(40));
         }
+        if control.is_cancelled() {
+            let _ = sender.send(IndexEvent::Cancelled { done });
+            return;
+        }
         if let Ok(bytes) = store.read_bytes(&root.join(&plan.rel)) {
             let len = bytes.len();
             hold_bytes(len);
-            write_indexed(
-                &reader,
-                cache,
-                &IndexJob {
-                    rel: plan.rel.clone(),
-                    bytes,
-                },
-            );
+            {
+                let _gate = control.publish_gate();
+                if !control.is_cancelled() {
+                    write_indexed(
+                        &reader,
+                        cache,
+                        &IndexJob {
+                            rel: plan.rel.clone(),
+                            bytes,
+                        },
+                    );
+                }
+            }
             release_bytes(len);
         }
         done += 1;
@@ -688,6 +734,7 @@ mod tests {
             &store,
             vault_dir.path(),
             &["a.png".to_owned(), "b.png".to_owned()],
+            &IndexControl::new(),
         );
         assert!(!failed);
         assert_eq!(refs.len(), 2);
@@ -714,7 +761,12 @@ mod tests {
             inner: store,
             deny: true,
         };
-        let (_refs, failed) = scan_image_hashes(&deny, vault_dir.path(), &["a.png".to_owned()]);
+        let (_refs, failed) = scan_image_hashes(
+            &deny,
+            vault_dir.path(),
+            &["a.png".to_owned()],
+            &IndexControl::new(),
+        );
         assert!(failed);
         assert_eq!(cache.load_all().len(), 1, "a failed read must not prune");
         let _ = std::fs::remove_dir_all(home);
