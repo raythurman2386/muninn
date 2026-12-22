@@ -1384,7 +1384,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDone => "Archive du coffre enregistrée.",
         Key::SettingsOcrTitle => "Reconnaître le texte dans les images",
         Key::SettingsOcrCaption => {
-            "Lit le texte imprimé des images jointes sur cet appareil. Désactivé par défaut. Le texte reconnu reste dans les données locales de l’application, pas dans le coffre."
+            "Lit le texte imprimé des images jointes sur cet appareil et permet aux imports de PDF numérisés d’enregistrer le texte reconnu comme une note dans ce coffre. Désactivé par défaut. Le texte OCR des images reste dans les données locales de l’application, pas dans le coffre."
         }
         Key::SettingsOcrToggle => "Reconnaître le texte dans les images",
         Key::SettingsOcrNotSetUp => {
@@ -1402,10 +1402,13 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SearchFoundInImages => "Trouvé dans les images",
         Key::ImportNeedsOcrHint => {
-            "Activez Reconnaître le texte dans les images dans Réglages pour lire les pages scannées."
+            "Activez Reconnaître le texte dans les images dans Réglages pour lire les pages numérisées dans une note de ce coffre."
         }
         Key::ImportOcrProgress => "Lecture des pages scannées…",
         Key::ImportOcrCancelled => "Import annulé.",
+        Key::ErrorSaveNoteBeforeImport => {
+            "Enregistrez ou résolvez la note actuelle avant d’importer"
+        }
         Key::SearchOpenImageResult => "Ouvrir le résultat d’image",
     }
 }

@@ -2338,6 +2338,24 @@ pub fn import_failed(name: &str) -> String {
     phrase_current(MsgKey::ImportFailed, &[name])
 }
 
+/// `"Could not import <name>: OCR failed on the scanned pages."`.
+///
+/// Distinct from [`import_needs_ocr`] so a failed OCR attempt is not reported
+/// as a disabled feature.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(
+///     muninn_i18n::import_ocr_failed("scan.pdf"),
+///     "Could not import scan.pdf: OCR failed on the scanned pages."
+/// );
+/// ```
+#[must_use]
+pub fn import_ocr_failed(name: &str) -> String {
+    phrase_current(MsgKey::ImportOcrFailed, &[name])
+}
+
 /// `"Could not import <name>: the file is <size>, over the <limit> limit."`.
 ///
 /// # Examples
