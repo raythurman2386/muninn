@@ -19,6 +19,9 @@ pub const MAX_DIMENSION: u32 = 8_192;
 /// Largest decoded pixel count accepted (`width * height`).
 pub const MAX_PIXELS: u64 = 32_000_000;
 
+/// Largest decoded pixel buffer accepted before conversion, in bytes.
+const MAX_DECODED_BYTES: u64 = MAX_PIXELS.saturating_mul(4);
+
 /// Decode `bytes` to packed RGB, applying EXIF orientation.
 ///
 /// # Errors
@@ -39,16 +42,12 @@ pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage, OcrError> {
         .map_err(|error| OcrError::Decode(error.to_string()))?;
     reader.limits(decode_limits());
 
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|error| OcrError::Decode(error.to_string()))?;
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height)?;
-    let orientation = decoder
-        .orientation()
-        .map_err(|error| OcrError::Decode(error.to_string()))?;
-    let mut image = image::DynamicImage::from_decoder(decoder)
-        .map_err(|error| OcrError::Decode(error.to_string()))?;
+    check_decoded_bytes(decoder.total_bytes())?;
+    let orientation = decoder.orientation().map_err(decode_error)?;
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     image.apply_orientation(orientation);
     let rgb = image.into_rgb8();
     let (width, height) = rgb.dimensions();
@@ -56,12 +55,28 @@ pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage, OcrError> {
     RgbImage::from_rgb(width, height, rgb.into_raw())
 }
 
+fn decode_error(error: image::ImageError) -> OcrError {
+    match error {
+        image::ImageError::Limits(_) => OcrError::TooLarge(error.to_string()),
+        other => OcrError::Decode(other.to_string()),
+    }
+}
+
 fn decode_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(MAX_PIXELS.saturating_mul(4));
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
     limits
+}
+
+fn check_decoded_bytes(total_bytes: u64) -> Result<(), OcrError> {
+    if total_bytes > MAX_DECODED_BYTES {
+        return Err(OcrError::TooLarge(format!(
+            "decoded image needs {total_bytes} bytes, limit is {MAX_DECODED_BYTES}"
+        )));
+    }
+    Ok(())
 }
 
 fn check_dimensions(width: u32, height: u32) -> Result<(), OcrError> {
@@ -105,5 +120,23 @@ mod tests {
     fn garbage_bytes_are_a_decode_error() {
         let error = decode_rgb(b"not an image").expect_err("garbage");
         assert!(matches!(error, OcrError::Decode(_)));
+    }
+
+    #[test]
+    fn dimension_limit_from_decoder_is_too_large() {
+        let image = image::RgbImage::from_pixel(8193, 1, image::Rgb([255, 255, 255]));
+        let mut bytes = Vec::new();
+        image
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .expect("encode png");
+        let error = decode_rgb(&bytes).expect_err("too wide");
+        assert!(matches!(error, OcrError::TooLarge(_)), "{error:?}");
+    }
+
+    #[test]
+    fn decoded_buffer_over_budget_is_too_large() {
+        assert!(check_decoded_bytes(MAX_DECODED_BYTES).is_ok());
+        let error = check_decoded_bytes(MAX_DECODED_BYTES + 1).expect_err("over budget");
+        assert!(matches!(error, OcrError::TooLarge(_)), "{error:?}");
     }
 }
