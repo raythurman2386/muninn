@@ -30,6 +30,7 @@ mod focus;
 pub mod fonts;
 mod global_shortcut;
 mod graph_view;
+mod image_view;
 #[cfg(feature = "native")]
 mod import_document;
 mod insert_date;
@@ -111,6 +112,9 @@ pub use contrast::{TEXT, UI, at_least, board_stroke, meets, over, ratio as contr
 pub use doc_sync::DocConflict;
 pub use global_shortcut::{SHOW_SHORTCUT, ShortcutPhase, ShortcutPort, show_shortcut_label};
 pub use graph_view::node_footprint;
+pub use image_view::{
+    ImageReject, MAX_IMAGE_BYTES, encoded_image_allowed, image_bytes, image_placeholder,
+};
 #[cfg(feature = "native")]
 pub use import_document::DOCUMENT_EXTENSIONS;
 pub use kanban_dates::{KanbanPicker, PickerInsert, PickerKind};

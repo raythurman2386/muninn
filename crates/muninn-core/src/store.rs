@@ -204,6 +204,22 @@ pub trait VaultStore: Send + Sync {
     /// and any caller that must not assume UTF-8.
     fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>>;
 
+    /// Read at most `limit` bytes, failing with [`io::ErrorKind::InvalidData`]
+    /// when the file is larger. Stores with bounded reads should override this
+    /// so an oversized attachment cannot allocate its whole buffer first.
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        if let Ok(meta) = self.metadata(path)
+            && meta.len > limit as u64
+        {
+            return Err(too_large(path, limit));
+        }
+        let bytes = self.read_bytes(path)?;
+        if bytes.len() > limit {
+            return Err(too_large(path, limit));
+        }
+        Ok(bytes)
+    }
+
     /// Replace `path` with `bytes` atomically.
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
 
@@ -261,6 +277,13 @@ pub trait VaultStore: Send + Sync {
     }
 }
 
+fn too_large(path: &Path, limit: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{} exceeds the {limit}-byte read limit", path.display()),
+    )
+}
+
 /// The native filesystem, the default store for [`Vault::load`](crate::Vault::load).
 ///
 /// Every method is the `std::fs` call the vault used before the seam, including
@@ -302,6 +325,24 @@ impl VaultStore for FsStore {
 
     fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
         fs::read(path)
+    }
+
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        use std::io::Read as _;
+        let file = fs::File::open(path)?;
+        let meta = file.metadata()?;
+        if meta.len() > limit as u64 {
+            return Err(too_large(path, limit));
+        }
+        let mut bytes = Vec::new();
+        if let Ok(len) = usize::try_from(meta.len()) {
+            bytes.reserve(len.min(limit));
+        }
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(too_large(path, limit));
+        }
+        Ok(bytes)
     }
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -656,6 +697,19 @@ impl VaultStore for MemoryStore {
             .get(&rel.to_lowercase())
             .map(|file| file.bytes.clone())
             .ok_or_else(|| not_found(path))
+    }
+
+    fn read_bytes_limited(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        let rel = self.rel_of(path)?;
+        let entries = self.entries();
+        let file = entries
+            .files
+            .get(&rel.to_lowercase())
+            .ok_or_else(|| not_found(path))?;
+        if file.bytes.len() > limit {
+            return Err(too_large(path, limit));
+        }
+        Ok(file.bytes.clone())
     }
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {

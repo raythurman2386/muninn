@@ -235,7 +235,8 @@ mod web {
     /// worker finishes off the UI thread and wakes this window; `poll` then
     /// rebuilds the rows that waited on the render.
     fn setup(state: &mut State, wake: rune::Waker) {
-        state.math.set_waker(wake);
+        state.math.set_waker(wake.clone());
+        state.set_image_waker(wake);
     }
 
     /// The app's poll plus the vault's write-behind drain. Keeping the wrapper

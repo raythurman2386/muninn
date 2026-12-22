@@ -446,7 +446,8 @@ fn run_tray_action(handle: &rune::AppHandle<State>, action: TrayAction) {
 /// the background worker wakes this window, and `poll` rebuilds the rows that
 /// waited on it.
 fn setup(s: &mut State, wake: rune::Waker) {
-    s.math.set_waker(wake);
+    s.math.set_waker(wake.clone());
+    s.set_image_waker(wake);
 }
 
 /// Copy the vendored winit X11 fallback flag onto `State`, then run the UI

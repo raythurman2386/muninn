@@ -76,7 +76,7 @@ fn attachment_metadata_resolves_size_and_refuses_escapes() {
             .is_some_and(|p| p.ends_with("assets/shot.jpg"))
     );
     let out = v.preview_with_attachments(&v.note(home).source, home);
-    assert!(out.contains("`pic.png` (attachment) · 5 B"), "{out}");
+    assert!(out.contains("![pic.png](<attachment:pic.png>)"), "{out}");
     // `..` and absolute targets never escape the vault.
     assert!(v.attachment_path("../outside.png", home).is_none());
     assert!(v.attachment_path("/etc/passwd", home).is_none());
