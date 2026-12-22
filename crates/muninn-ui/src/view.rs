@@ -5350,7 +5350,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
     // footer so the card never clips the result list away; the footer also
     // drops when its count + hint cannot fit the card width at the current
     // scale (for example a phone at 200% system text).
-    let items = s.palette_items();
+    let (items, image_hits) = s.palette_items_with_hits();
     let footer_h = 34.0;
     let show_footer = palette_footer_fits(s, k, safe, margin, footer_h, available_h, items.len());
     let palette_chrome_h = 52.0 + 1.0 + if show_footer { footer_h } else { 0.0 };
@@ -5368,7 +5368,14 @@ fn palette_layer(s: &State, k: &Kit) -> El {
             section = item.section();
             rows = rows.child(palette_section(k, section));
         }
-        rows = rows.child(palette_row(s, k, index, item, index == selected));
+        rows = rows.child(palette_row(
+            s,
+            k,
+            index,
+            item,
+            index == selected,
+            &image_hits,
+        ));
     }
     if items.is_empty() {
         rows = rows.child(
@@ -5564,7 +5571,14 @@ fn palette_section(k: &Kit, title: &str) -> El {
         )
 }
 
-fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: bool) -> El {
+fn palette_row(
+    s: &State,
+    k: &Kit,
+    index: usize,
+    item: &PaletteItem,
+    selected: bool,
+    image_hits: &[muninn_core::AttachmentHit],
+) -> El {
     let (title, subtitle, hint, dot) = match item {
         PaletteItem::Recent(id) | PaletteItem::Note(id) => {
             let note = s.vault.notes.get(*id);
@@ -5601,8 +5615,7 @@ fn palette_row(s: &State, k: &Kit, index: usize, item: &PaletteItem, selected: b
             k.c.text_muted,
         ),
         PaletteItem::Image(index) => {
-            let query = s.palette_field.text.clone();
-            let hit = s.search_image_hits_for(&query).get(*index).cloned();
+            let hit = image_hits.get(*index).cloned();
             let title = hit
                 .as_ref()
                 .map(|hit| hit.name.clone())
