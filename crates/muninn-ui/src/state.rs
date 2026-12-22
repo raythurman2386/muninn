@@ -1226,11 +1226,13 @@ pub struct State {
     pub(crate) image_cache: std::sync::Arc<rune::ImageCache>,
     /// Bumped when a decode finishes so the reader rebuilds.
     pub(crate) image_epoch: std::cell::Cell<u64>,
-    /// Images still decoding.
-    pub(crate) image_pending: std::cell::RefCell<Vec<rune::Image>>,
+    /// Images still decoding, keyed so a finished handle can publish its result.
+    pub(crate) image_pending: std::cell::RefCell<Vec<(String, rune::Image)>>,
     /// Decoded pictures kept alive for the reader. The cache holds only weak
     /// references, so the last handle has to stay here.
     pub(crate) image_ready: std::cell::RefCell<std::collections::HashMap<String, rune::Image>>,
+    /// Least-recently-used order for [`Self::image_ready`].
+    pub(crate) image_ready_order: std::cell::RefCell<std::collections::VecDeque<String>>,
     /// Sources whose decode failed. Remembered so a broken file is not decoded
     /// again on every frame.
     pub(crate) image_failed: std::cell::RefCell<std::collections::HashSet<String>>,
@@ -1665,6 +1667,7 @@ impl State {
             image_epoch: std::cell::Cell::new(0),
             image_pending: std::cell::RefCell::new(Vec::new()),
             image_ready: std::cell::RefCell::new(std::collections::HashMap::new()),
+            image_ready_order: std::cell::RefCell::new(std::collections::VecDeque::new()),
             image_failed: std::cell::RefCell::new(std::collections::HashSet::new()),
             // native: tray and autostart.
             #[cfg(feature = "native")]
@@ -2728,6 +2731,7 @@ impl State {
         self.restore_after_scan = None;
         self.scan_field.focused = false;
         self.vault = vault;
+        self.clear_preview_images();
         // A switch replaces the bytes behind the read seam too (Android SAF,
         // OPFS, a folder): the new store must answer board and note reads for
         // its root, as a rescan or store install does in install_scanned_vault.
@@ -6083,6 +6087,7 @@ impl State {
             .as_ref()
             .is_some_and(|previous| previous.images != next.images)
         {
+            self.clear_preview_images();
             self.note_ocr_images_changed();
         }
         self.watched = Some(next);
@@ -6126,6 +6131,7 @@ impl State {
             && previous.images != snapshot.images
         {
             self.watched = Some(snapshot);
+            self.clear_preview_images();
             #[cfg(feature = "native")]
             self.note_ocr_images_changed();
             return true;
@@ -6133,8 +6139,9 @@ impl State {
         // A pending conflict already owns the next user action; do not stack
         // another one or reload underneath the resolution bar.
         if self.conflict.is_some() {
-            #[cfg(feature = "native")]
             if previous.images != snapshot.images {
+                self.clear_preview_images();
+                #[cfg(feature = "native")]
                 self.note_ocr_images_changed();
             }
             self.watched = Some(snapshot);
@@ -6421,6 +6428,7 @@ impl State {
         // mirror instead of falling back to a native root.
         if let Ok(vault) = Vault::open(self.vault.store()) {
             self.vault = vault;
+            self.clear_preview_images();
             crate::doc_sync::register_store(&self.vault.store());
             self.list_sidebar_boards();
             self.graph.sync(&self.vault);
@@ -6496,6 +6504,7 @@ impl State {
         match Vault::open(self.vault.store()) {
             Ok(v) => {
                 self.vault = v;
+                self.clear_preview_images();
                 crate::doc_sync::register_store(&self.vault.store());
                 self.list_sidebar_boards();
                 self.graph.sync(&self.vault);
@@ -6697,6 +6706,7 @@ impl State {
         #[cfg(feature = "native")]
         self.cancel_imports_for_switch();
         self.vault = vault;
+        self.clear_preview_images();
         // A rescan or a browser store install replaces the bytes behind the
         // read seam too. The newest store for a root wins, and the old entry is
         // a weak handle that drops with the vault it belonged to.
