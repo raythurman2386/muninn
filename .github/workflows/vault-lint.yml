@@ -24,18 +24,18 @@ jobs:
       - name: Download pinned muninn-vault-lint release
         run: |
           set -euo pipefail
-          ver=0.1.0
+          ver=0.1.1
           base="https://github.com/raythurman2386/muninn-vault-lint/releases/download/v${ver}"
           curl -fsSLO "${base}/muninn-vault-lint-${ver}-linux-x86_64"
           curl -fsSLO "${base}/SHA256SUMS.txt"
           sha256sum -c SHA256SUMS.txt
           chmod +x "muninn-vault-lint-${ver}-linux-x86_64"
-          ./muninn-vault-lint-0.1.0-linux-x86_64 --version | grep -Fx 'muninn-vault-lint 0.1.0'
+          ./muninn-vault-lint-0.1.1-linux-x86_64 --version | grep -Fx 'muninn-vault-lint 0.1.1'
 
       - name: Lint the sample vault (expected known broken links)
         run: |
           set -euo pipefail
-          bin="./muninn-vault-lint-0.1.0-linux-x86_64"
+          bin="./muninn-vault-lint-0.1.1-linux-x86_64"
           set +e
           out="$("$bin" vault)"
           rc=$?
@@ -52,7 +52,7 @@ jobs:
       - name: Validate JSON report and list-links output
         run: |
           set -euo pipefail
-          bin="./muninn-vault-lint-0.1.0-linux-x86_64"
+          bin="./muninn-vault-lint-0.1.1-linux-x86_64"
           set +e
           "$bin" --json vault > /tmp/muninn-vault-report.json
           rc=$?
@@ -76,7 +76,7 @@ jobs:
       - name: Clean vault exits zero
         run: |
           set -euo pipefail
-          bin="./muninn-vault-lint-0.1.0-linux-x86_64"
+          bin="./muninn-vault-lint-0.1.1-linux-x86_64"
           work="$(mktemp -d)"
           mkdir -p "$work/clean"
           printf '# A\n[[B]]\n' > "$work/clean/A.md"

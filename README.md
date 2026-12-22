@@ -256,7 +256,7 @@ prints one sorted `referrer -> target` line per wikilink, with unresolved target
 read-only companion CLI written in Blood. In addition to broken links and duplicate titles, it
 checks missing heading and block fragments (`[[Note#Heading]]`, `[[Note#^block]]`) and supports
 `--json` reports and `--list-links` output compatible with Muninn. A pinned Linux x86-64 binary
-is published in its [v0.1.0 release](https://github.com/raythurman2386/muninn-vault-lint/releases/tag/v0.1.0).
+is published in its [v0.1.1 release](https://github.com/raythurman2386/muninn-vault-lint/releases/tag/v0.1.1).
 See [docs/vault-lint.md](docs/vault-lint.md) for usage and CI details; an optional pinned check
 runs in [`.github/workflows/vault-lint.yml`](.github/workflows/vault-lint.yml).
 
