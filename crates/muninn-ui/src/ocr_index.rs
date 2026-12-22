@@ -1020,19 +1020,28 @@ mod tests {
         let control = IndexControl::new();
         let held = control.clone();
         let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
         let holder = std::thread::spawn(move || {
             let _gate = held.publish_gate();
             let _ = entered_tx.send(());
-            std::thread::sleep(Duration::from_millis(60));
+            let _ = release_rx.recv();
         });
         entered_rx.recv().expect("publisher entered");
         state.ocr_control = Some(control.clone());
         let (_tx, rx) = mpsc::channel();
         state.ocr_inbox = Some(rx);
+        let (go_tx, go_rx) = mpsc::channel();
+        let releaser = std::thread::spawn(move || {
+            let _ = go_rx.recv();
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = release_tx.send(());
+        });
         let started = std::time::Instant::now();
+        go_tx.send(()).expect("signal releaser");
         state.forget_unlocked_note(id);
         let waited = started.elapsed();
         holder.join().expect("publisher");
+        releaser.join().expect("releaser");
         assert!(control.is_cancelled());
         assert!(waited >= Duration::from_millis(40), "waited {waited:?}");
         let _ = std::fs::remove_dir_all(home);
