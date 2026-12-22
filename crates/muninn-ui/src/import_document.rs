@@ -1,6 +1,6 @@
 //! #189: documents become Markdown notes, converted off the UI thread.
 //!
-//! One import at a time runs [`muninn_import::convert`] on a `std::thread` and
+//! One import at a time runs the bounded snapshot conversion on a `std::thread` and
 //! reports back through an `mpsc` channel, drained in [`crate::poll`]. The
 //! convert step is pure, so a parser panic costs that import, never the
 //! window. Writing happens on the UI thread after a successful conversion:
@@ -17,14 +17,14 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use muninn_core::{atomic_copy, atomic_write};
+use muninn_core::atomic_write;
 use muninn_i18n::{
     Key as TextKey, could_not_create_note, could_not_import_into, import_body_too_large,
     import_document_notice, import_encrypted, import_failed, import_io, import_malformed,
-    import_missing_part, import_needs_ocr, import_progress, import_resource_limit,
-    import_too_large, import_unsupported, t,
+    import_missing_part, import_needs_ocr, import_ocr_failed, import_progress,
+    import_resource_limit, import_too_large, import_unsupported, t,
 };
-use muninn_import::{Converted, ImportError, convert};
+use muninn_import::{Converted, ImportError};
 use rune::{FileDialogOptions, Tx};
 
 use crate::Mode;
@@ -54,6 +54,8 @@ pub(crate) const IMPORT_WAKE: Duration = Duration::from_millis(120);
 pub(crate) struct ImportQueueItem {
     pub path: PathBuf,
     pub folder: String,
+    /// Vault that owned the queue when this item was accepted.
+    pub vault: PathBuf,
 }
 
 /// What the worker sends back to the UI thread.
@@ -63,6 +65,10 @@ pub(crate) enum ImportMessage {
         folder: String,
         name: String,
         converted: Converted,
+        /// The bounded source snapshot classified and parsed by the worker.
+        source_bytes: Vec<u8>,
+        /// True when the result came from the scanned-PDF OCR fallback.
+        from_ocr: bool,
     },
     Failed {
         name: String,
@@ -76,6 +82,10 @@ pub(crate) enum ImportMessage {
     Progress {
         done: u32,
         total: u32,
+    },
+    /// OCR was admitted but could not produce usable text.
+    OcrFailed {
+        name: String,
     },
     /// Cancel stopped OCR before the note was written.
     Cancelled,
@@ -116,7 +126,12 @@ impl State {
     /// Queue `path` for conversion into `folder`, starting the worker when
     /// nothing else is in flight.
     pub(crate) fn queue_import(&mut self, path: PathBuf, folder: String) {
-        self.import_queue.push(ImportQueueItem { path, folder });
+        let vault = self.vault.root.clone();
+        self.import_queue.push(ImportQueueItem {
+            path,
+            folder,
+            vault,
+        });
         self.start_next_import();
     }
 
@@ -125,50 +140,91 @@ impl State {
         if self.import_inbox.is_some() {
             return;
         }
-        let Some(item) = self.import_queue.first().cloned() else {
-            return;
-        };
-        self.import_queue.remove(0);
-        let name = file_name(&item.path);
-        self.notice = Some(import_progress(&name));
+        while let Some(item) = self.import_queue.first().cloned() {
+            self.import_queue.remove(0);
+            if !crate::state::same_path(&item.vault, &self.vault.root) {
+                continue;
+            }
+            let name = file_name(&item.path);
+            self.notice = Some(import_progress(&name));
 
-        let (sender, receiver) = mpsc::channel();
-        self.import_inbox = Some(receiver);
-        self.import_cancel.store(false, Ordering::SeqCst);
+            let (sender, receiver) = mpsc::channel();
+            self.import_inbox = Some(receiver);
+            self.import_vault = Some(item.vault.clone());
+            self.import_active_name = Some(name.clone());
+            self.import_cancel.store(false, Ordering::SeqCst);
+            self.import_ocr_active.store(false, Ordering::SeqCst);
+            let cancel = Arc::clone(&self.import_cancel);
+            let ocr_active = Arc::clone(&self.import_ocr_active);
+            let ocr = self.settings.recognize_text_in_images
+                && self.ocr_model_health() == muninn_ocr::ModelHealth::Ok;
+            let model_dir = muninn_ocr::model_dir(&self.state_home);
+            let panic_name = name.clone();
+            thread::spawn(move || {
+                // A parser or OCR panic is one failed import: catch the unwind,
+                // then let the default hook print the panic like any other
+                // thread. The window and the vault are untouched.
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> ImportMessage {
+                        let source_bytes = match muninn_import::read_source(&item.path) {
+                            Ok(bytes) => bytes,
+                            Err(error) => {
+                                return ImportMessage::Failed {
+                                    name: name.clone(),
+                                    error,
+                                };
+                            }
+                        };
+                        match muninn_import::convert_bytes(&source_bytes, &item.path) {
+                            Ok(converted) => ImportMessage::Converted {
+                                path: item.path.clone(),
+                                folder: item.folder.clone(),
+                                name: name.clone(),
+                                converted,
+                                source_bytes,
+                                from_ocr: false,
+                            },
+                            Err(ImportError::NeedsOcr { pages, page_count }) if ocr => ocr_import(
+                                &item,
+                                &name,
+                                source_bytes,
+                                &pages,
+                                page_count,
+                                &model_dir,
+                                &cancel,
+                                &ocr_active,
+                                &sender,
+                            ),
+                            Err(error) => ImportMessage::Failed {
+                                name: name.clone(),
+                                error,
+                            },
+                        }
+                    }));
+                let message = outcome.unwrap_or(ImportMessage::Panicked { name: panic_name });
+                let _ = sender.send(message);
+            });
+            return;
+        }
+    }
+
+    /// Drop pending and active imports when the vault behind them is replaced.
+    pub(crate) fn cancel_imports_for_switch(&mut self) {
+        if self.import_busy() {
+            self.notice = None;
+        }
+        self.import_cancel.store(true, Ordering::SeqCst);
         self.import_ocr_active.store(false, Ordering::SeqCst);
-        let cancel = Arc::clone(&self.import_cancel);
-        let ocr_active = Arc::clone(&self.import_ocr_active);
-        let ocr = self.settings.recognize_text_in_images
-            && self.ocr_model_health() == muninn_ocr::ModelHealth::Ok;
-        let model_dir = muninn_ocr::model_dir(&self.state_home);
-        thread::spawn(move || {
-            // A parser panic is one failed import: catch the unwind, then let
-            // the default hook print the panic like any other thread. The
-            // window and the vault are untouched.
-            let converted =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(&item.path)));
-            let message = match converted {
-                Ok(Ok(converted)) => ImportMessage::Converted {
-                    path: item.path,
-                    folder: item.folder,
-                    name,
-                    converted,
-                },
-                Ok(Err(ImportError::NeedsOcr { pages, page_count })) if ocr => ocr_import(
-                    &item,
-                    &name,
-                    &pages,
-                    page_count,
-                    &model_dir,
-                    &cancel,
-                    &ocr_active,
-                    &sender,
-                ),
-                Ok(Err(error)) => ImportMessage::Failed { name, error },
-                Err(_) => ImportMessage::Panicked { name },
-            };
-            let _ = sender.send(message);
-        });
+        self.import_inbox = None;
+        self.import_queue.clear();
+        self.import_vault = None;
+        self.import_active_name = None;
+    }
+
+    fn import_vault_matches(&self) -> bool {
+        self.import_vault
+            .as_deref()
+            .is_none_or(|vault| crate::state::same_path(vault, &self.vault.root))
     }
 
     /// Stop a scanned-PDF OCR import. The current page may still finish.
@@ -204,57 +260,97 @@ impl State {
             if !disconnected {
                 return false;
             }
-            // The worker vanished without a message: free the slot so the
-            // queue keeps moving instead of looking busy forever.
+            // The worker vanished without a terminal message: free the slot
+            // and tell the user which import failed instead of leaving stale
+            // progress text behind.
+            let name = self.import_active_name.take();
+            let matches = self.import_vault_matches();
             self.import_inbox = None;
             self.import_ocr_active.store(false, Ordering::SeqCst);
+            self.import_vault = None;
+            if matches {
+                self.notice = None;
+                if let Some(name) = name {
+                    self.error = Some(import_failed(&name));
+                }
+            }
             self.start_next_import();
             return true;
         }
+        let matches_vault = self.import_vault_matches();
         let mut finished = false;
         for message in messages {
             match message {
                 ImportMessage::Progress { done, total } => {
-                    self.notice = Some(format!("{} {done}/{total}", t(TextKey::ImportOcrProgress)));
+                    if matches_vault {
+                        self.notice =
+                            Some(format!("{} {done}/{total}", t(TextKey::ImportOcrProgress)));
+                    }
                 }
                 ImportMessage::Converted {
                     path,
                     folder,
                     name,
                     converted,
+                    source_bytes,
+                    from_ocr,
                 } => {
                     self.import_inbox = None;
                     self.import_ocr_active.store(false, Ordering::SeqCst);
-                    if self.import_cancel.load(Ordering::SeqCst) {
-                        self.notice = None;
-                        self.error = Some(t(TextKey::ImportOcrCancelled).to_owned());
+                    if matches_vault {
+                        if from_ocr
+                            && (self.import_cancel.load(Ordering::SeqCst)
+                                || !self.settings.recognize_text_in_images)
+                        {
+                            self.notice = None;
+                            self.error = Some(t(TextKey::ImportOcrCancelled).to_owned());
+                        } else {
+                            self.finish_import(&folder, &name, converted, &source_bytes);
+                        }
                     } else {
-                        self.finish_import(&path, &folder, &name, converted);
+                        self.notice = None;
                     }
+                    let _ = (path, name);
                     finished = true;
                 }
                 ImportMessage::Failed { name, error } => {
                     self.import_inbox = None;
-                    self.notice = None;
-                    self.error = Some(import_error_text(&name, &error));
+                    if matches_vault {
+                        self.notice = None;
+                        self.error = Some(import_error_text(&name, &error));
+                    }
                     finished = true;
                 }
                 ImportMessage::Panicked { name } => {
                     self.import_inbox = None;
-                    self.notice = None;
-                    self.error = Some(import_failed(&name));
+                    if matches_vault {
+                        self.notice = None;
+                        self.error = Some(import_failed(&name));
+                    }
+                    finished = true;
+                }
+                ImportMessage::OcrFailed { name } => {
+                    self.import_inbox = None;
+                    if matches_vault {
+                        self.notice = None;
+                        self.error = Some(import_ocr_failed(&name));
+                    }
                     finished = true;
                 }
                 ImportMessage::Cancelled => {
                     self.import_inbox = None;
-                    self.notice = None;
-                    self.error = Some(t(TextKey::ImportOcrCancelled).to_owned());
+                    if matches_vault {
+                        self.notice = None;
+                        self.error = Some(t(TextKey::ImportOcrCancelled).to_owned());
+                    }
                     finished = true;
                 }
             }
         }
         if finished {
             self.import_ocr_active.store(false, Ordering::SeqCst);
+            self.import_vault = None;
+            self.import_active_name = None;
             self.start_next_import();
         }
         true
@@ -262,7 +358,19 @@ impl State {
 
     /// Write one converted document beside the current note: the note itself,
     /// one file per embedded image and the original source, then select it.
-    fn finish_import(&mut self, source: &Path, folder: &str, name: &str, converted: Converted) {
+    fn finish_import(
+        &mut self,
+        folder: &str,
+        name: &str,
+        converted: Converted,
+        source_bytes: &[u8],
+    ) {
+        self.flush();
+        if self.dirty() {
+            self.notice = None;
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeImport).to_owned());
+            return;
+        }
         let dir = if folder.is_empty() {
             self.vault.root.clone()
         } else {
@@ -293,7 +401,6 @@ impl State {
         }
         body.push_str(&format!("![[{source_name}]]\n"));
 
-        self.flush();
         let note_path = match self.vault.create_note_with_body_in(&title, folder, &body) {
             Ok(path) => path,
             Err(error) => {
@@ -316,8 +423,9 @@ impl State {
             }
         }
         if write_failed.is_none() {
-            match atomic_copy(source, &dir.join(&source_name)) {
-                Ok(()) => {}
+            let path = dir.join(&source_name);
+            match atomic_write(&path, source_bytes) {
+                Ok(()) => written_files.push(path),
                 Err(error) => write_failed = Some(error),
             }
         }
@@ -353,6 +461,7 @@ impl State {
 fn ocr_import(
     item: &ImportQueueItem,
     name: &str,
+    source_bytes: Vec<u8>,
     pages: &[u32],
     page_count: u32,
     model_dir: &Path,
@@ -360,28 +469,25 @@ fn ocr_import(
     ocr_active: &AtomicBool,
     sender: &mpsc::Sender<ImportMessage>,
 ) -> ImportMessage {
-    let Ok(bytes) = std::fs::read(&item.path) else {
-        return ImportMessage::Failed {
-            name: name.to_owned(),
-            error: ImportError::Io,
-        };
-    };
     let reader = match muninn_ocr::OcrsReader::from_model_dir(model_dir) {
         Ok(reader) => reader,
         Err(_) => {
-            return ImportMessage::Failed {
+            return ImportMessage::OcrFailed {
                 name: name.to_owned(),
-                error: ImportError::NeedsOcr {
-                    pages: pages.to_vec(),
-                    page_count,
-                },
             };
         }
     };
     ocr_active.store(true, Ordering::SeqCst);
-    let result = muninn_ocr::ocr_pdf(&bytes, pages, page_count, &reader, cancel, |done, total| {
-        let _ = sender.send(ImportMessage::Progress { done, total });
-    });
+    let result = muninn_ocr::ocr_pdf(
+        &source_bytes,
+        pages,
+        page_count,
+        &reader,
+        cancel,
+        |done, total| {
+            let _ = sender.send(ImportMessage::Progress { done, total });
+        },
+    );
     ocr_active.store(false, Ordering::SeqCst);
     match result {
         Ok(_) if cancel.load(Ordering::SeqCst) => ImportMessage::Cancelled,
@@ -402,21 +508,15 @@ fn ocr_import(
                 source_name: name.to_owned(),
                 skipped_assets: 0,
             },
+            source_bytes,
+            from_ocr: true,
         },
-        Ok(_) => ImportMessage::Failed {
+        Ok(_) => ImportMessage::OcrFailed {
             name: name.to_owned(),
-            error: ImportError::NeedsOcr {
-                pages: pages.to_vec(),
-                page_count,
-            },
         },
         Err(muninn_ocr::PdfOcrError::Cancelled) => ImportMessage::Cancelled,
-        Err(_) => ImportMessage::Failed {
+        Err(_) => ImportMessage::OcrFailed {
             name: name.to_owned(),
-            error: ImportError::NeedsOcr {
-                pages: pages.to_vec(),
-                page_count,
-            },
         },
     }
 }
@@ -591,6 +691,8 @@ mod tests {
                 source_name: "source.pdf".to_owned(),
                 skipped_assets: 0,
             },
+            source_bytes: b"%PDF-1.4".to_vec(),
+            from_ocr: true,
         })
         .expect("send");
         assert!(state.poll_import());
@@ -602,6 +704,128 @@ mod tests {
             .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("md"))
             .count();
         assert_eq!(notes, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vault_switch_drops_pending_imports_and_refuses_stale_completion() {
+        let vault_a = muninn_core::testing::TempVault::new(&[("Home.md", "# Home\n")]);
+        let vault_b = muninn_core::testing::TempVault::new(&[("Start.md", "# Start\n")]);
+        let home = std::env::temp_dir().join(format!(
+            "muninn-import-switch-{}-{}",
+            std::process::id(),
+            vault_a.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = State::with_state_home(vault_a.path().to_path_buf(), home.clone());
+        let (tx, rx) = mpsc::channel();
+        state.import_inbox = Some(rx);
+        state.import_vault = Some(vault_a.path().to_path_buf());
+        state.import_active_name = Some("scan.pdf".to_owned());
+        tx.send(ImportMessage::Converted {
+            path: vault_a.path().join("scan.pdf"),
+            folder: String::new(),
+            name: "scan.pdf".to_owned(),
+            converted: Converted {
+                markdown: "# Should not land in B".to_owned(),
+                assets: Vec::new(),
+                source_name: "scan.pdf".to_owned(),
+                skipped_assets: 0,
+            },
+            source_bytes: b"%PDF-1.4".to_vec(),
+            from_ocr: true,
+        })
+        .expect("send");
+        assert!(state.switch_vault(vault_b.path().to_path_buf()));
+        assert!(!state.import_busy(), "old import receiver was dropped");
+        assert!(!state.poll_import());
+        assert!(!vault_b.path().join("Should not land in B.md").exists());
+        assert!(!vault_b.path().join("scan.pdf").exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn ocr_completion_after_recognition_is_disabled_is_discarded() {
+        let dir =
+            std::env::temp_dir().join(format!("muninn-import-disabled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("vault dir");
+        let mut state = State::with_state_home(dir.clone(), dir.join("state"));
+        state.settings.recognize_text_in_images = true;
+        let (tx, rx) = mpsc::channel();
+        state.import_inbox = Some(rx);
+        state.import_vault = Some(state.vault.root.clone());
+        state.import_active_name = Some("scan.pdf".to_owned());
+        tx.send(ImportMessage::Converted {
+            path: dir.join("scan.pdf"),
+            folder: String::new(),
+            name: "scan.pdf".to_owned(),
+            converted: Converted {
+                markdown: "# Should not land".to_owned(),
+                assets: Vec::new(),
+                source_name: "scan.pdf".to_owned(),
+                skipped_assets: 0,
+            },
+            source_bytes: b"%PDF-1.4".to_vec(),
+            from_ocr: true,
+        })
+        .expect("send");
+        state.set_recognize_text_in_images(false);
+        assert!(state.poll_import());
+        assert!(state.error.is_some());
+        assert!(!dir.join("Should not land.md").exists());
+        assert!(!dir.join("scan.pdf").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dirty_editor_blocks_ocr_import_commit() {
+        let vault_dir = muninn_core::testing::TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = State::with_state_home(vault_dir.path().to_path_buf(), home);
+        let id = state.vault.resolve("Home").expect("Home");
+        state.open_note(id);
+        // Make the open note conflict on save so it stays dirty after flush.
+        std::fs::write(vault_dir.path().join("Home.md"), "# External change\n")
+            .expect("external edit");
+        state.editor.replace_text("# Local edit\n");
+        state.finish_import(
+            "",
+            "scan.pdf",
+            Converted {
+                markdown: "# Imported".to_owned(),
+                assets: Vec::new(),
+                source_name: "scan.pdf".to_owned(),
+                skipped_assets: 0,
+            },
+            b"%PDF-1.4",
+        );
+        let expected = t(TextKey::ErrorSaveNoteBeforeImport);
+        assert_eq!(state.error.as_deref(), Some(expected));
+        assert!(!vault_dir.path().join("Imported.md").exists());
+        assert!(!vault_dir.path().join("scan.pdf").exists());
+        assert!(state.dirty(), "the local edit is still preserved");
+    }
+
+    #[test]
+    fn vanished_import_worker_reports_failure_and_clears_progress() {
+        let dir =
+            std::env::temp_dir().join(format!("muninn-import-vanished-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("vault dir");
+        let mut state = State::with_state_home(dir.clone(), dir.join("state"));
+        let (tx, rx) = mpsc::channel();
+        state.import_inbox = Some(rx);
+        state.import_vault = Some(state.vault.root.clone());
+        state.import_active_name = Some("scan.pdf".to_owned());
+        state.notice = Some("Reading scanned pages… 1/3".to_owned());
+        drop(tx);
+        assert!(state.poll_import());
+        assert!(state.notice.is_none());
+        let expected = import_failed("scan.pdf");
+        assert_eq!(state.error.as_deref(), Some(expected.as_str()));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -105,6 +105,8 @@ impl State {
             self.request_ocr_plan();
         } else {
             self.cancel_ocr();
+            #[cfg(feature = "native")]
+            self.cancel_import();
             self.ocr_status = OcrStatus::default();
             self.ocr_search.clear();
             self.ocr_hashes.clear();

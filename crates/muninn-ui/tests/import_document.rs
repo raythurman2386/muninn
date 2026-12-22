@@ -57,10 +57,9 @@ impl Drop for DropDir {
 }
 
 fn runtime(vault: &TempVault) -> Runtime<State> {
-    let state = State::with_state_home(
-        vault.path().to_path_buf(),
-        vault.path().with_extension("state"),
-    );
+    let state_home = vault.path().with_extension("state");
+    muninn_core::testing::remove_on_thread_exit(&state_home);
+    let state = State::with_state_home(vault.path().to_path_buf(), state_home);
     let mut rt = Runtime::new(state, view, (1180.0, 780.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
@@ -500,6 +499,7 @@ fn ocr_on_imports_scanned_pdf_text_when_models_are_present() {
         &scanned_pdf(&jpeg, image.width(), image.height()),
     );
     let state_home = vault.path().with_extension("state");
+    muninn_core::testing::remove_on_thread_exit(&state_home);
     let model_dir = state_home.join("muninn/models/ocr");
     fs::create_dir_all(&model_dir).expect("model dir");
     for name in ["text-detection.onnx", "text-recognition.onnx"] {
@@ -514,6 +514,7 @@ fn ocr_on_imports_scanned_pdf_text_when_models_are_present() {
         ..muninn_ui::Settings::default()
     };
     let config = vault.path().with_extension("config");
+    muninn_core::testing::remove_on_thread_exit(&config);
     let mut rt = Runtime::new(
         State::with_settings(vault.path().to_path_buf(), state_home, config, settings),
         view,
