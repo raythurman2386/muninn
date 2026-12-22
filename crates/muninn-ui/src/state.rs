@@ -1159,6 +1159,10 @@ pub struct State {
     /// native: document import.
     #[cfg(feature = "native")]
     pub(crate) import_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// True only while the import worker is running OCR (not a plain convert).
+    /// native: document import.
+    #[cfg(feature = "native")]
+    pub(crate) import_ocr_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// OCR worker messages, drained in [`crate::poll`].
     /// native: OCR.
     #[cfg(feature = "native")]
@@ -1621,6 +1625,8 @@ impl State {
             import_queue: Vec::new(),
             #[cfg(feature = "native")]
             import_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(feature = "native")]
+            import_ocr_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "native")]
             ocr_inbox: None,
             #[cfg(feature = "native")]
@@ -2844,8 +2850,16 @@ impl State {
     /// titles rank above body-only matches, then the matching actions.
     #[must_use]
     pub fn palette_items(&self) -> Vec<PaletteItem> {
+        self.palette_items_with_hits().0
+    }
+
+    /// Palette rows plus the image-hit snapshot they index into, so a view
+    /// build filters and builds snippets once instead of once per image row.
+    pub(crate) fn palette_items_with_hits(
+        &self,
+    ) -> (Vec<PaletteItem>, Vec<muninn_core::AttachmentHit>) {
         if self.palette.is_none() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let query = self.palette_field.text.trim().to_lowercase();
         let mut actions = PaletteAction::ALL.to_vec();
@@ -2896,6 +2910,7 @@ impl State {
             })
             .map(|note| PaletteItem::Kanban(note.id));
         let mut items = Vec::new();
+        let mut image_hits = Vec::new();
         if query.is_empty() {
             items.extend(actions.into_iter().map(PaletteItem::Action));
             items.extend(self.recent_note_ids().into_iter().map(PaletteItem::Recent));
@@ -2906,7 +2921,8 @@ impl State {
                     .into_iter()
                     .map(PaletteItem::Note),
             );
-            items.extend((0..self.search_image_hits_for(&query).len()).map(PaletteItem::Image));
+            image_hits = self.search_image_hits_for(&query);
+            items.extend((0..image_hits.len()).map(PaletteItem::Image));
             items.extend(kanbans);
             items.extend(
                 actions
@@ -2915,7 +2931,7 @@ impl State {
                     .map(PaletteItem::Action),
             );
         }
-        items
+        (items, image_hits)
     }
 
     /// Newest-first notes from this session's history, de-duplicated.
@@ -6051,7 +6067,7 @@ impl State {
             .is_some_and(|previous| previous.images != next.images)
         {
             self.clear_preview_images();
-            self.request_ocr_plan();
+            self.note_ocr_images_changed();
         }
         self.watched = Some(next);
     }
@@ -6096,7 +6112,7 @@ impl State {
             self.watched = Some(snapshot);
             self.clear_preview_images();
             #[cfg(feature = "native")]
-            self.request_ocr_plan();
+            self.note_ocr_images_changed();
             return true;
         }
         // A pending conflict already owns the next user action; do not stack
@@ -6105,7 +6121,7 @@ impl State {
             if previous.images != snapshot.images {
                 self.clear_preview_images();
                 #[cfg(feature = "native")]
-                self.request_ocr_plan();
+                self.note_ocr_images_changed();
             }
             self.watched = Some(snapshot);
             return false;
@@ -6497,7 +6513,7 @@ impl State {
                 self.refresh_watch();
                 self.refresh_vault_index();
                 #[cfg(feature = "native")]
-                self.request_ocr_plan();
+                self.note_ocr_images_changed();
             }
             Err(e) => self.error = Some(could_not_read_vault(e)),
         }
