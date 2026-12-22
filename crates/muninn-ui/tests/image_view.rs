@@ -77,7 +77,9 @@ fn missing_and_broken_images_become_placeholders() {
     let vault = TempVault::new(&[("Home.md", "See ![[gone.png]] and ![[bad.png]].\n")]);
     std::fs::write(vault.path().join("bad.png"), b"not an image").expect("bad");
     let mut state = state(&vault);
-    wait_until(&mut state, |source, _| source.contains("Broken image"));
+    wait_until(&mut state, |source, _| {
+        source.contains(&image_placeholder("bad.png", true))
+    });
     let id = state.selected.expect("note");
     let rewritten = state.vault.preview_note(&state.editor.text, id);
     let (source, pictures) = state.prepare_preview_images(&rewritten, id);
@@ -121,4 +123,34 @@ fn opening_an_image_stays_the_system_fallback() {
     assert_eq!(attachments.len(), 1);
     assert!(attachments[0].path.is_some());
     let _ = Path::new("pic.png");
+}
+
+#[test]
+fn an_oversized_attachment_file_is_rejected_without_reading_it_all() {
+    let vault = TempVault::new(&[("Home.md", "![[huge.png]]\n")]);
+    let path = vault.path().join("huge.png");
+    let file = std::fs::File::create(&path).expect("huge");
+    file.set_len(MAX_IMAGE_BYTES as u64 + 1).expect("sparse");
+    let state = state(&vault);
+    let id = state.selected.expect("note");
+    assert_eq!(
+        image_bytes(&state.vault, id, "attachment:huge.png"),
+        Err(ImageReject::TooLarge)
+    );
+}
+
+#[test]
+fn image_syntax_in_code_is_not_replaced() {
+    let vault = TempVault::new(&[(
+        "Home.md",
+        "Inline `![sample](missing.png)` stays literal.\n\n```\n![fenced](missing.png)\n```\n",
+    )]);
+    let state = state(&vault);
+    let id = state.selected.expect("note");
+    let rewritten = state.vault.preview_note(&state.editor.text, id);
+    let (source, pictures) = state.prepare_preview_images(&rewritten, id);
+    assert!(pictures.is_empty());
+    assert!(source.contains("`![sample](missing.png)`"), "{source}");
+    assert!(source.contains("![fenced](missing.png)"), "{source}");
+    assert!(!source.contains("Missing image"), "{source}");
 }

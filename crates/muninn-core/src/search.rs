@@ -112,19 +112,14 @@ impl Vault {
                 continue;
             }
             let name = rel.rsplit('/').next().unwrap_or(rel.as_str()).to_owned();
-            let referenced = if closed_lock {
-                readable.paths.contains(rel)
-            } else {
-                readable.paths.contains(rel) || readable.names.contains(&name)
-            };
-            if closed_lock && !referenced {
+            if closed_lock && !readable.paths.contains(rel) {
                 continue;
             }
             hits.push(AttachmentHit {
                 rel: rel.clone(),
                 name,
                 snippet: snippet_around(&entry.text, &q),
-                note_id: readable.note_for(rel, closed_lock),
+                note_id: readable.note_for(rel),
                 lines: entry.lines.clone(),
             });
         }
@@ -139,14 +134,12 @@ impl Vault {
                 continue;
             };
             for attachment in self.attachments(source, note.id) {
-                refs.names.insert(attachment.name.clone());
                 if let Some(path) = attachment.path.as_ref()
                     && let Some(rel) = rel_under_root(&self.root, path)
                 {
                     refs.paths.insert(rel.clone());
                     refs.notes.entry(rel).or_insert(note.id);
                 }
-                refs.by_name.entry(attachment.name).or_insert(note.id);
             }
         }
         refs
@@ -156,21 +149,12 @@ impl Vault {
 #[derive(Default)]
 struct ReadableAttachments {
     paths: BTreeSet<String>,
-    names: BTreeSet<String>,
     notes: BTreeMap<String, usize>,
-    by_name: BTreeMap<String, usize>,
 }
 
 impl ReadableAttachments {
-    fn note_for(&self, rel: &str, closed_lock: bool) -> Option<usize> {
-        self.notes.get(rel).copied().or_else(|| {
-            if closed_lock {
-                return None;
-            }
-            rel.rsplit('/')
-                .next()
-                .and_then(|name| self.by_name.get(name).copied())
-        })
+    fn note_for(&self, rel: &str) -> Option<usize> {
+        self.notes.get(rel).copied()
     }
 }
 
@@ -189,13 +173,16 @@ fn snippet_around(text: &str, query: &str) -> String {
     if query.is_empty() {
         return chars.into_iter().take(80).collect();
     }
-    let mut folded = String::new();
-    let mut char_at_byte = Vec::new();
+    let folded = text.to_lowercase();
+    let mut char_at_byte = vec![0usize; folded.len()];
+    let mut byte = 0usize;
     for (index, ch) in chars.iter().enumerate() {
-        for lower in ch.to_lowercase() {
-            folded.push(lower);
+        let lower_len: usize = ch.to_lowercase().map(char::len_utf8).sum();
+        let end = (byte + lower_len).min(folded.len());
+        if byte < end {
+            char_at_byte[byte..end].fill(index);
         }
-        char_at_byte.resize(folded.len(), index);
+        byte = end;
     }
     let Some(at) = folded.find(query) else {
         return chars.into_iter().take(80).collect();
@@ -327,6 +314,45 @@ mod tests {
             let snippet = super::snippet_around(text, "orchard");
             assert!(snippet.contains("orchard"), "{text} -> {snippet}");
         }
+    }
+
+    #[test]
+    fn snippet_around_finds_greek_sigma_after_eighty_chars() {
+        let text = format!("{} ΟΣ", "x".repeat(100));
+        let query = "ος";
+        assert!(text.to_lowercase().contains(query));
+        let snippet = super::snippet_around(&text, query);
+        assert!(snippet.contains("ΟΣ"), "{text} -> {snippet}");
+    }
+
+    #[test]
+    fn an_orphan_attachment_does_not_inherit_a_same_named_notes_id() {
+        let tmp = TempVault::new(&[(
+            "Public.md",
+            "# Public
+
+![[public/orchid.png]]
+",
+        )]);
+        std::fs::create_dir(tmp.path().join("public")).expect("public dir");
+        std::fs::create_dir(tmp.path().join("orphan")).expect("orphan dir");
+        std::fs::write(tmp.path().join("public/orchid.png"), b"public").expect("public");
+        std::fs::write(tmp.path().join("orphan/orchid.png"), b"orphan").expect("orphan");
+        let v = tmp.load();
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert("public/orchid.png".to_owned(), "public-sha".to_owned());
+        hashes.insert("orphan/orchid.png".to_owned(), "orphan-sha".to_owned());
+        let hits = v.search_attachments(
+            "orchard",
+            &[derived("orphan/orchid.png", "orphan-sha", "orphan orchard")],
+            &hashes,
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel, "orphan/orchid.png");
+        assert_eq!(
+            hits[0].note_id, None,
+            "the unrelated note owns a different path"
+        );
     }
 
     #[test]

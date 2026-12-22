@@ -224,6 +224,15 @@ impl State {
         }
     }
 
+    /// A vault scan or watcher saw image metadata change: refresh current
+    /// hashes even when models are missing, then plan any new OCR work.
+    pub(crate) fn note_ocr_images_changed(&mut self) {
+        if self.settings.recognize_text_in_images {
+            self.ocr_search_ready = false;
+            self.request_ocr_plan();
+        }
+    }
+
     /// Drain OCR progress and download results. Called from [`crate::poll`].
     pub(crate) fn poll_ocr(&mut self) -> bool {
         let mut changed = false;
@@ -282,7 +291,7 @@ impl State {
                 }
             } else if control.is_paused() {
                 control.resume();
-                self.ocr_status.paused = false;
+                self.clear_power_paused();
                 changed = true;
             }
         }
@@ -339,11 +348,32 @@ impl State {
             self.ocr_on_demand = false;
         }
         if self.ocr_inbox.is_none() && self.ocr_plan_requested && !self.loading() {
-            self.ocr_plan_requested = false;
-            self.start_ocr_if_ready();
-            changed = true;
+            let power_ok = ocr_may_run(
+                self.ocr_power_limited,
+                self.ocr_charging,
+                self.ocr_battery_percent,
+                self.ocr_on_demand,
+            );
+            if power_ok {
+                self.ocr_plan_requested = false;
+                self.start_ocr_if_ready();
+                changed = true;
+            } else if !self.ocr_status.paused {
+                self.ocr_status.paused = true;
+                self.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
+                changed = true;
+            }
         }
         changed
+    }
+
+    /// Clear the battery-pause indicator when OCR is allowed to run again.
+    fn clear_power_paused(&mut self) {
+        let battery = t(TextKey::SettingsOcrBatteryPaused);
+        if self.ocr_status.message.as_deref() == Some(battery) {
+            self.ocr_status.message = None;
+        }
+        self.ocr_status.paused = false;
     }
 
     /// Stop the worker. The current item may still finish.
@@ -396,6 +426,7 @@ impl State {
             self.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
             return;
         }
+        self.clear_power_paused();
         match self.ocr_model_health() {
             ModelHealth::Ok => {}
             other => {
@@ -419,6 +450,7 @@ impl State {
         self.ocr_status.running = true;
         self.ocr_status.done = 0;
         self.ocr_status.total = rels.len();
+        self.ocr_plan_requested = false;
         thread::spawn(move || {
             index_rels(store, &root, &rels, &cache, &models, &control, &sender);
         });
@@ -440,6 +472,7 @@ impl State {
             return;
         };
         let store = self.vault.store();
+        let reliable_mtime = store.capabilities().reliable_mtime;
         let mut live = std::collections::BTreeSet::new();
         for file in self.vault.files() {
             if !is_image_attachment(&file.rel) {
@@ -447,18 +480,38 @@ impl State {
             }
             live.insert(file.rel.clone());
             let path = self.vault.root.join(&file.rel);
+            if !path_stays_in_vault(&self.vault.root, &path) {
+                self.ocr_hashes.remove(&file.rel);
+                self.ocr_hash_stamp.remove(&file.rel);
+                continue;
+            }
             let Ok(meta) = store.metadata(&path) else {
+                self.ocr_hashes.remove(&file.rel);
+                self.ocr_hash_stamp.remove(&file.rel);
                 continue;
             };
+            if meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 {
+                self.ocr_hashes.remove(&file.rel);
+                self.ocr_hash_stamp.remove(&file.rel);
+                continue;
+            }
             let stamp = (meta.len, meta.modified);
-            if self.ocr_hash_stamp.get(&file.rel) == Some(&stamp)
+            if reliable_mtime
+                && meta.modified.is_some()
+                && self.ocr_hash_stamp.get(&file.rel) == Some(&stamp)
                 && self.ocr_hashes.contains_key(&file.rel)
             {
                 continue;
             }
-            if let Ok(bytes) = store.read_bytes(&path) {
-                self.ocr_hashes.insert(file.rel.clone(), sha256_hex(&bytes));
-                self.ocr_hash_stamp.insert(file.rel, stamp);
+            match store.read_bytes(&path) {
+                Ok(bytes) if bytes.len() <= muninn_ocr::MAX_INPUT_BYTES => {
+                    self.ocr_hashes.insert(file.rel.clone(), sha256_hex(&bytes));
+                    self.ocr_hash_stamp.insert(file.rel, stamp);
+                }
+                _ => {
+                    self.ocr_hashes.remove(&file.rel);
+                    self.ocr_hash_stamp.remove(&file.rel);
+                }
             }
         }
         self.ocr_hashes.retain(|rel, _| live.contains(rel));
@@ -973,7 +1026,13 @@ mod tests {
     fn a_plan_made_on_battery_starts_after_charging_resumes() {
         let mut state = battery_state();
         state.request_ocr_plan();
-        state.poll_ocr();
+        assert!(state.poll_ocr());
+        assert!(state.ocr_plan_requested);
+        assert!(state.ocr_status.paused);
+        assert!(
+            !state.poll_ocr(),
+            "blocked plan must not report a change every poll"
+        );
         assert!(state.ocr_plan_requested);
         assert!(state.ocr_waiting_for_power());
         set_ocr_power(&mut state, true, true, 50);
@@ -985,6 +1044,17 @@ mod tests {
     fn android_without_a_power_report_stays_limited() {
         assert_eq!(ocr_power_limited_default(), cfg!(target_os = "android"));
         assert!(!ocr_may_run(true, false, 100, false));
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        assert!(!state.ocr_charging);
+        assert_eq!(state.ocr_battery_percent, 0);
+        state.ocr_status.paused = true;
+        state.ocr_status.message = Some(t(TextKey::SettingsOcrBatteryPaused).to_owned());
+        state.clear_power_paused();
+        assert!(!state.ocr_status.paused);
+        assert!(state.ocr_status.message.is_none());
     }
 
     #[test]
@@ -1136,5 +1206,47 @@ mod tests {
         fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
             self.inner.canonicalize(path)
         }
+    }
+
+    #[test]
+    fn reload_drops_hashes_for_missing_and_oversized_images() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = vault_dir
+            .path()
+            .with_extension(format!("state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        std::fs::write(vault_dir.path().join("gone.png"), b"gone").expect("gone");
+        let huge = std::fs::File::create(vault_dir.path().join("huge.png")).expect("huge");
+        huge.set_len(muninn_ocr::MAX_INPUT_BYTES as u64 + 1)
+            .expect("sparse huge");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        state.ocr_hashes.insert("gone.png".into(), "old".into());
+        state.ocr_hashes.insert("huge.png".into(), "old".into());
+        state.ocr_hash_stamp.insert("gone.png".into(), (4, None));
+        state.ocr_hash_stamp.insert("huge.png".into(), (4, None));
+        std::fs::remove_file(vault_dir.path().join("gone.png")).expect("remove");
+        // The vault still lists both files; metadata/limit checks must clear
+        // their old hashes instead of retaining stale searchable entries.
+        state.reload_ocr_search();
+        assert!(!state.ocr_hashes.contains_key("gone.png"));
+        assert!(!state.ocr_hashes.contains_key("huge.png"));
+        assert!(!state.ocr_hash_stamp.contains_key("gone.png"));
+        assert!(!state.ocr_hash_stamp.contains_key("huge.png"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn image_change_marks_search_index_dirty() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        state.settings.recognize_text_in_images = true;
+        state.ocr_search_ready = true;
+        state.note_ocr_images_changed();
+        assert!(state.ocr_plan_requested);
+        assert!(!state.ocr_search_ready);
     }
 }
