@@ -2,7 +2,9 @@
 
 use std::sync::atomic::AtomicBool;
 
-use muninn_ocr::{FakeReader, OcrLine, OcrsReader, PageSource, ocr_pdf, page_image};
+#[cfg(feature = "ocrs")]
+use muninn_ocr::OcrsReader;
+use muninn_ocr::{FakeReader, OcrLine, PageSource, ocr_pdf, page_image};
 
 fn jpeg_from_png(png: &[u8]) -> Vec<u8> {
     let image = image::load_from_memory(png).expect("png").to_rgb8();
@@ -169,6 +171,7 @@ fn an_oversize_page_is_skipped_with_a_note() {
     assert_eq!(reader.calls(), 0);
 }
 
+#[cfg(feature = "ocrs")]
 #[test]
 fn real_models_read_a_scanned_page_when_provided() {
     let Some(dir) = std::env::var_os("MUNINN_OCR_MODELS") else {
@@ -192,4 +195,63 @@ fn real_models_read_a_scanned_page_when_provided() {
         "{}",
         text.markdown
     );
+}
+
+fn image_and_vector_page_pdf(jpeg: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let content = format!("q {width} 0 0 {height} 0 0 cm /Im0 Do Q 0 0 1 rg 5 5 10 10 re f");
+    pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+        )
+        .into_bytes(),
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"
+            ),
+            jpeg,
+        ),
+        stream("", content.as_bytes()),
+    ])
+}
+
+#[test]
+fn a_page_with_vector_marks_beside_its_image_is_rendered_not_extracted() {
+    let (jpeg, width, height) = hello_jpeg();
+    let pdf = image_and_vector_page_pdf(&jpeg, width, height);
+    let page = page_image(&pdf, 1).expect("page");
+    assert_eq!(page.source, PageSource::Rendered);
+}
+
+struct CancelOnRead<'a> {
+    inner: FakeReader,
+    cancel: &'a AtomicBool,
+}
+
+impl muninn_ocr::TextReader for CancelOnRead<'_> {
+    fn id(&self) -> muninn_ocr::EngineId {
+        self.inner.id()
+    }
+
+    fn read(
+        &self,
+        image: &muninn_ocr::RgbImage,
+    ) -> Result<muninn_ocr::OcrOutput, muninn_ocr::OcrError> {
+        self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.inner.read(image)
+    }
+}
+
+#[test]
+fn cancellation_during_the_final_page_is_not_reported_as_success() {
+    let (jpeg, width, height) = hello_jpeg();
+    let pdf = image_page_pdf(&jpeg, width, height);
+    let cancel = AtomicBool::new(false);
+    let reader = CancelOnRead {
+        inner: fake(),
+        cancel: &cancel,
+    };
+    let result = ocr_pdf(&pdf, &[1], 1, &reader, &cancel, |_, _| {});
+    assert_eq!(result, Err(muninn_ocr::PdfOcrError::Cancelled));
 }
