@@ -84,20 +84,57 @@ impl TextReader for PaddleReader {
                 confidence: Some(confidence),
             });
         }
-        lines.sort_by(|a, b| {
-            a.quad[0]
-                .1
-                .partial_cmp(&b.quad[0].1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(
-                    a.quad[0]
-                        .0
-                        .partial_cmp(&b.quad[0].0)
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                )
-        });
+        sort_reading_order(&mut lines);
         Ok(OcrOutput { lines })
     }
+}
+
+/// Sort detected lines into rows by vertical overlap, then left to right.
+fn sort_reading_order(lines: &mut Vec<OcrLine>) {
+    let mut rows: Vec<Vec<OcrLine>> = Vec::new();
+    for line in lines.drain(..) {
+        let joins = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                row.iter()
+                    .map(|other| vertical_overlap(other, &line))
+                    .filter(|&overlap| overlap > 0.0)
+                    .reduce(f32::max)
+                    .map(|overlap| (index, overlap))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index);
+        match joins {
+            Some(index) => rows[index].push(line),
+            None => rows.push(vec![line]),
+        }
+    }
+    rows.sort_by(|a, b| row_top(a).total_cmp(&row_top(b)));
+    for mut row in rows {
+        row.sort_by(|a, b| a.quad[0].0.total_cmp(&b.quad[0].0));
+        lines.extend(row);
+    }
+}
+
+fn vertical_overlap(a: &OcrLine, b: &OcrLine) -> f32 {
+    let a_top = a.quad[0].1.min(a.quad[1].1);
+    let a_bottom = a.quad[2].1.max(a.quad[3].1);
+    let b_top = b.quad[0].1.min(b.quad[1].1);
+    let b_bottom = b.quad[2].1.max(b.quad[3].1);
+    let overlap = a_bottom.min(b_bottom) - a_top.max(b_top);
+    let shorter = (a_bottom - a_top).min(b_bottom - b_top).max(1.0);
+    if overlap * 2.0 >= shorter {
+        overlap
+    } else {
+        0.0
+    }
+}
+
+fn row_top(row: &[OcrLine]) -> f32 {
+    row.iter()
+        .map(|line| line.quad[0].1.min(line.quad[1].1))
+        .fold(f32::INFINITY, f32::min)
 }
 
 #[derive(Clone, Copy)]
@@ -435,7 +472,7 @@ fn parse_dictionary(yaml: &str) -> Result<Vec<String>, OcrError> {
 }
 
 fn unquote(entry: &str) -> String {
-    let entry = entry.trim();
+    let entry = entry.trim_matches([' ', '\t']);
     if entry.len() >= 2 && entry.starts_with('\'') && entry.ends_with('\'') {
         entry[1..entry.len() - 1].replace("''", "'")
     } else if entry.len() >= 2 && entry.starts_with('"') && entry.ends_with('"') {
@@ -454,6 +491,30 @@ mod tests {
         let yaml = "PostProcess:\n  character_dict:\n  - A\n  - ' '\n  - \"B\"\nOther: 1\n";
         let dictionary = parse_dictionary(yaml).expect("dict");
         assert_eq!(dictionary, vec!["A", " ", "B"]);
+    }
+
+    #[test]
+    fn dictionary_parser_keeps_ideographic_space_entries() {
+        let yaml = "character_dict:\n  - \u{3000}\n  - A\n  - ' '\nOther: 1\n";
+        let dictionary = parse_dictionary(yaml).expect("dict");
+        assert_eq!(dictionary, vec!["\u{3000}", "A", " "]);
+    }
+
+    #[test]
+    fn same_row_fragments_sort_left_to_right_with_top_jitter() {
+        let line = |text: &str, left: f32, top: f32, right: f32, bottom: f32| OcrLine {
+            text: text.to_owned(),
+            quad: [(left, top), (right, top), (right, bottom), (left, bottom)],
+            confidence: Some(0.9),
+        };
+        let mut lines = vec![
+            line("right", 200.0, 100.0, 300.0, 120.0),
+            line("left", 10.0, 101.0, 100.0, 119.0),
+            line("below", 10.0, 140.0, 100.0, 160.0),
+        ];
+        sort_reading_order(&mut lines);
+        let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["left", "right", "below"]);
     }
 
     #[test]
