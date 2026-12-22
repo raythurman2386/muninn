@@ -2533,6 +2533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "muninn-ocr"
+version = "0.20.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "muninn-saf"
 version = "0.20.0"
 dependencies = [

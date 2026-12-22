@@ -1,5 +1,21 @@
 # Third-party notices
 
+## notecraft-ocr-lab (MIT or Apache-2.0)
+
+The `muninn-ocr` crate adapts the engine-trait, line-and-box result,
+content-hash cache invalidation and atomic-write ideas from
+[notecraft-ocr-lab](https://github.com/AlienTechSoftware/notecraft-ocr-lab)
+(`crates/ocr`), copyright its authors, dual-licensed MIT or Apache-2.0.
+See `crates/muninn-ocr/NOTICE.md`. Muninn keeps derived text in the app
+state home rather than beside each picture.
+
+ocrs model weights are CC BY-SA 4.0 and are not downloaded or bundled in
+this milestone. A later change that fetches those weights must ship their
+license text and credit.
+
+notes-app-research and Ente informed the OCR design only. No code from
+those projects is included.
+
 Muninn embeds third-party assets through its Rune dependency. These files ship
 in the binary only when the `rune-kit` `math` feature is enabled (as it is for
 the desktop, web and Android hosts): the deflated `ratex-math.wasm` module and

@@ -172,6 +172,9 @@ fn check_layers() -> Result<()> {
             continue;
         };
         let Some(allowed_for_crate) = allowed.get(name) else {
+            if name.starts_with("muninn-") {
+                problems.push(format!("{name} is missing from allowed_edges"));
+            }
             continue;
         };
         let Some(dependencies) = package
@@ -216,6 +219,10 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     // Import conversion is pure: anydoc in, Markdown and images out. It never
     // reads the vault or the UI, so it is a leaf like i18n and sync.
     allowed.insert("muninn-import", BTreeSet::new());
+    // Local OCR is a leaf: traits, derived-text cache and job planning. It
+    // never reads the vault index or the UI, and M1 ships no engine and no
+    // network. muninn-ui may depend on it later; nothing else may.
+    allowed.insert("muninn-ocr", BTreeSet::new());
     // Sync is UI-free. It does not depend on the vault index: the file bytes
     // are the source of truth, and the UI coordinates editor/watcher state.
     // Slice 8a adds exactly one edge, to core's `StateHome`: sync's small host
@@ -241,6 +248,7 @@ fn allowed_edges() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
             "muninn-core",
             "muninn-graph",
             "muninn-import",
+            "muninn-ocr",
             "muninn-sync",
             "muninn-transfer",
             "muninn-i18n",

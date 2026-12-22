@@ -18,6 +18,7 @@ muninn-app ──► muninn-ui ──► muninn-graph ──► muninn-core
 
 muninn-core, muninn-ui, muninn-app ──► muninn-i18n   (leaf: no dependencies)
 muninn-import ──► anydoc                             (leaf: no workspace dependencies)
+muninn-ocr                                           (leaf: no workspace dependencies)
 muninn-ui, muninn-web, muninn-android ──► muninn-transfer ──► muninn-core
 ```
 
@@ -28,8 +29,9 @@ muninn-ui, muninn-web, muninn-android ──► muninn-transfer ──► muninn
 | `muninn-i18n` | nothing in the workspace | English UI copy, typed helpers for counts and relative dates, and `DateNames` (months, weekdays, week start, AM/PM). A leaf with no external dependencies, so core, ui and app can all depend on it without an edge cycle. See `docs/i18n.md`. |
 | `muninn-sync` | `muninn-core` | Plans and transfers vault bytes. It does not read the UI or the link index; `StateHome` and `VaultStore` come from core so the engine also compiles for the browser. |
 | `muninn-import` | nothing in the workspace | Converts a local document to Markdown and its embedded images through `anydoc`. It never writes to the vault, starts work, or touches the network, so the UI decides where the results land. |
+| `muninn-ocr` | nothing in the workspace | Local OCR seam: engine trait, derived-text cache and job planning. The cache lives in the app state home (`<state home>/muninn/index/<vault-id>/ocr/`), never in the vault. M1 ships no engine, no model download and no network. `muninn-ui` may depend on it later. |
 | `muninn-transfer` | `muninn-core` | The stored-zip vault archive: export walks a `VaultStore`, import writes members back through it. Pure store work, so the browser, the phone and the tests share one codec and one archive format. |
-| `muninn-ui` | `muninn-core`, `muninn-graph`, `muninn-sync`, `muninn-import`, `muninn-transfer`, `muninn-i18n`, Rune | Owns state, rendering, input, and the manual sync session. |
+| `muninn-ui` | `muninn-core`, `muninn-graph`, `muninn-sync`, `muninn-import`, `muninn-ocr`, `muninn-transfer`, `muninn-i18n`, Rune | Owns state, rendering, input, and the manual sync session. |
 | `muninn-app` | `muninn-ui`, `muninn-i18n`, Rune, `rune-fx`, `wgpu` | Entry point, plus the FX compositor that owns the `rune-fx` renderer and the `wgpu` device types Rune hands it. |
 | `muninn-web` | `muninn-core`, `muninn-i18n`, `muninn-sync`, `muninn-transfer`, `muninn-ui` | Browser demo and web host: the shared UI over an OPFS vault, plus the wasm-only sync transport. |
 | `muninn-sync-worker` | `muninn-core`, `muninn-sync`, `muninn-web` | The web sync worker bundle: owns the OPFS vault store and links the engine, keeping the page bundle free of that edge. |
