@@ -224,6 +224,15 @@ impl State {
         }
     }
 
+    /// A vault scan or watcher saw image metadata change: refresh current
+    /// hashes even when models are missing, then plan any new OCR work.
+    pub(crate) fn note_ocr_images_changed(&mut self) {
+        if self.settings.recognize_text_in_images {
+            self.ocr_search_ready = false;
+            self.request_ocr_plan();
+        }
+    }
+
     /// Drain OCR progress and download results. Called from [`crate::poll`].
     pub(crate) fn poll_ocr(&mut self) -> bool {
         let mut changed = false;
@@ -463,6 +472,7 @@ impl State {
             return;
         };
         let store = self.vault.store();
+        let reliable_mtime = store.capabilities().reliable_mtime;
         let mut live = std::collections::BTreeSet::new();
         for file in self.vault.files() {
             if !is_image_attachment(&file.rel) {
@@ -470,18 +480,38 @@ impl State {
             }
             live.insert(file.rel.clone());
             let path = self.vault.root.join(&file.rel);
+            if !path_stays_in_vault(&self.vault.root, &path) {
+                self.ocr_hashes.remove(&file.rel);
+                self.ocr_hash_stamp.remove(&file.rel);
+                continue;
+            }
             let Ok(meta) = store.metadata(&path) else {
+                self.ocr_hashes.remove(&file.rel);
+                self.ocr_hash_stamp.remove(&file.rel);
                 continue;
             };
+            if meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 {
+                self.ocr_hashes.remove(&file.rel);
+                self.ocr_hash_stamp.remove(&file.rel);
+                continue;
+            }
             let stamp = (meta.len, meta.modified);
-            if self.ocr_hash_stamp.get(&file.rel) == Some(&stamp)
+            if reliable_mtime
+                && meta.modified.is_some()
+                && self.ocr_hash_stamp.get(&file.rel) == Some(&stamp)
                 && self.ocr_hashes.contains_key(&file.rel)
             {
                 continue;
             }
-            if let Ok(bytes) = store.read_bytes(&path) {
-                self.ocr_hashes.insert(file.rel.clone(), sha256_hex(&bytes));
-                self.ocr_hash_stamp.insert(file.rel, stamp);
+            match store.read_bytes(&path) {
+                Ok(bytes) if bytes.len() <= muninn_ocr::MAX_INPUT_BYTES => {
+                    self.ocr_hashes.insert(file.rel.clone(), sha256_hex(&bytes));
+                    self.ocr_hash_stamp.insert(file.rel, stamp);
+                }
+                _ => {
+                    self.ocr_hashes.remove(&file.rel);
+                    self.ocr_hash_stamp.remove(&file.rel);
+                }
             }
         }
         self.ocr_hashes.retain(|rel, _| live.contains(rel));
@@ -1176,5 +1206,47 @@ mod tests {
         fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
             self.inner.canonicalize(path)
         }
+    }
+
+    #[test]
+    fn reload_drops_hashes_for_missing_and_oversized_images() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = vault_dir
+            .path()
+            .with_extension(format!("state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        std::fs::write(vault_dir.path().join("gone.png"), b"gone").expect("gone");
+        let huge = std::fs::File::create(vault_dir.path().join("huge.png")).expect("huge");
+        huge.set_len(muninn_ocr::MAX_INPUT_BYTES as u64 + 1)
+            .expect("sparse huge");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        state.ocr_hashes.insert("gone.png".into(), "old".into());
+        state.ocr_hashes.insert("huge.png".into(), "old".into());
+        state.ocr_hash_stamp.insert("gone.png".into(), (4, None));
+        state.ocr_hash_stamp.insert("huge.png".into(), (4, None));
+        std::fs::remove_file(vault_dir.path().join("gone.png")).expect("remove");
+        // The vault still lists both files; metadata/limit checks must clear
+        // their old hashes instead of retaining stale searchable entries.
+        state.reload_ocr_search();
+        assert!(!state.ocr_hashes.contains_key("gone.png"));
+        assert!(!state.ocr_hashes.contains_key("huge.png"));
+        assert!(!state.ocr_hash_stamp.contains_key("gone.png"));
+        assert!(!state.ocr_hash_stamp.contains_key("huge.png"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn image_change_marks_search_index_dirty() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        state.settings.recognize_text_in_images = true;
+        state.ocr_search_ready = true;
+        state.note_ocr_images_changed();
+        assert!(state.ocr_plan_requested);
+        assert!(!state.ocr_search_ready);
     }
 }
