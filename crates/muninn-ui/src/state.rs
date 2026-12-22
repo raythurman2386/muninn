@@ -1159,6 +1159,10 @@ pub struct State {
     /// native: document import.
     #[cfg(feature = "native")]
     pub(crate) import_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// True only while the import worker is running OCR (not a plain convert).
+    /// native: document import.
+    #[cfg(feature = "native")]
+    pub(crate) import_ocr_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// OCR worker messages, drained in [`crate::poll`].
     /// native: OCR.
     #[cfg(feature = "native")]
@@ -1607,6 +1611,8 @@ impl State {
             import_queue: Vec::new(),
             #[cfg(feature = "native")]
             import_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(feature = "native")]
+            import_ocr_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "native")]
             ocr_inbox: None,
             #[cfg(feature = "native")]
