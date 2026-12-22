@@ -7,12 +7,14 @@
 //!
 //! The model weights this engine loads are CC BY-SA 4.0. See [`crate::models`].
 
+use std::fs;
 use std::path::Path;
 
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
 
+use crate::cache::sha256_hex;
 use crate::engine::{EngineId, OcrError, OcrLine, OcrOutput, RgbImage, TextReader};
-use crate::models::{MODELS, ModelHealth, catalog_hashes, check_models};
+use crate::models::{MODELS, ModelHealth, check_models};
 
 /// ocrs wrapper version stored in [`EngineId`].
 pub const OCRS_ENGINE_VERSION: &str = "0.14.0";
@@ -38,18 +40,29 @@ impl OcrsReader {
         Self::from_model_files(&dir.join(MODELS[0].name), &dir.join(MODELS[1].name))
     }
 
-    /// Load models from explicit paths. Does not re-check catalog hashes, so
-    /// tests can point at a folder the caller already verified.
+    /// Load models from explicit paths. The engine id records the SHA-256
+    /// hashes of the actual files loaded, so different weights never share a
+    /// cache producer id even when the caller skips the catalog check.
     ///
     /// # Errors
     ///
-    /// Returns [`OcrError::Model`] when a file cannot be loaded.
+    /// Returns [`OcrError::Model`] when a file cannot be read or loaded.
     pub fn from_model_files(detection: &Path, recognition: &Path) -> Result<Self, OcrError> {
-        let detection_model = rten::Model::load_file(detection)
+        let detection_bytes = fs::read(detection)
             .map_err(|error| OcrError::Model(format!("{}: {error}", detection.display())))?;
-        let recognition_model = rten::Model::load_file(recognition)
+        let recognition_bytes = fs::read(recognition)
             .map_err(|error| OcrError::Model(format!("{}: {error}", recognition.display())))?;
-        Self::from_loaded(detection_model, recognition_model)
+        let detection_hash = sha256_hex(&detection_bytes);
+        let recognition_hash = sha256_hex(&recognition_bytes);
+        let detection_model = rten::Model::load(detection_bytes)
+            .map_err(|error| OcrError::Model(format!("{}: {error}", detection.display())))?;
+        let recognition_model = rten::Model::load(recognition_bytes)
+            .map_err(|error| OcrError::Model(format!("{}: {error}", recognition.display())))?;
+        Self::from_loaded(
+            detection_model,
+            recognition_model,
+            vec![detection_hash, recognition_hash],
+        )
     }
 
     /// Load models from bytes, for hosts that cannot open a model folder.
@@ -58,16 +71,23 @@ impl OcrsReader {
     ///
     /// Returns [`OcrError::Model`] when the bytes are not a usable model.
     pub fn from_model_bytes(detection: &[u8], recognition: &[u8]) -> Result<Self, OcrError> {
+        let detection_hash = sha256_hex(detection);
+        let recognition_hash = sha256_hex(recognition);
         let detection_model = rten::Model::load(detection.to_vec())
             .map_err(|error| OcrError::Model(format!("detection: {error}")))?;
         let recognition_model = rten::Model::load(recognition.to_vec())
             .map_err(|error| OcrError::Model(format!("recognition: {error}")))?;
-        Self::from_loaded(detection_model, recognition_model)
+        Self::from_loaded(
+            detection_model,
+            recognition_model,
+            vec![detection_hash, recognition_hash],
+        )
     }
 
     fn from_loaded(
         detection_model: rten::Model,
         recognition_model: rten::Model,
+        model_hashes: Vec<String>,
     ) -> Result<Self, OcrError> {
         let engine = OcrEngine::new(OcrEngineParams {
             detection_model: Some(detection_model),
@@ -77,7 +97,7 @@ impl OcrsReader {
         .map_err(|error| OcrError::Failed(error.to_string()))?;
         Ok(Self {
             engine,
-            id: EngineId::new("ocrs", OCRS_ENGINE_VERSION, catalog_hashes()),
+            id: EngineId::new("ocrs", OCRS_ENGINE_VERSION, model_hashes),
         })
     }
 }
@@ -104,94 +124,26 @@ impl TextReader for OcrsReader {
             .recognize_text(&input, &lines)
             .map_err(|error| OcrError::Failed(error.to_string()))?;
 
-        let mut pieces = Vec::new();
+        let width = image.width as i32;
+        let height = image.height as i32;
+        let clamp = |x: i32, y: i32| (x.clamp(0, width) as f32, y.clamp(0, height) as f32);
+        let mut output = Vec::with_capacity(texts.len());
         for text_line in texts.into_iter().flatten() {
             let text = text_line.to_string();
             if text.trim().is_empty() {
                 continue;
             }
             let [top, left, bottom, right] = text_line.bounding_rect().tlbr();
-            pieces.push(Piece {
-                text: text.trim().to_owned(),
-                left,
-                top,
-                right,
-                bottom,
-            });
-        }
-
-        let width = image.width as i32;
-        let height = image.height as i32;
-        let clamp = |x: i32, y: i32| (x.clamp(0, width) as f32, y.clamp(0, height) as f32);
-        let mut output = Vec::new();
-        for row in group_rows(pieces) {
-            let (left, top) = clamp(row.left, row.top);
-            let (right, bottom) = clamp(row.right, row.bottom);
+            let (left, top) = clamp(left, top);
+            let (right, bottom) = clamp(right, bottom);
             output.push(OcrLine {
-                text: row.text,
+                text: text.trim().to_owned(),
                 quad: [(left, top), (right, top), (right, bottom), (left, bottom)],
                 confidence: None,
             });
         }
         Ok(OcrOutput { lines: output })
     }
-}
-
-struct Piece {
-    text: String,
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-fn group_rows(mut pieces: Vec<Piece>) -> Vec<Piece> {
-    pieces.sort_by_key(|piece| (piece.top, piece.left));
-    let mut rows: Vec<Vec<Piece>> = Vec::new();
-    for piece in pieces {
-        let joins = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
-                row.iter()
-                    .filter(|other| overlaps_vertically(other, &piece))
-                    .map(|other| overlap_amount(other, &piece))
-                    .max()
-                    .map(|amount| (index, amount))
-            })
-            .max_by_key(|&(_, amount)| amount)
-            .map(|(index, _)| index);
-        match joins {
-            Some(index) => rows[index].push(piece),
-            None => rows.push(vec![piece]),
-        }
-    }
-    rows.into_iter()
-        .map(|mut row| {
-            row.sort_by_key(|piece| piece.left);
-            Piece {
-                text: row
-                    .iter()
-                    .map(|piece| piece.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                left: row.iter().map(|piece| piece.left).min().unwrap_or(0),
-                top: row.iter().map(|piece| piece.top).min().unwrap_or(0),
-                right: row.iter().map(|piece| piece.right).max().unwrap_or(0),
-                bottom: row.iter().map(|piece| piece.bottom).max().unwrap_or(0),
-            }
-        })
-        .collect()
-}
-
-fn overlap_amount(a: &Piece, b: &Piece) -> i32 {
-    a.bottom.min(b.bottom) - a.top.max(b.top)
-}
-
-fn overlaps_vertically(a: &Piece, b: &Piece) -> bool {
-    let overlap = overlap_amount(a, b);
-    let shorter = (a.bottom - a.top).min(b.bottom - b.top).max(1);
-    overlap * 2 >= shorter
 }
 
 #[cfg(test)]
@@ -205,27 +157,5 @@ mod tests {
             Err(other) => panic!("expected a model error, got {other}"),
             Ok(_) => panic!("bad model bytes must not load"),
         }
-    }
-
-    #[test]
-    fn pieces_on_the_same_row_join_left_to_right() {
-        let rows = group_rows(vec![
-            Piece {
-                text: "6.00".to_owned(),
-                left: 200,
-                top: 12,
-                right: 240,
-                bottom: 30,
-            },
-            Piece {
-                text: "Sourdough".to_owned(),
-                left: 10,
-                top: 10,
-                right: 150,
-                bottom: 32,
-            },
-        ]);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].text, "Sourdough 6.00");
     }
 }
