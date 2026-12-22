@@ -52,6 +52,32 @@ muninn-vault-lint --no-fragments ~/notes
 Exit codes: `0` clean, `1` lint problems, `2` usage or vault read error. The CLI is read-only and
 never modifies the vault.
 
+## Performance comparison
+
+Warm-cache snapshot (2026-12-22): Linux x86-64, Ryzen 5 7640HS, glibc 2.44; 30 runs after
+3 warmups, stdout to `/dev/null`, wall time includes process startup (custom `wait4` harness);
+`muninn 0.21.0` vs `muninn-vault-lint 0.1.0`.
+
+| Workload | `muninn-vault-lint` | `muninn` | Result |
+| --- | ---: | ---: | --- |
+| Sample vault (18 notes): lint vs `--check` | **1.51 ms**, 7.3 MB RSS | 3.50 ms, 10.0 MB RSS | ~2.3× faster |
+| Sample vault: `--list-links` | **1.49 ms**, 7.3 MB | 4.16 ms, 10.0 MB | ~2.8× faster |
+| Official vault (245 notes): lint vs `--check` | **13.81 ms**, 7.3 MB | 19.02 ms, 13.6 MB | ~1.38× faster |
+| Official vault: lint `--no-fragments` | **13.82 ms** | 19.02 ms | ~1.38× faster |
+| Official vault: `--list-links` | **14.16 ms**, 7.3 MB | 25.47 ms, 13.7 MB | ~1.8× faster |
+| Installed binary size | **410 KB** | 80 MB | ~200× smaller |
+
+Caveats: the two tools do not do identical work — `muninn-vault-lint` also validates heading and
+block fragments, reports line numbers and supports JSON; `--no-fragments` is the closest workload.
+Small-vault timings are dominated by startup. `--list-links` output is byte-identical on both
+vaults (49 lines sample, 541 lines official).
+
+**Known v0.1.0 gap found during comparison:** `--list-links` matches Muninn, but linting does not
+yet filter existing board/attachment embeds the way `muninn --check` does. On the official vault
+the Blood CLI reports 3 broken links while Muninn reports 1, adding `![[*.pdf]]` targets whose PDF
+files exist in the vault. Note-only link resolution is at parity; existing attachment/board
+resolution needs a follow-up (likely v0.1.1).
+
 ## CI use in this repository
 
 `.github/workflows/vault-lint.yml` runs the pinned `v0.1.0` Linux x86-64 release asset against
