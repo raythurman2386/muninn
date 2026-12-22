@@ -4,9 +4,9 @@
 //! the jobs: decode in memory, read with a [`TextReader`], write the cache.
 //! Pause waits between items; cancel stops before the next item.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -19,6 +19,8 @@ use crate::engine::TextReader;
 pub struct IndexControl {
     pause: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    /// Held only around a cache write, so a clear can wait out the current publish.
+    publish: Arc<Mutex<()>>,
 }
 
 impl IndexControl {
@@ -54,6 +56,13 @@ impl IndexControl {
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Lock out cache publishes. A clear holds this until the cache is deleted.
+    pub fn publish_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.publish
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -122,7 +131,18 @@ pub fn run_index(
             }
             thread::sleep(Duration::from_millis(40));
         }
-        write_indexed(reader, cache, job);
+        if control.is_cancelled() {
+            let _ = events.send(IndexEvent::Cancelled { done });
+            return;
+        }
+        {
+            let _gate = control.publish_gate();
+            if control.is_cancelled() {
+                let _ = events.send(IndexEvent::Cancelled { done });
+                return;
+            }
+            write_indexed(reader, cache, job);
+        }
         done += 1;
         let _ = events.send(IndexEvent::Progress {
             done,
