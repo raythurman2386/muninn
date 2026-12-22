@@ -1155,6 +1155,40 @@ pub struct State {
     /// native: document import.
     #[cfg(feature = "native")]
     pub(crate) import_queue: Vec<crate::import_document::ImportQueueItem>,
+    /// OCR worker messages, drained in [`crate::poll`].
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_inbox: Option<std::sync::mpsc::Receiver<muninn_ocr::IndexEvent>>,
+    /// Pause and cancel flags for the OCR worker.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_control: Option<muninn_ocr::IndexControl>,
+    /// Model download result, drained in [`crate::poll`].
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_download: Option<std::sync::mpsc::Receiver<crate::ocr_index::DownloadMessage>>,
+    /// Last OCR progress shown in settings.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_status: crate::ocr_index::OcrStatus,
+    /// Last model-folder check, reused while the catalog files keep the same size and mtime.
+    /// Hashing the ONNX files on every frame stalls the window.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_health: std::cell::RefCell<Option<crate::ocr_index::ModelHealthCache>>,
+    /// OCR should plan again after a vault open, file change, or explicit request.
+    /// Idle polls do not plan.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_plan_requested: bool,
+    /// Hash of the editor text last seen by OCR. The first value is the loaded note.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_text_hash: Option<u64>,
+    /// `State::now` when the editor text last changed.
+    /// native: OCR.
+    #[cfg(feature = "native")]
+    pub(crate) ocr_last_input: Option<f64>,
     /// The optional tray icon ([`crate::tray`]).
     /// native: tray.
     #[cfg(feature = "native")]
@@ -1550,6 +1584,22 @@ impl State {
             import_inbox: None,
             #[cfg(feature = "native")]
             import_queue: Vec::new(),
+            #[cfg(feature = "native")]
+            ocr_inbox: None,
+            #[cfg(feature = "native")]
+            ocr_control: None,
+            #[cfg(feature = "native")]
+            ocr_download: None,
+            #[cfg(feature = "native")]
+            ocr_status: crate::ocr_index::OcrStatus::default(),
+            #[cfg(feature = "native")]
+            ocr_health: std::cell::RefCell::new(None),
+            #[cfg(feature = "native")]
+            ocr_plan_requested: false,
+            #[cfg(feature = "native")]
+            ocr_text_hash: None,
+            #[cfg(feature = "native")]
+            ocr_last_input: None,
             // native: tray and autostart.
             #[cfg(feature = "native")]
             tray: crate::tray::TrayLink::default(),
@@ -1636,6 +1686,10 @@ impl State {
         // the language, so its first status line is in the saved language.
         #[cfg(not(feature = "native"))]
         state.reflect_web_sync();
+        #[cfg(feature = "native")]
+        if !state.loading() {
+            state.request_ocr_plan();
+        }
         state
     }
 
@@ -2673,6 +2727,8 @@ impl State {
         self.reflect_sync_binding();
         #[cfg(feature = "native")]
         self.resume_tailnet_host();
+        #[cfg(feature = "native")]
+        self.ocr_on_vault_switch();
     }
 
     /// The recent-vault MRU, newest first.
@@ -5622,6 +5678,11 @@ impl State {
         };
         self.lock_sessions.remove(&rel);
         self.purge_unlocked_buffer(id);
+        #[cfg(feature = "native")]
+        {
+            self.cancel_ocr();
+            self.request_ocr_plan();
+        }
     }
 
     /// Drop a note's plaintext buffers now that its session has ended.
@@ -5686,6 +5747,11 @@ impl State {
             if let Some(id) = self.note_id(rel) {
                 self.purge_unlocked_buffer(id);
             }
+        }
+        #[cfg(feature = "native")]
+        {
+            self.cancel_ocr();
+            self.request_ocr_plan();
         }
         true
     }
@@ -5882,7 +5948,16 @@ impl State {
     /// Re-baseline the watcher after this process writes to the vault, so our
     /// own atomic writes are not mistaken for somebody else's edits.
     pub(crate) fn refresh_watch(&mut self) {
-        self.watched = Some(watch::snapshot(&self.vault));
+        let next = watch::snapshot(&self.vault);
+        #[cfg(feature = "native")]
+        if self
+            .watched
+            .as_ref()
+            .is_some_and(|previous| previous.images != next.images)
+        {
+            self.request_ocr_plan();
+        }
+        self.watched = Some(next);
     }
 
     /// Compare vault metadata with the last snapshot every
@@ -5918,9 +5993,22 @@ impl State {
             self.watched = Some(snapshot);
             return false;
         }
+        if previous.notes == snapshot.notes
+            && previous.dirs == snapshot.dirs
+            && previous.images != snapshot.images
+        {
+            self.watched = Some(snapshot);
+            #[cfg(feature = "native")]
+            self.request_ocr_plan();
+            return true;
+        }
         // A pending conflict already owns the next user action; do not stack
         // another one or reload underneath the resolution bar.
         if self.conflict.is_some() {
+            #[cfg(feature = "native")]
+            if previous.images != snapshot.images {
+                self.request_ocr_plan();
+            }
             self.watched = Some(snapshot);
             return false;
         }
@@ -6308,6 +6396,8 @@ impl State {
                 self.search.focused = false;
                 self.refresh_watch();
                 self.refresh_vault_index();
+                #[cfg(feature = "native")]
+                self.request_ocr_plan();
             }
             Err(e) => self.error = Some(could_not_read_vault(e)),
         }
@@ -6545,6 +6635,8 @@ impl State {
         self.save_settings();
         self.refresh_watch();
         self.refresh_vault_index();
+        #[cfg(feature = "native")]
+        self.request_ocr_plan();
         // native: a finished (or retried) startup scan replaces the vault:
         // rehydrate the Sync form from the binding saved for this canonical root.
         #[cfg(feature = "native")]

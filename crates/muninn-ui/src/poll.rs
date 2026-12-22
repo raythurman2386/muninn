@@ -140,6 +140,16 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.import_busy() {
         tx.wake_after(crate::import_document::IMPORT_WAKE);
     }
+    // native: OCR indexes image attachments on a worker; drain progress and
+    // keep polling while a run or a model download is in flight.
+    #[cfg(feature = "native")]
+    if s.poll_ocr() {
+        changed = true;
+    }
+    #[cfg(feature = "native")]
+    if s.ocr_busy() {
+        tx.wake_after(crate::ocr_index::OCR_WAKE);
+    }
     // native: a hidden window (closed to the tray) only polls on a timer, so
     // keep checking while a run or sign-in is in flight; otherwise its result
     // and the tray's status row would wait for the window to show again.

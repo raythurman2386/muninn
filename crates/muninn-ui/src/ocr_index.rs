@@ -1,0 +1,1049 @@
+//! Background OCR of image attachments (#M3).
+//!
+//! One worker at a time, like document import: a `std::thread` sends progress
+//! through `mpsc`, and [`crate::poll`] drains it. Bytes come from
+//! [`muninn_core::VaultStore::read_bytes`], never from a raw path walk, so a
+//! later Android SAF vault can use the same planner. The cache stays in the
+//! state home. Locked notes never produce a vault sidecar, and an attachment
+//! that is not referenced by any readable note is skipped while a locked note
+//! is still closed.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::path::{Component, Path};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use muninn_core::{EntryKind, Vault, VaultStore};
+use muninn_i18n::{Key as TextKey, t};
+use muninn_ocr::{
+    AttachmentRef, DerivedCache, IndexControl, IndexEvent, IndexJob, MODELS, ModelHealth,
+    OcrsReader, TextReader, check_models, install_model, is_image_attachment, model_dir, plan_jobs,
+    sha256_hex, write_indexed,
+};
+
+use crate::State;
+use crate::recovery::vault_id;
+
+/// How often `poll` checks an OCR run in flight.
+pub(crate) const OCR_WAKE: Duration = Duration::from_millis(120);
+
+/// How long OCR waits after the last edit before the next image.
+const OCR_INPUT_IDLE: f64 = 1.0;
+
+fn fnv_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Cached catalog check: file sizes and mtimes, plus the health they produced.
+pub(crate) type ModelHealthCache = (Vec<(u64, u128)>, ModelHealth);
+
+/// Size and modification time of each catalog file, or zeros when it is absent.
+fn model_stamp(dir: &Path) -> Vec<(u64, u128)> {
+    MODELS
+        .iter()
+        .map(|model| {
+            let Ok(meta) = std::fs::metadata(dir.join(model.name)) else {
+                return (0, 0);
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            (meta.len(), mtime)
+        })
+        .collect()
+}
+
+/// Visible OCR status for settings and the status bar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OcrStatus {
+    pub done: usize,
+    pub total: usize,
+    pub running: bool,
+    pub paused: bool,
+    pub message: Option<String>,
+}
+
+/// Download outcome from the model worker.
+pub(crate) enum DownloadMessage {
+    Ok,
+    Failed(String),
+}
+
+impl State {
+    /// Whether OCR work or a model download is in flight.
+    #[must_use]
+    pub fn ocr_busy(&self) -> bool {
+        self.ocr_inbox.is_some() || self.ocr_download.is_some()
+    }
+
+    /// Settings › Editor › Recognize text in images.
+    #[must_use]
+    pub fn recognize_text_in_images(&self) -> bool {
+        self.settings.recognize_text_in_images
+    }
+
+    /// Flip the OCR toggle. Off cancels any run; on starts one when models are ready.
+    pub fn set_recognize_text_in_images(&mut self, on: bool) {
+        if self.settings.recognize_text_in_images == on {
+            return;
+        }
+        self.settings.recognize_text_in_images = on;
+        self.save_settings_soon();
+        if on {
+            self.request_ocr_plan();
+        } else {
+            self.cancel_ocr();
+            self.ocr_status = OcrStatus::default();
+        }
+    }
+
+    /// Model folder health for the open state home.
+    ///
+    /// The catalog check reads and hashes every model file. Settings and the
+    /// background poll ask on every frame, so the result is reused until a
+    /// catalog file's size or modification time changes.
+    #[must_use]
+    pub fn ocr_model_health(&self) -> ModelHealth {
+        let dir = model_dir(&self.state_home);
+        let stamp = model_stamp(&dir);
+        if let Some((cached_stamp, health)) = self.ocr_health.borrow().as_ref()
+            && *cached_stamp == stamp
+        {
+            return health.clone();
+        }
+        let health = check_models(Some(&dir));
+        *self.ocr_health.borrow_mut() = Some((stamp, health.clone()));
+        health
+    }
+
+    /// Start a model download. Only the settings button calls this.
+    pub fn download_ocr_models(&mut self) {
+        if self.ocr_download.is_some() {
+            return;
+        }
+        let dir = model_dir(&self.state_home);
+        let (sender, receiver) = mpsc::channel();
+        self.ocr_download = Some(receiver);
+        self.ocr_status.message = Some(t(TextKey::SettingsOcrDownloading).to_owned());
+        thread::spawn(move || {
+            let message = match download_models(&dir) {
+                Ok(()) => DownloadMessage::Ok,
+                Err(error) => DownloadMessage::Failed(error),
+            };
+            let _ = sender.send(message);
+        });
+    }
+
+    /// Delete this vault's OCR cache.
+    pub fn clear_ocr_cache(&mut self) {
+        let control = self.ocr_control.clone();
+        if let Some(control) = control.as_ref() {
+            control.cancel();
+        }
+        let _gate = control.as_ref().map(|control| control.publish_gate());
+        self.ocr_inbox = None;
+        self.ocr_control = None;
+        self.ocr_status = OcrStatus::default();
+        match self.ocr_cache().and_then(|cache| cache.clear()) {
+            Ok(_) => {
+                self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
+                self.request_ocr_plan();
+            }
+            Err(error) => {
+                self.ocr_status.message = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Ask for one OCR pass. Idle polls do not plan; a vault open, a file
+    /// change, the settings toggle, or a finished model download does.
+    pub(crate) fn request_ocr_plan(&mut self) {
+        if self.settings.recognize_text_in_images {
+            self.ocr_plan_requested = true;
+        }
+    }
+
+    /// Drain OCR progress and download results. Called from [`crate::poll`].
+    pub(crate) fn poll_ocr(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(inbox) = self.ocr_download.as_ref() {
+            match inbox.try_recv() {
+                Ok(DownloadMessage::Ok) => {
+                    self.ocr_download = None;
+                    self.ocr_status.message = Some(t(TextKey::SettingsOcrDownloadDone).to_owned());
+                    changed = true;
+                    self.request_ocr_plan();
+                }
+                Ok(DownloadMessage::Failed(error)) => {
+                    self.ocr_download = None;
+                    self.ocr_status.message = Some(error);
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ocr_download = None;
+                    changed = true;
+                }
+            }
+        }
+
+        if !self.settings.recognize_text_in_images {
+            self.ocr_plan_requested = false;
+            if self.ocr_inbox.is_some() {
+                self.cancel_ocr();
+                changed = true;
+            }
+            return changed;
+        }
+
+        self.note_ocr_input();
+        if let Some(control) = self.ocr_control.as_ref() {
+            if self.ocr_paused_for_input() {
+                if !control.is_paused() {
+                    control.pause();
+                    self.ocr_status.paused = true;
+                    changed = true;
+                }
+            } else if control.is_paused() {
+                control.resume();
+                self.ocr_status.paused = false;
+                changed = true;
+            }
+        }
+
+        let mut finished = false;
+        if let Some(inbox) = self.ocr_inbox.as_ref() {
+            loop {
+                match inbox.try_recv() {
+                    Ok(IndexEvent::Progress { done, total, .. }) => {
+                        self.ocr_status.done = done;
+                        self.ocr_status.total = total;
+                        self.ocr_status.running = true;
+                        changed = true;
+                    }
+                    Ok(IndexEvent::Paused) => {
+                        self.ocr_status.paused = true;
+                        changed = true;
+                    }
+                    Ok(IndexEvent::Finished { done }) => {
+                        self.ocr_status.done = done;
+                        self.ocr_status.running = false;
+                        self.ocr_status.paused = false;
+                        finished = true;
+                        changed = true;
+                    }
+                    Ok(IndexEvent::Cancelled { done }) => {
+                        self.ocr_status.done = done;
+                        self.ocr_status.running = false;
+                        self.ocr_status.paused = false;
+                        finished = true;
+                        changed = true;
+                    }
+                    Ok(IndexEvent::Error(message)) => {
+                        self.ocr_status.running = false;
+                        self.ocr_status.paused = false;
+                        self.ocr_status.message = Some(message);
+                        finished = true;
+                        changed = true;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if finished {
+            self.ocr_inbox = None;
+            self.ocr_control = None;
+        }
+        if self.ocr_inbox.is_none() && self.ocr_plan_requested && !self.loading() {
+            self.ocr_plan_requested = false;
+            self.start_ocr_if_ready();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Stop the worker and fence off any in-flight cache publish.
+    pub(crate) fn cancel_ocr(&mut self) {
+        if let Some(control) = self.ocr_control.as_ref() {
+            control.cancel();
+            let _gate = control.publish_gate();
+        }
+        self.ocr_inbox = None;
+        self.ocr_control = None;
+        self.ocr_status.running = false;
+        self.ocr_status.paused = false;
+    }
+
+    fn start_ocr_if_ready(&mut self) {
+        if !self.settings.recognize_text_in_images || self.ocr_inbox.is_some() || self.loading() {
+            self.ocr_plan_requested = true;
+            return;
+        }
+        match self.ocr_model_health() {
+            ModelHealth::Ok => {}
+            other => {
+                self.ocr_status.message = Some(other.describe());
+                return;
+            }
+        }
+        let Ok(cache) = self.ocr_cache() else {
+            return;
+        };
+        let rels = candidate_rels(&self.vault);
+        let store = self.vault.store();
+        let root = self.vault.root.clone();
+        let models = model_dir(&self.state_home);
+        let control = IndexControl::new();
+        let (sender, receiver) = mpsc::channel();
+        self.ocr_control = Some(control.clone());
+        self.ocr_inbox = Some(receiver);
+        self.ocr_status.running = true;
+        self.ocr_status.done = 0;
+        self.ocr_status.total = rels.len();
+        thread::spawn(move || {
+            index_rels(store, &root, &rels, &cache, &models, &control, &sender);
+        });
+    }
+
+    /// Drop the previous vault's worker and index the vault just opened.
+    pub(crate) fn ocr_on_vault_switch(&mut self) {
+        self.cancel_ocr();
+        self.ocr_text_hash = None;
+        self.ocr_last_input = None;
+        self.request_ocr_plan();
+    }
+
+    /// Remember a real edit. The first observation of the editor is the loaded
+    /// note, not typing, so a focused editor does not pause OCR by itself.
+    fn note_ocr_input(&mut self) {
+        let hash = fnv_hash(self.editor.text.as_bytes());
+        if self.ocr_text_hash != Some(hash) {
+            if self.ocr_text_hash.is_some() {
+                self.ocr_last_input = Some(self.now);
+            }
+            self.ocr_text_hash = Some(hash);
+        }
+    }
+
+    fn ocr_paused_for_input(&self) -> bool {
+        self.ocr_last_input
+            .is_some_and(|at| self.now - at < OCR_INPUT_IDLE)
+    }
+
+    fn ocr_cache(&self) -> Result<DerivedCache, muninn_ocr::CacheError> {
+        DerivedCache::open(
+            &self.state_home,
+            &vault_id(&self.vault.root),
+            Some(&self.vault.root),
+        )
+    }
+}
+
+/// Image paths OCR may read. Metadata only: no file bytes and no hashes.
+///
+/// While any locked note is still closed, only a vault-relative path named by
+/// a readable note is queued. A shared file name is not enough: `secret/orchid.png`
+/// must not ride along because a readable note embeds `public/orchid.png`.
+fn candidate_rels(vault: &Vault) -> Vec<String> {
+    let allowed = readable_paths(vault);
+    let hide_unknown = vault
+        .notes
+        .iter()
+        .any(|note| note.is_locked() && note.readable_source().is_none());
+    let mut rels = Vec::new();
+    for file in vault.files() {
+        if !is_image_attachment(&file.rel) {
+            continue;
+        }
+        if hide_unknown && !allowed.contains(&file.rel) {
+            continue;
+        }
+        rels.push(file.rel);
+    }
+    rels
+}
+
+thread_local! {
+    static HELD_BYTES: Cell<usize> = const { Cell::new(0) };
+    static PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn hold_bytes(len: usize) {
+    HELD_BYTES.with(|held| {
+        let now = held.get() + len;
+        held.set(now);
+        PEAK_BYTES.with(|peak| peak.set(peak.get().max(now)));
+    });
+}
+
+fn release_bytes(len: usize) {
+    HELD_BYTES.with(|held| held.set(held.get().saturating_sub(len)));
+}
+
+/// Hash each image and drop its bytes before the next read.
+///
+/// `Err` reads are not treated as absence: the returned flag tells the caller
+/// to skip cache pruning so a permission failure cannot wipe derived text.
+fn scan_image_hashes(
+    store: &dyn VaultStore,
+    root: &Path,
+    rels: &[String],
+    control: &IndexControl,
+) -> (Vec<AttachmentRef>, bool) {
+    let mut refs = Vec::new();
+    let mut incomplete = false;
+    for rel in rels {
+        if control.is_cancelled() {
+            return (refs, true);
+        }
+        while control.is_paused() {
+            if control.is_cancelled() {
+                return (refs, true);
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        let path = root.join(rel);
+        if !path_stays_in_vault(root, &path) {
+            incomplete = true;
+            continue;
+        }
+        if let Ok(meta) = store.metadata(&path)
+            && meta.len > muninn_ocr::MAX_INPUT_BYTES as u64
+        {
+            incomplete = true;
+            continue;
+        }
+        let bytes = match store.read_bytes(&path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
+        hold_bytes(bytes.len());
+        let sha256 = sha256_hex(&bytes);
+        release_bytes(bytes.len());
+        refs.push(AttachmentRef {
+            rel: rel.clone(),
+            sha256,
+        });
+    }
+    (refs, incomplete)
+}
+
+/// Whether every directory in the vault could be listed. A best-effort walk
+/// that skips an unreadable directory must not authorize cache pruning.
+fn inventory_complete(store: &dyn VaultStore, root: &Path) -> bool {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 64 {
+            return false;
+        }
+        let Ok(entries) = store.read_dir(&dir) else {
+            return false;
+        };
+        for entry in entries {
+            if !entry.symlink && entry.kind == EntryKind::Dir {
+                stack.push((entry.path, depth + 1));
+            }
+        }
+    }
+    true
+}
+
+fn path_stays_in_vault(root: &Path, path: &Path) -> bool {
+    // Desktop vaults resolve through the real filesystem so a symlink cannot
+    // leave the tree. An Android SAF root is a synthetic `/android-saf/<hash>`
+    // identity that does not exist on disk, so canonicalize fails; those paths
+    // are checked lexically instead.
+    if let Ok(real_root) = std::fs::canonicalize(root) {
+        let Ok(real_path) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        return real_path == real_root || real_path.starts_with(real_root);
+    }
+    lexical_path_stays_in_vault(root, path)
+}
+
+fn lexical_path_stays_in_vault(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for component in relative.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// Read each candidate once, hash it once, and OCR only the hashes that are not current.
+///
+/// Bytes for one image are dropped before the next file is read.
+fn index_rels(
+    store: Arc<dyn VaultStore>,
+    root: &Path,
+    rels: &[String],
+    cache: &DerivedCache,
+    models: &Path,
+    control: &IndexControl,
+    sender: &mpsc::Sender<IndexEvent>,
+) {
+    let complete_inventory = inventory_complete(store.as_ref(), root);
+    let (refs, read_failed) = scan_image_hashes(store.as_ref(), root, rels, control);
+    if complete_inventory && !read_failed {
+        let live: Vec<String> = refs.iter().map(|file| file.sha256.clone()).collect();
+        let _ = cache.drop_missing(&live);
+    }
+    if rels.is_empty() {
+        let _ = sender.send(IndexEvent::Finished { done: 0 });
+        return;
+    }
+    let reader = match OcrsReader::from_model_dir(models) {
+        Ok(reader) => reader,
+        Err(error) => {
+            let _ = sender.send(IndexEvent::Error(error.to_string()));
+            return;
+        }
+    };
+    let planned = plan_jobs(&refs, &cache.load_all(), &reader.id());
+    let total = planned.len();
+    let mut done = 0;
+    let _ = sender.send(IndexEvent::Progress {
+        done,
+        total,
+        rel: None,
+    });
+    for plan in planned {
+        if control.is_cancelled() {
+            let _ = sender.send(IndexEvent::Cancelled { done });
+            return;
+        }
+        while control.is_paused() {
+            let _ = sender.send(IndexEvent::Paused);
+            if control.is_cancelled() {
+                let _ = sender.send(IndexEvent::Cancelled { done });
+                return;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        if control.is_cancelled() {
+            let _ = sender.send(IndexEvent::Cancelled { done });
+            return;
+        }
+        let Ok(bytes) = store.read_bytes(&root.join(&plan.rel)) else {
+            let _ = sender.send(IndexEvent::Error(format!(
+                "could not read {} for OCR",
+                plan.rel
+            )));
+            return;
+        };
+        let len = bytes.len();
+        hold_bytes(len);
+        let result = {
+            let _gate = control.publish_gate();
+            if control.is_cancelled() {
+                let _ = sender.send(IndexEvent::Cancelled { done });
+                return;
+            }
+            write_indexed(
+                &reader,
+                cache,
+                &IndexJob {
+                    rel: plan.rel.clone(),
+                    bytes,
+                },
+            )
+        };
+        release_bytes(len);
+        if let Err(error) = result {
+            let _ = sender.send(IndexEvent::Error(error.to_string()));
+            return;
+        }
+        done += 1;
+        let _ = sender.send(IndexEvent::Progress {
+            done,
+            total,
+            rel: Some(plan.rel),
+        });
+    }
+    let _ = sender.send(IndexEvent::Finished { done });
+}
+
+/// Image attachments that still need OCR, skipping locked-only files.
+#[cfg(test)]
+fn plan_vault_jobs(vault: &Vault, cache: &DerivedCache) -> Vec<IndexJob> {
+    let store = vault.store();
+    let mut files = Vec::new();
+    let mut jobs = Vec::new();
+    for rel in candidate_rels(vault) {
+        let path = vault.root.join(&rel);
+        let Ok(bytes) = store.read_bytes(&path) else {
+            continue;
+        };
+        files.push((
+            AttachmentRef {
+                rel,
+                sha256: sha256_hex(&bytes),
+            },
+            bytes,
+        ));
+    }
+    let planned = plan_jobs(
+        &files
+            .iter()
+            .map(|(file, _)| file.clone())
+            .collect::<Vec<_>>(),
+        &cache.load_all(),
+        &muninn_ocr::EngineId::new("ocrs", "0.14.0", muninn_ocr::catalog_hashes()),
+    );
+    for plan in planned {
+        if let Some((_, bytes)) = files.iter().find(|(file, _)| file.rel == plan.rel) {
+            jobs.push(IndexJob {
+                rel: plan.rel,
+                bytes: bytes.clone(),
+            });
+        }
+    }
+    jobs
+}
+
+fn rel_under_root(root: &Path, path: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    path.strip_prefix(&root)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn readable_paths(vault: &Vault) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for note in &vault.notes {
+        let Some(source) = note.readable_source() else {
+            continue;
+        };
+        for attachment in vault.attachments(source, note.id) {
+            if let Some(path) = attachment.path
+                && let Some(rel) = rel_under_root(&vault.root, &path)
+            {
+                out.insert(rel);
+            }
+        }
+    }
+    out
+}
+
+fn download_models(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|error| error.to_string())?;
+    for model in &MODELS {
+        let bytes = client
+            .get(model.url)
+            .send()
+            .and_then(|response| response.error_for_status())
+            .and_then(|response| response.bytes())
+            .map_err(|error| format!("{}: {error}", model.url))?;
+        install_model(dir, model, &bytes)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    use muninn_core::lock;
+    use muninn_core::testing::TempVault;
+
+    #[test]
+    fn a_closed_locked_note_keeps_its_unshared_image_out_of_the_queue() {
+        let envelope = lock("# Secret\n\n![[secret.png]]\n", "pw", "Secret").expect("lock");
+        let vault_dir = TempVault::new(&[
+            ("Secret.md", envelope.as_str()),
+            ("Open.md", "# Open\n\n![[open.png]]\n"),
+        ]);
+        let png = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../muninn-ocr/tests/fixtures/hello.png"),
+        )
+        .expect("fixture");
+        std::fs::write(vault_dir.path().join("secret.png"), &png).expect("secret image");
+        std::fs::write(vault_dir.path().join("open.png"), &png).expect("open image");
+        let vault = Vault::load(vault_dir.path()).expect("open");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-plan-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let cache = DerivedCache::open(&home, "vault", Some(vault_dir.path())).expect("cache");
+        let jobs = plan_vault_jobs(&vault, &cache);
+        let rels: Vec<_> = jobs.iter().map(|job| job.rel.as_str()).collect();
+        assert!(rels.contains(&"open.png"), "{rels:?}");
+        assert!(!rels.contains(&"secret.png"), "{rels:?}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_shared_file_name_does_not_queue_a_locked_notes_image() {
+        let envelope = lock("# Secret\n\n![[secret/orchid.png]]\n", "pw", "Secret").expect("lock");
+        let vault_dir = TempVault::new(&[
+            ("Secret.md", envelope.as_str()),
+            ("Public.md", "# Public\n\n![[public/orchid.png]]\n"),
+        ]);
+        for folder in ["secret", "public"] {
+            std::fs::create_dir(vault_dir.path().join(folder)).expect("folder");
+        }
+        let png = b"orchid-bytes";
+        std::fs::write(vault_dir.path().join("secret/orchid.png"), png).expect("secret");
+        std::fs::write(vault_dir.path().join("public/orchid.png"), png).expect("public");
+        let vault = Vault::load(vault_dir.path()).expect("open");
+        let home = std::env::temp_dir().join(format!("muninn-ocr-basename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let cache = DerivedCache::open(&home, "vault", Some(vault_dir.path())).expect("cache");
+        let rels: Vec<_> = plan_vault_jobs(&vault, &cache)
+            .iter()
+            .map(|job| job.rel.clone())
+            .collect();
+        assert!(
+            rels.iter().any(|rel| rel == "public/orchid.png"),
+            "{rels:?}"
+        );
+        assert!(
+            !rels.iter().any(|rel| rel == "secret/orchid.png"),
+            "{rels:?}"
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn idle_polls_do_not_plan_again() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        state.settings.recognize_text_in_images = true;
+        state.ocr_plan_requested = true;
+        assert!(state.poll_ocr() || !state.ocr_plan_requested);
+        assert!(!state.ocr_plan_requested);
+        for _ in 0..8 {
+            state.poll_ocr();
+        }
+        assert!(!state.ocr_plan_requested);
+    }
+
+    #[test]
+    fn a_focused_editor_pauses_ocr_only_after_an_edit() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home);
+        state.settings.recognize_text_in_images = true;
+        state.ocr_plan_requested = false;
+        let control = IndexControl::new();
+        let (_tx, rx) = mpsc::channel();
+        state.ocr_control = Some(control.clone());
+        state.ocr_inbox = Some(rx);
+        state.editor.focused = true;
+        state.now = 10.0;
+        state.poll_ocr();
+        assert!(!control.is_paused());
+        state.editor.text.push('x');
+        state.poll_ocr();
+        assert!(control.is_paused());
+        state.now = 12.0;
+        state.poll_ocr();
+        assert!(!control.is_paused());
+    }
+
+    #[test]
+    fn scanning_hashes_holds_one_image_and_keeps_a_failed_read() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        std::fs::write(vault_dir.path().join("a.png"), vec![1u8; 1000]).expect("a");
+        std::fs::write(vault_dir.path().join("b.png"), vec![2u8; 3000]).expect("b");
+        let store = muninn_core::FsStore::new(vault_dir.path());
+        PEAK_BYTES.with(|peak| peak.set(0));
+        HELD_BYTES.with(|held| held.set(0));
+        let (refs, failed) = scan_image_hashes(
+            &store,
+            vault_dir.path(),
+            &["a.png".to_owned(), "b.png".to_owned()],
+            &IndexControl::new(),
+        );
+        assert!(!failed);
+        assert_eq!(refs.len(), 2);
+        let peak = PEAK_BYTES.with(|peak| peak.get());
+        assert!(peak <= 3000, "peak held {peak}");
+
+        let home = std::env::temp_dir().join(format!("muninn-ocr-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let cache = DerivedCache::open(&home, "vault", Some(vault_dir.path())).expect("cache");
+        let sha = refs[0].sha256.clone();
+        cache
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "a.png".to_owned(),
+                source_sha256: sha.clone(),
+                producer: "test".to_owned(),
+                page: None,
+                text: "kept".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        let deny = DenyRead {
+            inner: store,
+            deny: true,
+        };
+        let (_refs, failed) = scan_image_hashes(
+            &deny,
+            vault_dir.path(),
+            &["a.png".to_owned()],
+            &IndexControl::new(),
+        );
+        assert!(failed);
+        assert_eq!(cache.load_all().len(), 1, "a failed read must not prune");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_synthetic_saf_root_still_plans_and_hashes_its_images() {
+        let root = PathBuf::from("/android-saf/0123456789abcdef");
+        assert!(
+            std::fs::canonicalize(&root).is_err(),
+            "the SAF root must stay off disk"
+        );
+        let store = muninn_core::MemoryStore::new(&root);
+        store.put_file("Home.md", b"# Home\n\n![[pic.png]]\n");
+        store.put_file("pic.png", b"saf-image-bytes");
+        let vault = Vault::open(std::sync::Arc::new(store)).expect("vault");
+        let home = std::env::temp_dir().join(format!("muninn-ocr-saf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let cache = DerivedCache::open(&home, "saf", Some(&vault.root)).expect("cache");
+        let jobs = plan_vault_jobs(&vault, &cache);
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs[0].rel, "pic.png");
+
+        let store = vault.store();
+        let (refs, failed) = scan_image_hashes(
+            store.as_ref(),
+            &vault.root,
+            &["pic.png".to_owned()],
+            &IndexControl::new(),
+        );
+        assert!(!failed);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].rel, "pic.png");
+
+        let escape = vault.root.join("../escape.png");
+        assert!(!path_stays_in_vault(&vault.root, &escape));
+        let (escaped, failed) = scan_image_hashes(
+            store.as_ref(),
+            &vault.root,
+            &["../escape.png".to_owned()],
+            &IndexControl::new(),
+        );
+        assert!(failed);
+        assert!(escaped.is_empty(), "{escaped:?}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    struct DenyRead {
+        inner: muninn_core::FsStore,
+        deny: bool,
+    }
+
+    impl VaultStore for DenyRead {
+        fn root(&self) -> &Path {
+            self.inner.root()
+        }
+        fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+            self.inner.read_to_string(path)
+        }
+        fn read_bytes(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            if self.deny {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ));
+            }
+            self.inner.read_bytes(path)
+        }
+        fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.inner.write_atomic(path, bytes)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_file(path)
+        }
+        fn create_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn remove_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir(path)
+        }
+        fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir_all(path)
+        }
+        fn read_dir(&self, path: &Path) -> std::io::Result<Vec<muninn_core::StoreEntry>> {
+            self.inner.read_dir(path)
+        }
+        fn metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.metadata(path)
+        }
+        fn symlink_metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.symlink_metadata(path)
+        }
+        fn same_file(&self, a: &Path, b: &Path) -> bool {
+            self.inner.same_file(a, b)
+        }
+        fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+            self.inner.canonicalize(path)
+        }
+    }
+
+    #[test]
+    fn an_unreadable_subdirectory_makes_the_inventory_incomplete() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n"), ("sub/a.png", "image")]);
+        let store = muninn_core::FsStore::new(vault_dir.path());
+        assert!(inventory_complete(&store, vault_dir.path()));
+        let denied = DenyReadDir {
+            inner: store,
+            deny_sub: "sub",
+        };
+        assert!(!inventory_complete(&denied, vault_dir.path()));
+    }
+
+    struct DenyReadDir {
+        inner: muninn_core::FsStore,
+        deny_sub: &'static str,
+    }
+
+    impl VaultStore for DenyReadDir {
+        fn root(&self) -> &Path {
+            self.inner.root()
+        }
+        fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+            self.inner.read_to_string(path)
+        }
+        fn read_bytes(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            self.inner.read_bytes(path)
+        }
+        fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.inner.write_atomic(path, bytes)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_file(path)
+        }
+        fn create_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn remove_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir(path)
+        }
+        fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir_all(path)
+        }
+        fn read_dir(&self, path: &Path) -> std::io::Result<Vec<muninn_core::StoreEntry>> {
+            if path.file_name().and_then(|n| n.to_str()) == Some(self.deny_sub) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ));
+            }
+            self.inner.read_dir(path)
+        }
+        fn metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.metadata(path)
+        }
+        fn symlink_metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.symlink_metadata(path)
+        }
+        fn same_file(&self, a: &Path, b: &Path) -> bool {
+            self.inner.same_file(a, b)
+        }
+        fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+            self.inner.canonicalize(path)
+        }
+    }
+
+    #[test]
+    fn relocking_cancels_and_waits_for_an_in_flight_cache_publisher() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir
+            .path()
+            .with_extension(format!("state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        let id = state.vault.resolve("Home").expect("Home");
+        let control = IndexControl::new();
+        let held = control.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _gate = held.publish_gate();
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+        });
+        entered_rx.recv().expect("publisher entered");
+        state.ocr_control = Some(control.clone());
+        let (_tx, rx) = mpsc::channel();
+        state.ocr_inbox = Some(rx);
+        let (go_tx, go_rx) = mpsc::channel();
+        let releaser = std::thread::spawn(move || {
+            let _ = go_rx.recv();
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = release_tx.send(());
+        });
+        let started = std::time::Instant::now();
+        go_tx.send(()).expect("signal releaser");
+        state.forget_unlocked_note(id);
+        let waited = started.elapsed();
+        holder.join().expect("publisher");
+        releaser.join().expect("releaser");
+        assert!(control.is_cancelled());
+        assert!(waited >= Duration::from_millis(40), "waited {waited:?}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+}

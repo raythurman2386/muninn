@@ -1229,5 +1229,21 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDialogTitle => "Save the vault archive",
         Key::VaultImportDialogTitle => "Open a vault archive",
         Key::VaultExportDone => "Vault archive saved.",
+        Key::SettingsOcrTitle => "Recognize text in images",
+        Key::SettingsOcrCaption => {
+            "Reads printed text in image attachments on this device. Off by default. Recognized text stays in local app data, not in the vault."
+        }
+        Key::SettingsOcrToggle => "Recognize text in images",
+        Key::SettingsOcrNotSetUp => "OCR is not set up. Download the models to start.",
+        Key::SettingsOcrDownload => "Download OCR models",
+        Key::SettingsOcrDownloading => "Downloading OCR models…",
+        Key::SettingsOcrDownloadDone => "OCR models downloaded.",
+        Key::SettingsOcrClear => "Clear recognized text",
+        Key::SettingsOcrCacheCleared => "Recognized text cleared.",
+        Key::SettingsOcrProgress => "Recognizing text in images…",
+        Key::SettingsOcrPaused => "OCR paused while you type.",
+        Key::SettingsOcrLicense => {
+            "OCR models by Robert Knight (ocrs), licensed CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/"
+        }
     }
 }

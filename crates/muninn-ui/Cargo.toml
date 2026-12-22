@@ -27,6 +27,7 @@ zeroize = "1"
 flate2 = { version = "1", optional = true }
 hex = { version = "0.4", optional = true }
 muninn-import = { workspace = true, optional = true, default-features = false }
+muninn-ocr = { workspace = true, optional = true }
 # Its own `native` feature follows ours below; a no-default-features build
 # never enables the dependency at all, so no transport can be linked.
 muninn-sync = { workspace = true, optional = true, default-features = false }
@@ -49,6 +50,7 @@ native = [
     "dep:flate2",
     "dep:hex",
     "dep:muninn-import",
+    "dep:muninn-ocr",
     "dep:muninn-sync",
     "dep:reqwest",
     "dep:semver",
