@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use muninn_core::{Vault, VaultStore};
+use muninn_core::{EntryKind, Vault, VaultStore};
 use muninn_i18n::{Key as TextKey, t};
 use muninn_ocr::{
     AttachmentRef, DerivedCache, IndexControl, IndexEvent, IndexJob, MODELS, ModelHealth,
@@ -105,6 +105,8 @@ impl State {
             self.request_ocr_plan();
         } else {
             self.cancel_ocr();
+            #[cfg(feature = "native")]
+            self.cancel_import();
             self.ocr_status = OcrStatus::default();
             self.ocr_search.clear();
             self.ocr_hashes.clear();
@@ -159,10 +161,13 @@ impl State {
         self.ocr_inbox = None;
         self.ocr_control = None;
         self.ocr_status = OcrStatus::default();
-        match self.ocr_cache().and_then(|cache| cache.clear()) {
+        let result = self.ocr_cache().and_then(|cache| cache.clear());
+        // Rebuild the in-memory copy even after a partial delete: otherwise
+        // entries already removed from disk keep matching from memory.
+        self.reload_ocr_search();
+        match result {
             Ok(_) => {
                 self.ocr_status.message = Some(t(TextKey::SettingsOcrCacheCleared).to_owned());
-                self.reload_ocr_search();
                 self.request_ocr_plan();
             }
             Err(error) => {
@@ -298,10 +303,11 @@ impl State {
         changed
     }
 
-    /// Stop the worker. The current item may still finish.
+    /// Stop the worker and fence off any in-flight cache publish.
     pub(crate) fn cancel_ocr(&mut self) {
         if let Some(control) = self.ocr_control.as_ref() {
             control.cancel();
+            let _gate = control.publish_gate();
         }
         self.ocr_inbox = None;
         self.ocr_control = None;
@@ -343,10 +349,13 @@ impl State {
     /// Load cache entries and current image hashes into memory.
     ///
     /// Search reads this index. It does not open the JSON files again on each
-    /// keystroke. Unchanged images keep the hash from the last load.
+    /// keystroke. Unchanged images keep the hash from the last load. The index
+    /// only publishes as ready after the cache load succeeds, and it never
+    /// reads image bytes for attachments the background worker would skip or
+    /// before the recognition models are ready.
     pub(crate) fn reload_ocr_search(&mut self) {
         self.ocr_search.clear();
-        self.ocr_search_ready = true;
+        self.ocr_search_ready = false;
         if !self.settings.recognize_text_in_images {
             self.ocr_hashes.clear();
             self.ocr_hash_stamp.clear();
@@ -355,52 +364,58 @@ impl State {
         let Ok(cache) = self.ocr_cache() else {
             return;
         };
+        if self.ocr_model_health() != ModelHealth::Ok {
+            self.ocr_hashes.clear();
+            self.ocr_hash_stamp.clear();
+            self.ocr_search_ready = true;
+            return;
+        }
         let store = self.vault.store();
         let reliable_mtime = store.capabilities().reliable_mtime;
         let mut live = std::collections::BTreeSet::new();
-        for file in self.vault.files() {
-            if !is_image_attachment(&file.rel) {
-                continue;
-            }
-            live.insert(file.rel.clone());
-            let path = self.vault.root.join(&file.rel);
+        for rel in candidate_rels(&self.vault) {
+            live.insert(rel.clone());
+            let path = self.vault.root.join(&rel);
             if !path_stays_in_vault(&self.vault.root, &path) {
-                self.ocr_hashes.remove(&file.rel);
-                self.ocr_hash_stamp.remove(&file.rel);
+                self.ocr_hashes.remove(&rel);
+                self.ocr_hash_stamp.remove(&rel);
                 continue;
             }
             let Ok(meta) = store.metadata(&path) else {
-                self.ocr_hashes.remove(&file.rel);
-                self.ocr_hash_stamp.remove(&file.rel);
+                self.ocr_hashes.remove(&rel);
+                self.ocr_hash_stamp.remove(&rel);
                 continue;
             };
             if meta.len > muninn_ocr::MAX_INPUT_BYTES as u64 {
-                self.ocr_hashes.remove(&file.rel);
-                self.ocr_hash_stamp.remove(&file.rel);
+                self.ocr_hashes.remove(&rel);
+                self.ocr_hash_stamp.remove(&rel);
                 continue;
             }
             let stamp = (meta.len, meta.modified);
             if reliable_mtime
                 && meta.modified.is_some()
-                && self.ocr_hash_stamp.get(&file.rel) == Some(&stamp)
-                && self.ocr_hashes.contains_key(&file.rel)
+                && self.ocr_hash_stamp.get(&rel) == Some(&stamp)
+                && self.ocr_hashes.contains_key(&rel)
             {
                 continue;
             }
             match store.read_bytes(&path) {
                 Ok(bytes) if bytes.len() <= muninn_ocr::MAX_INPUT_BYTES => {
-                    self.ocr_hashes.insert(file.rel.clone(), sha256_hex(&bytes));
-                    self.ocr_hash_stamp.insert(file.rel, stamp);
+                    self.ocr_hashes.insert(rel.clone(), sha256_hex(&bytes));
+                    self.ocr_hash_stamp.insert(rel, stamp);
                 }
                 _ => {
-                    self.ocr_hashes.remove(&file.rel);
-                    self.ocr_hash_stamp.remove(&file.rel);
+                    self.ocr_hashes.remove(&rel);
+                    self.ocr_hash_stamp.remove(&rel);
                 }
             }
         }
         self.ocr_hashes.retain(|rel, _| live.contains(rel));
         self.ocr_hash_stamp.retain(|rel, _| live.contains(rel));
-        for entry in cache.load_all() {
+        let Ok(entries) = cache.try_load_all() else {
+            return;
+        };
+        for entry in entries {
             self.ocr_search.push(muninn_core::DerivedAttachment {
                 rel: entry.source_rel,
                 sha256: entry.source_sha256,
@@ -415,6 +430,7 @@ impl State {
                     .collect(),
             });
         }
+        self.ocr_search_ready = true;
     }
 
     /// Open the note that embeds the hit, or the attachment itself.
@@ -567,6 +583,26 @@ fn scan_image_hashes(
     (refs, incomplete)
 }
 
+/// Whether every directory in the vault could be listed. A best-effort walk
+/// that skips an unreadable directory must not authorize cache pruning.
+fn inventory_complete(store: &dyn VaultStore, root: &Path) -> bool {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 64 {
+            return false;
+        }
+        let Ok(entries) = store.read_dir(&dir) else {
+            return false;
+        };
+        for entry in entries {
+            if !entry.symlink && entry.kind == EntryKind::Dir {
+                stack.push((entry.path, depth + 1));
+            }
+        }
+    }
+    true
+}
+
 fn path_stays_in_vault(root: &Path, path: &Path) -> bool {
     // Desktop vaults resolve through the real filesystem so a symlink cannot
     // leave the tree. An Android SAF root is a synthetic `/android-saf/<hash>`
@@ -614,8 +650,9 @@ fn index_rels(
     control: &IndexControl,
     sender: &mpsc::Sender<IndexEvent>,
 ) {
+    let complete_inventory = inventory_complete(store.as_ref(), root);
     let (refs, read_failed) = scan_image_hashes(store.as_ref(), root, rels, control);
-    if !read_failed {
+    if complete_inventory && !read_failed {
         let live: Vec<String> = refs.iter().map(|file| file.sha256.clone()).collect();
         let _ = cache.drop_missing(&live);
     }
@@ -655,23 +692,34 @@ fn index_rels(
             let _ = sender.send(IndexEvent::Cancelled { done });
             return;
         }
-        if let Ok(bytes) = store.read_bytes(&root.join(&plan.rel)) {
-            let len = bytes.len();
-            hold_bytes(len);
-            {
-                let _gate = control.publish_gate();
-                if !control.is_cancelled() {
-                    write_indexed(
-                        &reader,
-                        cache,
-                        &IndexJob {
-                            rel: plan.rel.clone(),
-                            bytes,
-                        },
-                    );
-                }
+        let Ok(bytes) = store.read_bytes(&root.join(&plan.rel)) else {
+            let _ = sender.send(IndexEvent::Error(format!(
+                "could not read {} for OCR",
+                plan.rel
+            )));
+            return;
+        };
+        let len = bytes.len();
+        hold_bytes(len);
+        let result = {
+            let _gate = control.publish_gate();
+            if control.is_cancelled() {
+                let _ = sender.send(IndexEvent::Cancelled { done });
+                return;
             }
-            release_bytes(len);
+            write_indexed(
+                &reader,
+                cache,
+                &IndexJob {
+                    rel: plan.rel.clone(),
+                    bytes,
+                },
+            )
+        };
+        release_bytes(len);
+        if let Err(error) = result {
+            let _ = sender.send(IndexEvent::Error(error.to_string()));
+            return;
         }
         done += 1;
         let _ = sender.send(IndexEvent::Progress {
@@ -1025,6 +1073,109 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_subdirectory_makes_the_inventory_incomplete() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n"), ("sub/a.png", "image")]);
+        let store = muninn_core::FsStore::new(vault_dir.path());
+        assert!(inventory_complete(&store, vault_dir.path()));
+        let denied = DenyReadDir {
+            inner: store,
+            deny_sub: "sub",
+        };
+        assert!(!inventory_complete(&denied, vault_dir.path()));
+    }
+
+    struct DenyReadDir {
+        inner: muninn_core::FsStore,
+        deny_sub: &'static str,
+    }
+
+    impl VaultStore for DenyReadDir {
+        fn root(&self) -> &Path {
+            self.inner.root()
+        }
+        fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+            self.inner.read_to_string(path)
+        }
+        fn read_bytes(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            self.inner.read_bytes(path)
+        }
+        fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.inner.write_atomic(path, bytes)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_file(path)
+        }
+        fn create_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn remove_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir(path)
+        }
+        fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir_all(path)
+        }
+        fn read_dir(&self, path: &Path) -> std::io::Result<Vec<muninn_core::StoreEntry>> {
+            if path.file_name().and_then(|n| n.to_str()) == Some(self.deny_sub) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ));
+            }
+            self.inner.read_dir(path)
+        }
+        fn metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.metadata(path)
+        }
+        fn symlink_metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.symlink_metadata(path)
+        }
+        fn same_file(&self, a: &Path, b: &Path) -> bool {
+            self.inner.same_file(a, b)
+        }
+        fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+            self.inner.canonicalize(path)
+        }
+    }
+
+    #[test]
+    fn relocking_cancels_and_waits_for_an_in_flight_cache_publisher() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir
+            .path()
+            .with_extension(format!("state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        let id = state.vault.resolve("Home").expect("Home");
+        let control = IndexControl::new();
+        let held = control.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _gate = held.publish_gate();
+            let _ = entered_tx.send(());
+            std::thread::sleep(Duration::from_millis(60));
+        });
+        entered_rx.recv().expect("publisher entered");
+        state.ocr_control = Some(control.clone());
+        let (_tx, rx) = mpsc::channel();
+        state.ocr_inbox = Some(rx);
+        let started = std::time::Instant::now();
+        state.forget_unlocked_note(id);
+        let waited = started.elapsed();
+        holder.join().expect("publisher");
+        assert!(control.is_cancelled());
+        assert!(waited >= Duration::from_millis(40), "waited {waited:?}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn reload_drops_hashes_for_missing_and_oversized_images() {
         let vault_dir = TempVault::new(&[("Home.md", "# Home\n")]);
         let home = vault_dir
@@ -1038,6 +1189,7 @@ mod tests {
             .expect("sparse huge");
         let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
         state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
         state.ocr_hashes.insert("gone.png".into(), "old".into());
         state.ocr_hashes.insert("huge.png".into(), "old".into());
         state.ocr_hash_stamp.insert("gone.png".into(), (4, None));
@@ -1064,5 +1216,204 @@ mod tests {
         state.note_ocr_images_changed();
         assert!(state.ocr_plan_requested);
         assert!(!state.ocr_search_ready);
+    }
+
+    fn mark_models_ready(state: &mut crate::State) {
+        let stamp = model_stamp(&model_dir(&state.state_home));
+        *state.ocr_health.borrow_mut() = Some((stamp, ModelHealth::Ok));
+    }
+
+    #[test]
+    fn reload_requires_ready_models_and_a_readable_cache() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n\n![[pic.png]]\n")]);
+        std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-search-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        state.reload_ocr_search();
+        assert!(
+            state.ocr_hashes.is_empty(),
+            "models must be ready before hashing"
+        );
+        assert!(
+            state.ocr_search_ready,
+            "an unavailable model folder is still settled"
+        );
+        assert!(state.search_image_hits_for("orchard").is_empty());
+
+        let cache = state.ocr_cache().expect("cache");
+        cache
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(b"image-bytes"),
+                producer: "fake@1".to_owned(),
+                page: None,
+                text: "hidden orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        mark_models_ready(&mut state);
+        state.reload_ocr_search();
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+
+        // A cache directory that cannot be read must not publish as ready.
+        std::fs::remove_dir_all(cache.root()).expect("remove cache dir");
+        std::fs::write(cache.root(), b"not a directory").expect("block cache path");
+        state.reload_ocr_search();
+        assert!(!state.ocr_search_ready);
+        assert!(state.ocr_search.is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn search_refresh_skips_images_only_referenced_by_closed_locked_notes() {
+        let envelope = lock("# Secret\n\n![[secret.png]]\n", "pw", "Secret").expect("lock");
+        let vault_dir = TempVault::new(&[
+            ("Secret.md", envelope.as_str()),
+            ("Open.md", "# Open\n\n![[open.png]]\n"),
+        ]);
+        std::fs::write(vault_dir.path().join("secret.png"), b"secret-bytes").expect("secret");
+        std::fs::write(vault_dir.path().join("open.png"), b"open-bytes").expect("open");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-locked-search-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        state.reload_ocr_search();
+        assert!(state.ocr_hashes.contains_key("open.png"));
+        assert!(!state.ocr_hashes.contains_key("secret.png"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn partial_clear_failure_drops_matching_hits_from_memory() {
+        let vault_dir = TempVault::new(&[("Home.md", "# Home\n\n![[pic.png]]\n")]);
+        std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-clear-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        let cache = state.ocr_cache().expect("cache");
+        cache
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(b"image-bytes"),
+                producer: "fake@1".to_owned(),
+                page: None,
+                text: "orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        state.reload_ocr_search();
+        assert_eq!(state.search_image_hits_for("orchard").len(), 1);
+
+        // Break the cache root so clear fails. The in-memory snapshot must
+        // still be discarded instead of continuing to match stale entries.
+        let cache_root = cache.root().to_path_buf();
+        std::fs::remove_dir_all(&cache_root).expect("remove cache dir");
+        std::fs::write(&cache_root, b"not a directory").expect("block cache path");
+        state.clear_ocr_cache();
+        assert!(
+            state.ocr_status.message.is_some(),
+            "clear error is reported"
+        );
+        assert!(!state.ocr_search_ready);
+        assert!(state.search_image_hits_for("orchard").is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn sidebar_image_row_is_focusable_named_and_opens_from_the_keyboard() {
+        use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+        let vault_dir = TempVault::new(&[("Alpha.md", "# Alpha\n\n![[pic.png]]\n")]);
+        std::fs::write(vault_dir.path().join("pic.png"), b"image-bytes").expect("image");
+        let home = std::env::temp_dir().join(format!(
+            "muninn-ocr-row-{}-{}",
+            std::process::id(),
+            vault_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        mark_models_ready(&mut state);
+        state
+            .ocr_cache()
+            .expect("cache")
+            .write(&muninn_ocr::CacheEntry {
+                schema: muninn_ocr::CACHE_SCHEMA,
+                source_rel: "pic.png".to_owned(),
+                source_sha256: sha256_hex(b"image-bytes"),
+                producer: "fake@1".to_owned(),
+                page: None,
+                text: "orchard".to_owned(),
+                lines: Vec::new(),
+            })
+            .expect("write");
+        state.reload_ocr_search();
+        state.search.replace_text("orchard");
+        state.editor.focused = false;
+        state.search.focused = false;
+        let alpha = state.vault.resolve("Alpha").expect("Alpha");
+        let mut rt = Runtime::new(state, crate::view, (1180.0, 780.0), Env::new(true, 2.0));
+        rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("search-image-0") && !element.exiting)
+            .expect("image row");
+        assert_eq!(row.role, "button");
+        assert!(row.focusable, "image row is a Tab stop");
+        assert!(
+            row.label
+                .as_deref()
+                .is_some_and(|label| label.contains("pic.png")),
+            "image row has a named action: {:?}",
+            row.label
+        );
+        let key = |key: Key| KeyEvent {
+            key,
+            mods: Mods::default(),
+        };
+        let focused = |rt: &Runtime<crate::State>| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.focused && !element.exiting)
+                .and_then(|element| element.key)
+        };
+        for _ in 0..240 {
+            if focused(&rt).as_deref() == Some("search-image-0") {
+                break;
+            }
+            rt.key(key(Key::Tab));
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("search-image-0"));
+        rt.key(key(Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected, Some(alpha));
+        let _ = std::fs::remove_dir_all(home);
     }
 }

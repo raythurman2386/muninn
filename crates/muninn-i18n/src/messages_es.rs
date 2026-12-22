@@ -128,6 +128,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         }
         MsgKey::ImportIo => "No se pudo importar {0}: no se pudo leer el archivo.",
         MsgKey::ImportFailed => "No se pudo importar {0}: no se pudo convertir el documento.",
+        MsgKey::ImportOcrFailed => {
+            "No se pudo importar {0}: el OCR de las páginas escaneadas falló."
+        }
         MsgKey::ImportTooLarge => {
             "No se pudo importar {0}: el archivo ocupa {1}, por encima del límite de {2}."
         }

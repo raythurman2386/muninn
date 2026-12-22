@@ -138,6 +138,9 @@ pub(crate) fn template(key: MsgKey) -> &'static str {
         MsgKey::ImportFailed => {
             "Não foi possível importar {0}: não foi possível converter o documento."
         }
+        MsgKey::ImportOcrFailed => {
+            "Não foi possível importar {0}: o OCR das páginas digitalizadas falhou."
+        }
         MsgKey::ImportTooLarge => {
             "Não foi possível importar {0}: o arquivo ocupa {1}, acima do limite de {2}."
         }

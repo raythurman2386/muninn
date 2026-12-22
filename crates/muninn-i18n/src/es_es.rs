@@ -1350,7 +1350,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDone => "Archivo del cofre guardado.",
         Key::SettingsOcrTitle => "Reconocer texto en imágenes",
         Key::SettingsOcrCaption => {
-            "Lee el texto impreso de las imágenes adjuntas en este dispositivo. Desactivado de forma predeterminada. El texto reconocido permanece en los datos locales de la aplicación, no en el cofre."
+            "Lee el texto impreso de las imágenes adjuntas en este dispositivo y permite que las importaciones de PDF escaneados guarden el texto reconocido como una nota en este cofre. Desactivado de forma predeterminada. El texto OCR de las imágenes permanece en los datos locales de la aplicación, no en el cofre."
         }
         Key::SettingsOcrToggle => "Reconocer texto en imágenes",
         Key::SettingsOcrNotSetUp => {
@@ -1368,11 +1368,13 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SearchFoundInImages => "Encontrado en imágenes",
         Key::ImportNeedsOcrHint => {
-            "Activa Reconocer texto en imágenes en Ajustes para leer las páginas escaneadas."
+            "Activa Reconocer texto en imágenes en Ajustes para leer las páginas escaneadas como una nota en este cofre."
         }
         Key::ImportOcrProgress => "Leyendo páginas escaneadas…",
         Key::ImportOcrCancelled => "Importación cancelada.",
         Key::PreviewImageMissing => "Imagen ausente",
         Key::PreviewImageBroken => "Imagen dañada",
+        Key::ErrorSaveNoteBeforeImport => "Guarda o resuelve la nota actual antes de importar",
+        Key::SearchOpenImageResult => "Abrir resultado de imagen",
     }
 }

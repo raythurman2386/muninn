@@ -433,6 +433,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         for (index, hit) in image_hits.iter().enumerate() {
             let picked_image = s.search_selected == Some(results.len() + index);
             let hit_open = hit.clone();
+            let label = format!("{}: {}", t(TextKey::SearchOpenImageResult), hit.name);
             list = list.child(
                 col()
                     .key(format!("search-image-{index}"))
@@ -448,6 +449,11 @@ fn sidebar(s: &State, k: &Kit) -> El {
                     })
                     .hover(k.c.hover)
                     .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label(label)
+                    .focusable(true)
+                    .focus_ring(2.0, 1.0, k.c.text_accent)
+                    .press_on_return()
                     .on_press(move |s: &mut State| s.open_image_hit(&hit_open))
                     .child(
                         text(hit.name.clone())

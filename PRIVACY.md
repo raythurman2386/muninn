@@ -32,7 +32,7 @@ filename (title), folder, file size and modification time.
 
 ## Optional image text recognition
 
-Recognize text in images is off until you turn it on in Settings. When it is on, Muninn reads printed text from image attachments on your device. The recognized text is stored in the app's local data, not in the vault, and it is not synced.
+Recognize text in images is off until you turn it on in Settings. When it is on, Muninn reads printed text from image attachments on your device. Image OCR text is stored in the app's local data, not in the vault, and it is not synced. The same setting also allows importing a scanned PDF to save its recognized text as an ordinary note in the vault; that note follows the vault's sharing and sync rules.
 
 The OCR models are not included in the app. Muninn downloads them only when you press Download OCR models. That download sends no notes and no vault data. The model weights are licensed CC BY-SA 4.0 by Robert Knight (ocrs).
 
