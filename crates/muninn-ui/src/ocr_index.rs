@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use muninn_core::{Vault, VaultStore};
+use muninn_core::{EntryKind, Vault, VaultStore};
 use muninn_i18n::{Key as TextKey, t};
 use muninn_ocr::{
     AttachmentRef, DerivedCache, IndexControl, IndexEvent, IndexJob, MODELS, ModelHealth,
@@ -277,10 +277,11 @@ impl State {
         changed
     }
 
-    /// Stop the worker. The current item may still finish.
+    /// Stop the worker and fence off any in-flight cache publish.
     pub(crate) fn cancel_ocr(&mut self) {
         if let Some(control) = self.ocr_control.as_ref() {
             control.cancel();
+            let _gate = control.publish_gate();
         }
         self.ocr_inbox = None;
         self.ocr_control = None;
@@ -445,6 +446,26 @@ fn scan_image_hashes(
     (refs, incomplete)
 }
 
+/// Whether every directory in the vault could be listed. A best-effort walk
+/// that skips an unreadable directory must not authorize cache pruning.
+fn inventory_complete(store: &dyn VaultStore, root: &Path) -> bool {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 64 {
+            return false;
+        }
+        let Ok(entries) = store.read_dir(&dir) else {
+            return false;
+        };
+        for entry in entries {
+            if !entry.symlink && entry.kind == EntryKind::Dir {
+                stack.push((entry.path, depth + 1));
+            }
+        }
+    }
+    true
+}
+
 fn path_stays_in_vault(root: &Path, path: &Path) -> bool {
     // Desktop vaults resolve through the real filesystem so a symlink cannot
     // leave the tree. An Android SAF root is a synthetic `/android-saf/<hash>`
@@ -492,8 +513,9 @@ fn index_rels(
     control: &IndexControl,
     sender: &mpsc::Sender<IndexEvent>,
 ) {
+    let complete_inventory = inventory_complete(store.as_ref(), root);
     let (refs, read_failed) = scan_image_hashes(store.as_ref(), root, rels, control);
-    if !read_failed {
+    if complete_inventory && !read_failed {
         let live: Vec<String> = refs.iter().map(|file| file.sha256.clone()).collect();
         let _ = cache.drop_missing(&live);
     }
@@ -533,23 +555,34 @@ fn index_rels(
             let _ = sender.send(IndexEvent::Cancelled { done });
             return;
         }
-        if let Ok(bytes) = store.read_bytes(&root.join(&plan.rel)) {
-            let len = bytes.len();
-            hold_bytes(len);
-            {
-                let _gate = control.publish_gate();
-                if !control.is_cancelled() {
-                    write_indexed(
-                        &reader,
-                        cache,
-                        &IndexJob {
-                            rel: plan.rel.clone(),
-                            bytes,
-                        },
-                    );
-                }
+        let Ok(bytes) = store.read_bytes(&root.join(&plan.rel)) else {
+            let _ = sender.send(IndexEvent::Error(format!(
+                "could not read {} for OCR",
+                plan.rel
+            )));
+            return;
+        };
+        let len = bytes.len();
+        hold_bytes(len);
+        let result = {
+            let _gate = control.publish_gate();
+            if control.is_cancelled() {
+                let _ = sender.send(IndexEvent::Cancelled { done });
+                return;
             }
-            release_bytes(len);
+            write_indexed(
+                &reader,
+                cache,
+                &IndexJob {
+                    rel: plan.rel.clone(),
+                    bytes,
+                },
+            )
+        };
+        release_bytes(len);
+        if let Err(error) = result {
+            let _ = sender.send(IndexEvent::Error(error.to_string()));
+            return;
         }
         done += 1;
         let _ = sender.send(IndexEvent::Progress {
@@ -900,5 +933,108 @@ mod tests {
         fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
             self.inner.canonicalize(path)
         }
+    }
+
+    #[test]
+    fn an_unreadable_subdirectory_makes_the_inventory_incomplete() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n"), ("sub/a.png", "image")]);
+        let store = muninn_core::FsStore::new(vault_dir.path());
+        assert!(inventory_complete(&store, vault_dir.path()));
+        let denied = DenyReadDir {
+            inner: store,
+            deny_sub: "sub",
+        };
+        assert!(!inventory_complete(&denied, vault_dir.path()));
+    }
+
+    struct DenyReadDir {
+        inner: muninn_core::FsStore,
+        deny_sub: &'static str,
+    }
+
+    impl VaultStore for DenyReadDir {
+        fn root(&self) -> &Path {
+            self.inner.root()
+        }
+        fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+            self.inner.read_to_string(path)
+        }
+        fn read_bytes(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            self.inner.read_bytes(path)
+        }
+        fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.inner.write_atomic(path, bytes)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_file(path)
+        }
+        fn create_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn remove_dir(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir(path)
+        }
+        fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            self.inner.remove_dir_all(path)
+        }
+        fn read_dir(&self, path: &Path) -> std::io::Result<Vec<muninn_core::StoreEntry>> {
+            if path.file_name().and_then(|n| n.to_str()) == Some(self.deny_sub) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ));
+            }
+            self.inner.read_dir(path)
+        }
+        fn metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.metadata(path)
+        }
+        fn symlink_metadata(&self, path: &Path) -> std::io::Result<muninn_core::StoreMeta> {
+            self.inner.symlink_metadata(path)
+        }
+        fn same_file(&self, a: &Path, b: &Path) -> bool {
+            self.inner.same_file(a, b)
+        }
+        fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+            self.inner.canonicalize(path)
+        }
+    }
+
+    #[test]
+    fn relocking_cancels_and_waits_for_an_in_flight_cache_publisher() {
+        let vault_dir = TempVault::new(&[("Home.md", "hi\n")]);
+        let home = vault_dir
+            .path()
+            .with_extension(format!("state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = crate::State::with_state_home(vault_dir.path().to_path_buf(), home.clone());
+        state.settings.recognize_text_in_images = true;
+        let id = state.vault.resolve("Home").expect("Home");
+        let control = IndexControl::new();
+        let held = control.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _gate = held.publish_gate();
+            let _ = entered_tx.send(());
+            std::thread::sleep(Duration::from_millis(60));
+        });
+        entered_rx.recv().expect("publisher entered");
+        state.ocr_control = Some(control.clone());
+        let (_tx, rx) = mpsc::channel();
+        state.ocr_inbox = Some(rx);
+        let started = std::time::Instant::now();
+        state.forget_unlocked_note(id);
+        let waited = started.elapsed();
+        holder.join().expect("publisher");
+        assert!(control.is_cancelled());
+        assert!(waited >= Duration::from_millis(40), "waited {waited:?}");
+        let _ = std::fs::remove_dir_all(home);
     }
 }
