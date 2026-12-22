@@ -41,8 +41,76 @@ pub struct ModelFile {
     pub sha256: &'static str,
     /// Detection or recognition.
     pub role: &'static str,
-    /// Weight license (CC BY-SA 4.0).
+    /// Weight license identifier.
     pub license: &'static str,
+}
+
+/// Apache-2.0 identifier for the official PP-OCRv5 weights.
+#[cfg(feature = "paddle-onnx")]
+pub const PADDLE_LICENSE: &str = "Apache-2.0";
+
+/// Official PP-OCRv5 mobile ONNX models and the recognition config that holds
+/// the character dictionary. Pinned to the Hugging Face revisions that match
+/// the recorded hashes.
+#[cfg(feature = "paddle-onnx")]
+pub const PADDLE_MODELS: [ModelFile; 3] = [
+    ModelFile {
+        name: "ppocrv5-det.onnx",
+        url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx",
+        size: 4_826_518,
+        sha256: "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+        role: "detection",
+        license: PADDLE_LICENSE,
+    },
+    ModelFile {
+        name: "ppocrv5-rec.onnx",
+        url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622/inference.onnx",
+        size: 16_534_782,
+        sha256: "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092",
+        role: "recognition",
+        license: PADDLE_LICENSE,
+    },
+    ModelFile {
+        name: "ppocrv5-rec.yml",
+        url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622/inference.yml",
+        size: 148_345,
+        sha256: "5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e",
+        role: "dictionary",
+        license: PADDLE_LICENSE,
+    },
+];
+
+/// Check a folder against [`PADDLE_MODELS`].
+#[cfg(feature = "paddle-onnx")]
+#[must_use]
+pub fn check_paddle_models(dir: Option<&Path>) -> ModelHealth {
+    let Some(dir) = dir else {
+        return ModelHealth::NotSet;
+    };
+    for model in &PADDLE_MODELS {
+        let path = dir.join(model.name);
+        let Ok(meta) = fs::metadata(&path) else {
+            return ModelHealth::Missing(model.name.to_owned());
+        };
+        if meta.len() != model.size {
+            return ModelHealth::Corrupt(format!(
+                "{} is {} bytes, expected {}.",
+                model.name,
+                meta.len(),
+                model.size
+            ));
+        }
+        match fs::read(&path) {
+            Ok(bytes) if sha256_hex(&bytes) == model.sha256 => {}
+            Ok(_) => {
+                return ModelHealth::Corrupt(format!("{} does not match its SHA-256.", model.name));
+            }
+            Err(error) => {
+                return ModelHealth::Corrupt(format!("{}: {error}", path.display()));
+            }
+        }
+    }
+    ModelHealth::Ok
 }
 
 /// Official ocrs detection and recognition models (ONNX).

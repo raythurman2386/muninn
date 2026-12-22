@@ -30,6 +30,15 @@ the weights. Settings › Editor shows the same credit beside Download OCR
 models, which fetches them only when you press that button. The ocrs and rten crates are MIT or
 Apache-2.0 and do not relicense the weights.
 
+## PP-OCRv5 model weights (Apache-2.0)
+
+The optional `paddle-onnx` engine in `muninn-ocr` runs the official
+PP-OCRv5 mobile detection and recognition ONNX models published by
+PaddlePaddle. The weights are licensed Apache-2.0. Sources:
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx and
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx. Muninn does
+not bundle the weights. See `crates/muninn-ocr/NOTICE.md`.
+
 notes-app-research and Ente informed the OCR design only. No code from
 those projects is included.
 

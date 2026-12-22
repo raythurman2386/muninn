@@ -2752,6 +2752,7 @@ dependencies = [
  "ocrs",
  "pdf-inspector",
  "rten",
+ "rten-tensor",
  "serde",
  "serde_json",
  "sha2",
