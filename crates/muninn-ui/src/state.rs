@@ -5831,6 +5831,11 @@ impl State {
                 self.purge_unlocked_buffer(id);
             }
         }
+        #[cfg(feature = "native")]
+        {
+            self.cancel_ocr();
+            self.request_ocr_plan();
+        }
         true
     }
 
