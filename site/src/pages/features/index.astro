@@ -1,6 +1,7 @@
 ---
-// /features/: one section per mode, plus document import, locked notes, sync,
-// tray, and accessibility. Board and Kanban link out to their deep pages.
+// /features/: one section per mode, plus document import, local image OCR,
+// locked notes, sync, tray, and accessibility. Board and Kanban link out to
+// their deep pages.
 import Base from '../../layouts/Base.astro';
 import Header from '../../components/Header.astro';
 import Footer from '../../components/Footer.astro';
@@ -14,9 +15,9 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
 ---
 <Base
   title="Features — Muninn"
-  description="Muninn’s modes: Write, Read, Graph, Board, and Kanban, plus document import, a per-note password lock, optional sync, a tray icon, and reduced motion. Every note is a file in a folder you choose."
+  description="Muninn’s modes: Write, Read, Graph, Board, and Kanban, plus document import, local image OCR, a per-note password lock, optional sync, a tray icon, and reduced motion. Every note is a file in a folder you choose."
   ogTitle="Features — Muninn"
-  ogDescription="Notes, Board, Kanban, the knowledge graph, document import, and per-note locks."
+  ogDescription="Notes, Board, Kanban, the knowledge graph, document import, local image OCR, and per-note locks."
   ogImage={OG.features.image}
   ogImageAlt={OG.features.alt}
 >
@@ -26,12 +27,13 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
   <main id="main" class="features-page">
     <div class="wrap">
       <h1>Features</h1>
-      <p class="lede">Five modes on the same vault, plus document import and a per-note password lock. Write, Read, and Graph for a note, Board for an <code>.excalidraw</code> whiteboard, and Kanban for a kanban note. Sync, the tray, and reduced motion stay out of the way until you want them.</p>
+      <p class="lede">Five modes on the same vault, plus document import, local image OCR, and a per-note password lock. Write, Read, and Graph for a note, Board for an <code>.excalidraw</code> whiteboard, and Kanban for a kanban note. Sync, the tray, and reduced motion stay out of the way until you want them.</p>
       <nav aria-label="On this page">
         <ul class="feature-toc">
           <li><a href="#write">Write</a></li>
           <li><a href="#read">Read</a></li>
           <li><a href="#rich-markdown">Diagrams and math</a></li>
+          <li><a href="#ocr">Images and OCR</a></li>
           <li><a href="#graph">Graph</a></li>
           <li><a href="#local-graph">Local graph</a></li>
           <li><a href="#board">Board</a></li>
@@ -93,6 +95,14 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
         />
         <figcaption>Read mode on Rich Markdown: a Mermaid flowchart, LaTeX equations, and prices kept as text.</figcaption>
       </figure>
+    </article>
+
+    <article class="feature-section wrap" id="ocr">
+      <div class="feature-prose">
+        <h2>Images and OCR</h2>
+        <p>Image attachments render inline in Read mode; a missing or broken file keeps its name in a placeholder instead of the raw Markdown link. <strong>Settings › Editor › Recognize text in images</strong> is off by default. Turn it on and download the models, and Muninn reads printed text in image attachments on this machine; search then finds that text, listing image hits under <strong>Found in images</strong>. The models and recognized text stay in local app data, not in the vault.</p>
+        <p>Scanned PDF import uses the same local OCR to put recognized page text into the new note; when recognition is off, the import reports the pages that need it. Images that belong only to a closed locked note are skipped. On Android, background recognition waits until the phone is charging and the battery is at least 20%, unless you press <strong>Recognize now</strong>.</p>
+      </div>
     </article>
 
     <article class="feature-section still wrap wrap-wide" id="graph">
@@ -174,7 +184,7 @@ const still = { width: 1600, height: 1000, widths: [960, 1600], sizes: stillSize
       <div class="feature-prose">
         <h2>Document import</h2>
         <p>Turn a Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, or text-based PDF file into a new Markdown note in the current folder. Use the sidebar’s import icon, <kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd>, <strong>Import document</strong> in the command palette, or drop the file on the window.</p>
-        <p>The converted images and the original document stay beside the note. Conversion runs on your machine: nothing is uploaded, there is no account, and there is no OCR, so a scanned PDF reports the pages that need text recognition. Document import is desktop-only.</p>
+        <p>The converted images and the original document stay beside the note. Conversion runs on your machine: nothing is uploaded and there is no account. A scanned PDF uses local OCR when <strong>Recognize text in images</strong> is on and the models are downloaded; otherwise the import reports the pages that need text recognition. Document import is desktop-only.</p>
       </div>
     </article>
 
