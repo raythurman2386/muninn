@@ -168,6 +168,22 @@ impl From<ConvertError> for ImportError {
 /// [`MAX_INPUT_BYTES`], [`ImportError::BodyTooLarge`] when the Markdown is
 /// larger than [`MAX_BODY_BYTES`], and the mapped parser error otherwise.
 pub fn convert(path: &Path) -> Result<Converted, ImportError> {
+    let bytes = read_source(path)?;
+    convert_bytes(&bytes, path)
+}
+
+/// Read one bounded source snapshot from `path`.
+///
+/// The file is checked against [`MAX_INPUT_BYTES`] from metadata before any
+/// read, and the read itself is capped so a file that grows cannot escape the
+/// limit. Callers that also need the original bytes (OCR, attachment copy)
+/// should retain this snapshot instead of reopening the path later.
+///
+/// # Errors
+///
+/// Returns [`ImportError::Io`] when the path is not a readable file, and
+/// [`ImportError::TooLarge`] when its size exceeds [`MAX_INPUT_BYTES`].
+pub fn read_source(path: &Path) -> Result<Vec<u8>, ImportError> {
     let metadata = fs::metadata(path).map_err(|_| ImportError::Io)?;
     if !metadata.is_file() {
         return Err(ImportError::Io);
@@ -178,13 +194,22 @@ pub fn convert(path: &Path) -> Result<Converted, ImportError> {
             limit: MAX_INPUT_BYTES,
         });
     }
+    read_capped(path)
+}
 
-    let bytes = read_capped(path)?;
-    let format = Format::from_bytes(&bytes)
+/// Convert one already-read source snapshot, using `path` only for its name
+/// and extension fallback. No filesystem read of `path` happens here.
+///
+/// # Errors
+///
+/// Returns [`ImportError::BodyTooLarge`] when the Markdown is larger than
+/// [`MAX_BODY_BYTES`], and the mapped parser error otherwise.
+pub fn convert_bytes(bytes: &[u8], path: &Path) -> Result<Converted, ImportError> {
+    let format = Format::from_bytes(bytes)
         .or_else(|| Format::from_path(path))
         .ok_or(ImportError::Unsupported)?;
 
-    let markdown = anydoc::to_markdown_bytes(&bytes, format)?;
+    let markdown = anydoc::to_markdown_bytes(bytes, format)?;
     if markdown.len() > MAX_BODY_BYTES {
         return Err(ImportError::BodyTooLarge {
             size: markdown.len(),
@@ -197,7 +222,7 @@ pub fn convert(path: &Path) -> Result<Converted, ImportError> {
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
         .unwrap_or("document");
-    let (assets, skipped_assets) = collect_assets(&bytes, format, stem)?;
+    let (assets, skipped_assets) = collect_assets(bytes, format, stem)?;
 
     Ok(Converted {
         markdown,

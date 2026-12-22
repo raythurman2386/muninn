@@ -1231,7 +1231,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::VaultExportDone => "Vault archive saved.",
         Key::SettingsOcrTitle => "Recognize text in images",
         Key::SettingsOcrCaption => {
-            "Reads printed text in image attachments on this device. Off by default. Recognized text stays in local app data, not in the vault."
+            "Reads printed text in image attachments on this device and lets scanned PDF imports save recognized text as a note in this vault. Off by default. Image OCR text stays in local app data, not in the vault."
         }
         Key::SettingsOcrToggle => "Recognize text in images",
         Key::SettingsOcrNotSetUp => "OCR is not set up. Download the models to start.",
@@ -1251,11 +1251,13 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SearchFoundInImages => "Found in images",
         Key::ImportNeedsOcrHint => {
-            "Turn on Recognize text in images in Settings to OCR scanned pages."
+            "Turn on Recognize text in images in Settings to OCR scanned pages into a note in this vault."
         }
         Key::ImportOcrProgress => "Reading scanned pages…",
         Key::ImportOcrCancelled => "Import cancelled.",
         Key::PreviewImageMissing => "Missing image",
         Key::PreviewImageBroken => "Broken image",
+        Key::ErrorSaveNoteBeforeImport => "Save or resolve the current note before importing",
+        Key::SearchOpenImageResult => "Open image result",
     }
 }

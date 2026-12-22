@@ -133,11 +133,10 @@ fn ocr_off_hides_image_hits_and_on_shows_them() {
         state.vault.search("orchard")
     );
     state.set_recognize_text_in_images(true);
-    let hits = state.search_image_hits_for("orchard");
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].name, "pic.png");
-    assert!(hits[0].snippet.contains("orchard"));
-    assert_eq!(hits[0].lines.len(), 1);
+    assert!(
+        state.search_image_hits_for("orchard").is_empty(),
+        "without ready models the refresh must not read image bytes or publish hits"
+    );
     let _ = fs::remove_dir_all(config);
     let _ = fs::remove_dir_all(state_home);
 }

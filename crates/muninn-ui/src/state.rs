@@ -1163,6 +1163,14 @@ pub struct State {
     /// native: document import.
     #[cfg(feature = "native")]
     pub(crate) import_ocr_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Vault root that owns the active document import.
+    /// native: document import.
+    #[cfg(feature = "native")]
+    pub(crate) import_vault: Option<PathBuf>,
+    /// Display name of the active document import for terminal failure copy.
+    /// native: document import.
+    #[cfg(feature = "native")]
+    pub(crate) import_active_name: Option<String>,
     /// OCR worker messages, drained in [`crate::poll`].
     /// ocr: OCR.
     #[cfg(feature = "ocr")]
@@ -1640,6 +1648,10 @@ impl State {
             import_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "native")]
             import_ocr_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(feature = "native")]
+            import_vault: None,
+            #[cfg(feature = "native")]
+            import_active_name: None,
             #[cfg(feature = "ocr")]
             ocr_inbox: None,
             #[cfg(feature = "ocr")]
@@ -2728,6 +2740,10 @@ impl State {
     /// lock revisions are filed under a vault id derived from the root, and an
     /// unlocked session holds a key for a note in one vault.
     fn adopt_switched_vault(&mut self, vault: Vault, started: ScanTimer) {
+        // A document import belongs to the vault that queued it; never let
+        // its completion land in the successor vault.
+        #[cfg(feature = "native")]
+        self.cancel_imports_for_switch();
         // A successful explicit switch abandons any chunked startup scan
         // for the old vault; otherwise its completion would overwrite
         // the newly installed vault.
@@ -5885,6 +5901,11 @@ impl State {
                 self.purge_unlocked_buffer(id);
             }
         }
+        #[cfg(feature = "native")]
+        {
+            self.cancel_ocr();
+            self.request_ocr_plan();
+        }
         true
     }
 
@@ -6703,6 +6724,8 @@ impl State {
             self.error = Some(t(TextKey::ErrorSaveBoardBeforeRescan).to_owned());
             return false;
         }
+        #[cfg(feature = "native")]
+        self.cancel_imports_for_switch();
         self.vault = vault;
         self.clear_preview_images();
         // A rescan or a browser store install replaces the bytes behind the
@@ -8443,7 +8466,7 @@ impl State {
 /// LIF-01: compare two vault paths, following symlinks when both exist. A
 /// missing path compares literally, which is the best available answer before
 /// the first scan creates it.
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     canonical(a) == canonical(b)
 }
