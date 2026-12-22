@@ -324,8 +324,23 @@ fn inline_image(link: &WikiLink, name: &str, out: &mut String) {
     out.push_str("![");
     escape_label(alt, out);
     out.push_str("](<attachment:");
-    out.push_str(&link.target);
+    escape_image_dest(&link.target, out);
     out.push_str(">)");
+}
+
+/// Backslash-escape the characters CommonMark forbids inside an angle-bracket
+/// destination. `parse_image` unescapes them again for the vault lookup key.
+fn escape_image_dest(dest: &str, out: &mut String) {
+    for c in dest.chars() {
+        match c {
+            '\\' | '<' | '>' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
 }
 
 /// A reader-visible placeholder for an attachment embed. Rune has no image
@@ -458,6 +473,15 @@ mod tests {
         let out = v.preview(&v.note(home).source, home);
         assert!(out.contains("[the part](<note:Target#Part>)"), "{out}");
         assert!(out.contains("[Local](<note:Home#Local>)"), "{out}");
+    }
+
+    #[test]
+    fn inline_image_destinations_escape_angle_brackets() {
+        let tmp = TempVault::new(&[("Home.md", "![[a>b.png]]\n")]);
+        let v = tmp.load();
+        let home = v.resolve("Home").unwrap();
+        let out = v.preview_with_attachments(&v.note(home).source, home);
+        assert!(out.contains("![a>b.png](<attachment:a\\>b.png>)"), "{out}");
     }
 
     #[test]
