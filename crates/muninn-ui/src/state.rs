@@ -803,6 +803,9 @@ pub struct State {
     /// #294: the tag whose node the pointer is over, shown in the graph info
     /// card instead of a note's link count. Tag nodes take no keyboard focus.
     pub graph_tag_hover: Option<String>,
+    /// #541: the graph node index (note or tag) currently under the pointer,
+    /// previewing its neighbourhood before a click.
+    pub graph_hover: Option<usize>,
     /// Search-to-node field in the graph controls.
     pub graph_query: TextEdit,
     /// Isolate mode: non-neighbours stay as faint dots.
@@ -1506,6 +1509,7 @@ impl State {
             smooth_fit: false,
             graph_focus: None,
             graph_tag_hover: None,
+            graph_hover: None,
             graph_query: TextEdit::new(""),
             graph_isolate: false,
             graph_cards_dirty: false,
@@ -2789,6 +2793,7 @@ impl State {
         self.cam = Camera::new();
         self.graph_focus = None;
         self.graph_tag_hover = None;
+        self.graph_hover = None;
         self.needs_fit = true;
         self.auto_fit = true;
         self.dragging = None;
@@ -6775,6 +6780,7 @@ impl State {
         self.cam = Camera::new();
         self.graph_focus = None;
         self.graph_tag_hover = None;
+        self.graph_hover = None;
         self.needs_fit = true;
         self.auto_fit = true;
         self.dragging = None;

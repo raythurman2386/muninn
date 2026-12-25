@@ -737,3 +737,93 @@ fn keyboard_f2_renames_and_delete_asks() {
         Some(muninn_ui::DeleteConfirm::Note(beta))
     );
 }
+
+/// Where the native macOS traffic lights sit over a full-size-content window,
+/// with a little breathing room below them: x from the leading edge to Rune's
+/// 67 pt `titlebar_inset`, y through the standard 28 pt titlebar band.
+const MACOS_TRAFFIC_LIGHTS: [f32; 4] = [0.0, 0.0, 67.0, 28.0];
+
+fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+}
+
+/// #536: on macOS Rune's full-size-content window reports the traffic lights
+/// through `Cx::titlebar_inset()`. The sidebar brand and main column must start
+/// below them, and full screen reports zero so the edge-to-edge layout returns.
+#[test]
+fn titlebar_inset_keeps_the_sidebar_brand_below_the_traffic_lights() {
+    let tmp = temp_vault();
+    let mut rt = runtime(&tmp);
+    let before_logo = rt.presented("brand-logo").expect("brand logo").0;
+    let before_title = rt.presented("topbar-title").expect("title").0;
+    assert!(
+        before_logo[1] < 28.0,
+        "the headless baseline starts at the top: {before_logo:?}"
+    );
+
+    rt.set_titlebar_inset(67.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    let logo = rt.presented("brand-logo").expect("brand logo").0;
+    let main = rt.presented("main").expect("main column").0;
+    let footer = rt.presented("broken-chip").expect("sidebar footer").0;
+    assert!(
+        !rects_overlap(logo, MACOS_TRAFFIC_LIGHTS),
+        "brand logo {logo:?} still overlaps the traffic lights {MACOS_TRAFFIC_LIGHTS:?}"
+    );
+    assert!(
+        logo[1] >= 27.5,
+        "brand logo starts above the titlebar band: {logo:?}"
+    );
+    assert!(
+        main[1] >= 27.5,
+        "main column starts above the titlebar band: {main:?}"
+    );
+    assert!(
+        rt.presented("topbar-title").expect("title").0[1] - before_title[1] >= 27.0,
+        "the main topbar shifts down by the same titlebar clearance"
+    );
+    assert!(
+        footer[1] + footer[3] <= 780.5,
+        "reserving the band must not push the sidebar footer out of the window: {footer:?}"
+    );
+
+    // Full screen reports a zero inset and gets the whole height back.
+    rt.set_titlebar_inset(0.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let restored = rt.presented("brand-logo").expect("brand logo").0;
+    assert!(
+        (restored[1] - before_logo[1]).abs() <= 0.5,
+        "leaving full screen restores the edge-to-edge layout: {restored:?} vs {before_logo:?}"
+    );
+}
+
+/// #536: with the sidebar hidden the main topbar is the leading chrome at
+/// x=0; it must clear the traffic lights too.
+#[test]
+fn hidden_sidebar_topbar_clears_the_traffic_lights() {
+    let tmp = temp_vault();
+    let mut rt = runtime(&tmp);
+    rt.update(|s, _| s.toggle_sidebar());
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.set_titlebar_inset(67.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    let toggle = rt.presented("sidebar-toggle").expect("sidebar toggle").0;
+    assert!(
+        !rects_overlap(toggle, MACOS_TRAFFIC_LIGHTS),
+        "the leading topbar control {toggle:?} still overlaps the traffic lights {MACOS_TRAFFIC_LIGHTS:?}"
+    );
+    assert!(
+        toggle[1] >= 27.5,
+        "the hidden-sidebar topbar starts above the titlebar band: {toggle:?}"
+    );
+}
