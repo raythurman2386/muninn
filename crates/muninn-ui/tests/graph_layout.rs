@@ -206,6 +206,95 @@ fn every_drawn_node_is_at_least_a_point_apart_after_settling() {
     }
 }
 
+/// #545: cards and dots size by unique-neighbour degree, so a reciprocal link
+/// (A <-> B) must render exactly like a one-way link (A -> B) with the same one
+/// neighbour rather than counting the link twice.
+#[test]
+fn reciprocal_links_size_cards_and_dots_like_one_unique_neighbour() {
+    fn settled_graph(tmp: &TempVault) -> Runtime<State> {
+        let mut rt = runtime(tmp, (1180.0, 780.0), ReduceMotion::On);
+        // Select an unrelated note: Global keeps the selection (and its
+        // neighbours) as cards at low zoom, while unrelated notes dot down.
+        let c = rt.state.vault.resolve("C").expect("C must exist");
+        rt.state.selected = Some(c);
+        rt.update(|s, _| {
+            s.scope = Scope::Global;
+            s.set_mode(Mode::Graph);
+        });
+        for _ in 0..600 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.state.auto_fit = false;
+        rt.state.needs_fit = false;
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    fn centred(rt: &mut Runtime<State>, title: &str, zoom: f32) -> [f32; 4] {
+        let id = rt
+            .state
+            .vault
+            .resolve(title)
+            .unwrap_or_else(|| panic!("{title} must exist"));
+        let pos = rt.state.graph.node(id).expect("node").pos;
+        let c = muninn_graph::world_centre();
+        let canvas = rt.state.canvas;
+        let pan = [
+            canvas[0] / 2.0 - c[0] - (pos[0] - c[0]) * zoom,
+            canvas[1] / 2.0 - c[1] - (pos[1] - c[1]) * zoom,
+        ];
+        rt.update(|s, _| s.cam.set(pan, zoom));
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        rt.presented(&format!("graph-node-{id}"))
+            .unwrap_or_else(|| panic!("graph-node-{id} must be drawn"))
+            .0
+    }
+
+    let reciprocal = TempVault::new(&[
+        ("A.md", "# A\n\n[[B]]\n"),
+        ("B.md", "# B\n\n[[A]]\n"),
+        ("C.md", "# C\n\nA quiet note.\n"),
+    ]);
+    let unidirectional = TempVault::new(&[
+        ("A.md", "# A\n\n[[B]]\n"),
+        ("B.md", "# B\n\nA quiet note.\n"),
+        ("C.md", "# C\n\nA quiet note.\n"),
+    ]);
+    let mut mutual = settled_graph(&reciprocal);
+    let mut one_way = settled_graph(&unidirectional);
+
+    // Zoom 1.0 keeps Global above the card LOD.
+    let mutual_card = centred(&mut mutual, "A", 1.0);
+    let one_way_card = centred(&mut one_way, "A", 1.0);
+    assert!(
+        (mutual_card[2] - one_way_card[2]).abs() < 0.05
+            && (mutual_card[3] - one_way_card[3]).abs() < 0.05,
+        "a reciprocal link must size its card like one unique neighbour: \
+         {mutual_card:?} vs {one_way_card:?}"
+    );
+
+    // 0.3 is below the Global LOD cliff, so the same node is a dot.
+    let mutual_dot = centred(&mut mutual, "A", 0.3);
+    let one_way_dot = centred(&mut one_way, "A", 0.3);
+    assert!(
+        (mutual_dot[2] - mutual_dot[3]).abs() < 0.05,
+        "dot must stay square: {mutual_dot:?}"
+    );
+    assert!(
+        (mutual_dot[2] - one_way_dot[2]).abs() < 0.05,
+        "a reciprocal link must size its dot like one unique neighbour: \
+         {mutual_dot:?} vs {one_way_dot:?}"
+    );
+    assert!(
+        mutual_dot[2] < mutual_card[2],
+        "the low-zoom node must switch from a card to a dot: \
+         {mutual_dot:?} vs {mutual_card:?}"
+    );
+}
+
 #[test]
 fn density_leaves_graph_world_and_node_rects_identical() {
     for size in [(840.0, 640.0), (360.0, 780.0)] {
