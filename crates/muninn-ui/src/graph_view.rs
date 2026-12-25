@@ -330,7 +330,7 @@ fn tags_world(
         if as_dot {
             world = world.child(tag_dot(s, k, index, node));
         } else {
-            world = world.child(tag_node(k, index, node));
+            world = world.child(tag_node(s, k, index, node));
         }
     }
     world
@@ -355,28 +355,95 @@ fn grid(s: &State, k: &Kit) -> El {
     })
 }
 
+/// Visual emphasis tier for a graph edge (#541).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum EdgeEmphasis {
+    /// Unrelated edge while a node is selected or hovered: dimmed to match
+    /// unrelated nodes.
+    Dimmed = 0,
+    /// Unfocused default, or an edge between two nodes inside the active
+    /// neighbourhood (e.g. a neighbour-to-neighbour link or carried tag link).
+    Neighbourhood = 1,
+    /// Directly incident to the active (hovered or selected) node.
+    Incident = 2,
+}
+
+/// The node index (note or tag) currently driving neighbourhood emphasis:
+/// hovering a node previews its neighbourhood before a click; otherwise the
+/// selected note drives dimming.
+fn highlight_focus(s: &State) -> Option<usize> {
+    s.graph_hover
+        .filter(|&idx| idx < s.graph.nodes.len())
+        .or(s.selected)
+}
+
+/// Whether `node_idx` (a note id or tag node index) belongs to the 1-hop
+/// neighbourhood of `focus` (including `focus` itself).
+fn in_focus_neighbourhood(s: &State, focus: usize, node_idx: usize) -> bool {
+    if focus == node_idx {
+        return true;
+    }
+    let note_count = s.vault.notes.len();
+    if focus < note_count {
+        if node_idx < note_count {
+            let note = &s.vault.notes[focus];
+            note.links.contains(&node_idx) || note.backlinks.contains(&node_idx)
+        } else {
+            s.graph
+                .node_at(node_idx)
+                .and_then(|n| n.kind.tag())
+                .is_some_and(|tag| s.vault.notes_with_tag(tag).contains(&focus))
+        }
+    } else if node_idx < note_count {
+        s.graph
+            .node_at(focus)
+            .and_then(|n| n.kind.tag())
+            .is_some_and(|tag| s.vault.notes_with_tag(tag).contains(&node_idx))
+    } else {
+        false
+    }
+}
+
+/// Classify an edge `(a, b)` relative to the current hover/selection focus.
+fn edge_emphasis(s: &State, a: usize, b: usize) -> EdgeEmphasis {
+    let Some(focus) = highlight_focus(s) else {
+        return EdgeEmphasis::Neighbourhood;
+    };
+    if a == focus || b == focus {
+        EdgeEmphasis::Incident
+    } else if in_focus_neighbourhood(s, focus, a) && in_focus_neighbourhood(s, focus, b) {
+        EdgeEmphasis::Neighbourhood
+    } else {
+        EdgeEmphasis::Dimmed
+    }
+}
+
+fn edge_style(k: &Kit, emphasis: EdgeEmphasis) -> (f32, Color) {
+    match emphasis {
+        EdgeEmphasis::Incident => (1.7, k.alpha(k.c.text_accent, 0.72)),
+        EdgeEmphasis::Neighbourhood => (1.15, k.alpha(k.c.text_muted, 0.55)),
+        EdgeEmphasis::Dimmed => (0.9, k.alpha(k.c.text_muted, 0.14)),
+    }
+}
+
 fn edge_canvas(s: &State, k: &Kit, edges: &[(usize, usize)], viewport: [f32; 4]) -> El {
-    let base = k.alpha(k.c.text_muted, 0.55);
-    let hot = k.alpha(k.c.text_accent, 0.72);
     // Arcs only where the cards themselves are drawn: below LOD the graph is a
     // field of dots and a web of lightning would swallow it.
     let electric = s.graph_effects() == GraphEffects::Electric && s.cam.zoom() >= LOD_ZOOM;
     let mut shape = Shape::new();
     let mut fx_slots = Vec::new();
-    // Prefer edges that touch the selection when budgeting FX layers, so the
-    // arcs the user is looking at are the ones that survive the cap.
-    let mut ranked: Vec<(bool, usize, usize)> = edges
+    // Prefer incident edges when budgeting FX layers, so the arcs the user is
+    // looking at are the ones that survive the cap.
+    let mut ranked: Vec<(EdgeEmphasis, usize, usize)> = edges
         .iter()
         .copied()
-        .map(|(a, b)| {
-            let touches = s.selected == Some(a) || s.selected == Some(b);
-            (touches, a, b)
-        })
+        .map(|(a, b)| (edge_emphasis(s, a, b), a, b))
         .collect();
     ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
 
+    let mut plain_lines: Vec<(EdgeEmphasis, [f32; 2], [f32; 2])> = Vec::new();
     let mut fx_used = 0usize;
-    for (touches, a, b) in ranked {
+    for (emphasis, a, b) in ranked {
         // #294: edges hold node indices, including tag-node indices, so their
         // endpoints are read by index rather than by note id.
         let (Some(from), Some(to)) = (s.graph.node_at(a), s.graph.node_at(b)) else {
@@ -386,18 +453,13 @@ fn edge_canvas(s: &State, k: &Kit, edges: &[(usize, usize)], viewport: [f32; 4])
         if is_culled(from.pos, 1.0, 1.0, viewport) && is_culled(to.pos, 1.0, 1.0, viewport) {
             continue;
         }
+        let touches = emphasis == EdgeEmphasis::Incident;
         let arc = electric && fx_used < EDGE_FX_BUDGET;
         // An edge that gets a lightning arc does not also draw its plain line:
         // the arc is the edge, and the line underneath would read as a ghost
         // behind it. Edges past the FX budget keep their line so they stay.
         if !arc {
-            shape = shape.line(
-                from.pos,
-                to.pos,
-                if touches { 1.7 } else { 1.15 },
-                LineCap::Round,
-                if touches { hot } else { base },
-            );
+            plain_lines.push((emphasis, from.pos, to.pos));
         }
 
         if arc {
@@ -433,6 +495,13 @@ fn edge_canvas(s: &State, k: &Kit, edges: &[(usize, usize)], viewport: [f32; 4])
             );
             fx_used += 1;
         }
+    }
+
+    // Paint dimmed edges first and incident edges last so highlighted
+    // connections sit crisply above the dimmed background.
+    for (emphasis, from, to) in plain_lines.into_iter().rev() {
+        let (width, color) = edge_style(k, emphasis);
+        shape = shape.line(from, to, width, LineCap::Round, color);
     }
 
     let mut canvas_el =
@@ -475,9 +544,44 @@ fn is_neighbour(s: &State, id: usize) -> bool {
     })
 }
 
+/// #545: the number of unique notes linked to or from `id`, matching the
+/// undirected, deduplicated edge set the layout draws (self-links excluded).
+/// Summing `links` and `backlinks` counted every reciprocal link twice.
 fn degree(s: &State, id: usize) -> usize {
-    let note = &s.vault.notes[id];
-    note.links.len() + note.backlinks.len()
+    note_degree(&s.vault.notes[id])
+}
+
+/// Size of the union of `links` and `backlinks`, both of which the vault keeps
+/// unique and sorted, so a merge walk counts it without allocating per frame.
+fn note_degree(note: &muninn_core::Note) -> usize {
+    let (a, b) = (&note.links, &note.backlinks);
+    let (mut i, mut j, mut count) = (0, 0, 0);
+    while i < a.len() || j < b.len() {
+        let next = match (a.get(i), b.get(j)) {
+            (Some(&x), Some(&y)) if x == y => {
+                i += 1;
+                j += 1;
+                x
+            }
+            (Some(&x), Some(&y)) if x < y => {
+                i += 1;
+                x
+            }
+            (Some(&x), None) => {
+                i += 1;
+                x
+            }
+            (_, Some(&y)) => {
+                j += 1;
+                y
+            }
+            (None, None) => unreachable!(),
+        };
+        if next != note.id {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Hub cards grow to 1.18×. The layout's separation envelope keeps 28pt of
@@ -763,7 +867,7 @@ fn focus_ring(k: &Kit, pos: [f32; 2], w: f32, h: f32) -> El {
 fn node_button(s: &State, k: &Kit, id: usize, pos: [f32; 2]) -> El {
     let note = &s.vault.notes[id];
     let selected = s.selected == Some(id);
-    let dim = s.selected.is_some() && !is_neighbour(s, id);
+    let dim = highlight_focus(s).is_some_and(|f| !in_focus_neighbourhood(s, f, id));
     let accent = k.c.text_accent;
     let fill = if selected {
         k.c.layer_02.mix(accent, 0.18)
@@ -822,6 +926,15 @@ fn node_button(s: &State, k: &Kit, id: usize, pos: [f32; 2]) -> El {
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
+        .on_hover_change(move |s: &mut State, on: bool, tx: &mut Tx| {
+            if on {
+                s.graph_hover = Some(id);
+                graph_press_motion(s, tx);
+            } else if s.graph_hover == Some(id) {
+                s.graph_hover = None;
+                graph_press_motion(s, tx);
+            }
+        })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.select_graph_node(id);
             graph_press_motion(s, tx);
@@ -848,7 +961,7 @@ fn node_button(s: &State, k: &Kit, id: usize, pos: [f32; 2]) -> El {
 /// circle instead of a labelled card. Colour keeps the chip's degree and
 /// dim encoding (isolated faint, linked accent, dimmed faint border).
 fn node_dot(s: &State, k: &Kit, id: usize, pos: [f32; 2]) -> El {
-    let dim = s.selected.is_some() && !is_neighbour(s, id);
+    let dim = highlight_focus(s).is_some_and(|f| !in_focus_neighbourhood(s, f, id));
     let accent = k.c.text_accent;
     let degree = degree(s, id);
     let fill = if degree == 0 {
@@ -880,6 +993,15 @@ fn node_dot(s: &State, k: &Kit, id: usize, pos: [f32; 2]) -> El {
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
+        .on_hover_change(move |s: &mut State, on: bool, tx: &mut Tx| {
+            if on {
+                s.graph_hover = Some(id);
+                graph_press_motion(s, tx);
+            } else if s.graph_hover == Some(id) {
+                s.graph_hover = None;
+                graph_press_motion(s, tx);
+            }
+        })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.select_graph_node(id);
             graph_press_motion(s, tx);
@@ -892,11 +1014,13 @@ fn node_dot(s: &State, k: &Kit, id: usize, pos: [f32; 2]) -> El {
 /// label is `#tag`, a click filters the sidebar instead of loading a note, and
 /// hovering it puts the tag and its note count in the info card. There is no
 /// double-press (nothing to open) and it takes no keyboard focus.
-fn tag_node(k: &Kit, index: usize, node: &GNode) -> El {
+fn tag_node(s: &State, k: &Kit, index: usize, node: &GNode) -> El {
     let tag = node
         .kind
         .tag()
         .expect("a tag node carries its tag in its kind");
+    let dim = highlight_focus(s).is_some_and(|f| !in_focus_neighbourhood(s, f, index));
+    let accent = k.c.text_accent;
     let filter = tag.to_owned();
     let hover = filter.clone();
     row()
@@ -912,18 +1036,33 @@ fn tag_node(k: &Kit, index: usize, node: &GNode) -> El {
         .gap(7.0)
         .radius(9.0)
         .center_y()
-        .fill(k.alpha(k.c.text_accent, 0.12))
-        .border(1.0, k.alpha(k.c.text_accent, 0.5))
+        .fill(k.alpha(accent, if dim { 0.05 } else { 0.12 }))
+        .border(
+            1.0,
+            if dim {
+                k.c.border_muted
+            } else {
+                k.alpha(accent, 0.5)
+            },
+        )
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
         .role("button")
         .label(filter_by_tag(tag))
-        .on_hover_change(move |s: &mut State, on: bool, _: &mut Tx| {
+        .on_hover_change(move |s: &mut State, on: bool, tx: &mut Tx| {
             if on {
                 s.graph_tag_hover = Some(hover.clone());
-            } else if s.graph_tag_hover.as_deref() == Some(hover.as_str()) {
-                s.graph_tag_hover = None;
+                s.graph_hover = Some(index);
+                graph_press_motion(s, tx);
+            } else {
+                if s.graph_tag_hover.as_deref() == Some(hover.as_str()) {
+                    s.graph_tag_hover = None;
+                }
+                if s.graph_hover == Some(index) {
+                    s.graph_hover = None;
+                    graph_press_motion(s, tx);
+                }
             }
         })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -931,11 +1070,15 @@ fn tag_node(k: &Kit, index: usize, node: &GNode) -> El {
             graph_press_motion(s, tx);
         })
         .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| s.drag_node_at(index, d))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.text_accent))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(if dim {
+            k.alpha(accent, 0.25)
+        } else {
+            accent
+        }))
         .child(
             text(format!("#{tag}"))
                 .font(rune::TextStyle::new(12.0, 500.0))
-                .color(k.c.text_accent)
+                .color(if dim { k.c.text_faint } else { accent })
                 .truncate()
                 .grow(1.0),
         )
@@ -950,8 +1093,8 @@ fn tag_dot(s: &State, k: &Kit, index: usize, node: &GNode) -> El {
         .tag()
         .expect("a tag node carries its tag in its kind")
         .to_owned();
-    // Like `node_dot`: a tag the selection does not carry dims down.
-    let dim = s.selected.is_some() && !s.selected_note_carries(&tag);
+    // Like `node_dot`: a tag outside the active focus neighbourhood dims down.
+    let dim = highlight_focus(s).is_some_and(|f| !in_focus_neighbourhood(s, f, index));
     let accent = k.c.text_accent;
     let degree = s.vault.notes_with_tag(&tag).len();
     let side = dot_size(s.graph.nodes.len(), degree);
@@ -981,6 +1124,15 @@ fn tag_dot(s: &State, k: &Kit, index: usize, node: &GNode) -> El {
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
+        .on_hover_change(move |s: &mut State, on: bool, tx: &mut Tx| {
+            if on {
+                s.graph_hover = Some(index);
+                graph_press_motion(s, tx);
+            } else if s.graph_hover == Some(index) {
+                s.graph_hover = None;
+                graph_press_motion(s, tx);
+            }
+        })
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.set_note_tag_filter(&filter);
             graph_press_motion(s, tx);
@@ -1645,6 +1797,43 @@ mod tests {
         assert_eq!(dot_size(15, 0), DOT);
     }
 
+    /// #545: reciprocal links count once, and a hub's degree is its number of
+    /// unique neighbours.
+    #[test]
+    fn degree_counts_unique_neighbours() {
+        let tmp = muninn_core::testing::TempVault::new(&[
+            ("a.md", "# A\n\n[[b]]\n"),
+            ("b.md", "# B\n\n[[a]]\n"),
+            ("hub.md", "# Hub\n\n[[x]] [[y]] [[z]] [[hub]]\n"),
+            ("x.md", "# X\n\n[[hub]]\n"),
+            ("y.md", "# Y\n\n[[hub]]\n"),
+            ("z.md", "# Z\n"),
+        ]);
+        let vault = tmp.load();
+        let by = |rel: &str| {
+            vault
+                .notes
+                .iter()
+                .find(|n| n.rel == rel)
+                .unwrap_or_else(|| panic!("note {rel}"))
+        };
+        let a = by("a.md");
+        assert_eq!(
+            (a.links.len(), a.backlinks.len()),
+            (1, 1),
+            "fixture is mutual"
+        );
+        assert_eq!(note_degree(a), 1, "A <-> B is one neighbour");
+        assert_eq!(note_degree(by("b.md")), 1);
+        assert_eq!(
+            note_degree(by("hub.md")),
+            3,
+            "three unique neighbours, self-link ignored"
+        );
+        assert_eq!(note_degree(by("x.md")), 1);
+        assert_eq!(note_degree(by("z.md")), 1);
+    }
+
     /// #190 slice 2 + #540: Global LOD is density-aware at fit zoom, then
     /// graduates out of dots once the user zooms in (`DENSE_CARD_ZOOM`). The
     /// 116–118 band fits at 0.607/0.623 — above `LOD_ZOOM` yet still in marker
@@ -1891,5 +2080,76 @@ mod tests {
             size[0] < NODE_W,
             "node_footprint must draw a dot when notes+tags exceed cards_fit, got {size:?}"
         );
+    }
+
+    /// #541: selecting or hovering a node classifies edges into incident,
+    /// in-neighbourhood, and dimmed, and dims unrelated edges below incident
+    /// and base alpha/width.
+    #[test]
+    fn edge_emphasis_dims_unrelated_and_tracks_hover() {
+        let tmp = muninn_core::testing::TempVault::new(&[
+            ("A.md", "# A\n\n[[B]] [[C]] #work\n"),
+            ("B.md", "# B\n\n[[C]] #work\n"),
+            ("C.md", "# C\n"),
+            ("D.md", "# D\n\n[[E]] #play\n"),
+            ("E.md", "# E\n"),
+        ]);
+        let mut s = settled_state(&tmp);
+        let a = s.vault.resolve("A").expect("A");
+        let b = s.vault.resolve("B").expect("B");
+        let c = s.vault.resolve("C").expect("C");
+        let d = s.vault.resolve("D").expect("D");
+        let e = s.vault.resolve("E").expect("E");
+        let work_tag = s
+            .graph
+            .nodes
+            .iter()
+            .position(|n| n.kind.tag() == Some("work"))
+            .expect("#work tag node");
+        let play_tag = s
+            .graph
+            .nodes
+            .iter()
+            .position(|n| n.kind.tag() == Some("play"))
+            .expect("#play tag node");
+
+        // Unfocused: every edge uses normal Neighbourhood emphasis.
+        s.selected = None;
+        s.graph_hover = None;
+        assert_eq!(edge_emphasis(&s, a, b), EdgeEmphasis::Neighbourhood);
+        assert_eq!(edge_emphasis(&s, d, e), EdgeEmphasis::Neighbourhood);
+
+        // Selecting A highlights incident edges, keeps B-C and B-#work in
+        // neighbourhood, and dims unrelated D-E and D-#play.
+        s.selected = Some(a);
+        assert_eq!(edge_emphasis(&s, a, b), EdgeEmphasis::Incident);
+        assert_eq!(edge_emphasis(&s, a, c), EdgeEmphasis::Incident);
+        assert_eq!(edge_emphasis(&s, a, work_tag), EdgeEmphasis::Incident);
+        assert_eq!(edge_emphasis(&s, b, c), EdgeEmphasis::Neighbourhood);
+        assert_eq!(edge_emphasis(&s, b, work_tag), EdgeEmphasis::Neighbourhood);
+        assert_eq!(edge_emphasis(&s, d, e), EdgeEmphasis::Dimmed);
+        assert_eq!(edge_emphasis(&s, d, play_tag), EdgeEmphasis::Dimmed);
+
+        // Hovering D previews D's neighbourhood while A remains selected.
+        s.graph_hover = Some(d);
+        assert_eq!(edge_emphasis(&s, d, e), EdgeEmphasis::Incident);
+        assert_eq!(edge_emphasis(&s, d, play_tag), EdgeEmphasis::Incident);
+        assert_eq!(edge_emphasis(&s, a, b), EdgeEmphasis::Dimmed);
+        assert_eq!(edge_emphasis(&s, b, c), EdgeEmphasis::Dimmed);
+
+        // Hovering #work highlights its incident note edges and dims D-E.
+        s.graph_hover = Some(work_tag);
+        assert_eq!(edge_emphasis(&s, a, work_tag), EdgeEmphasis::Incident);
+        assert_eq!(edge_emphasis(&s, b, work_tag), EdgeEmphasis::Incident);
+        assert_eq!(edge_emphasis(&s, a, b), EdgeEmphasis::Neighbourhood);
+        assert_eq!(edge_emphasis(&s, d, e), EdgeEmphasis::Dimmed);
+
+        // Visual style strictly steps down in width and alpha.
+        let kit = rune_kit::Kit::neutral(true);
+        let (w_inc, c_inc) = edge_style(&kit, EdgeEmphasis::Incident);
+        let (w_nbr, c_nbr) = edge_style(&kit, EdgeEmphasis::Neighbourhood);
+        let (w_dim, c_dim) = edge_style(&kit, EdgeEmphasis::Dimmed);
+        assert!(w_inc > w_nbr && w_nbr > w_dim);
+        assert!(c_inc.a > c_nbr.a && c_nbr.a > c_dim.a);
     }
 }

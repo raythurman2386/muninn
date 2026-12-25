@@ -4,6 +4,12 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **macOS titlebar clearance:** full-size-content windows now reserve the 28 pt titlebar band above the sidebar and main column whenever Rune reports a nonzero titlebar inset, so the macOS traffic lights no longer overlap the Muninn logo/name or the hidden-sidebar topbar; full screen restores the edge-to-edge layout (#536).
+
 ## [0.21.0] - 2026-12-22
 
 ### Added

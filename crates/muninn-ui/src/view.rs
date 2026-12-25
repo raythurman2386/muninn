@@ -36,6 +36,12 @@ use crate::{
 
 pub(crate) const SIDEBAR: f32 = 258.0;
 const RAIL: f32 = 286.0;
+/// macOS full-size-content windows draw the traffic lights over the top-left of
+/// the content. Rune reports their trailing edge from `Cx::titlebar_inset()`
+/// (zero elsewhere and in full screen); when it is non-zero, AppKit's 28 pt
+/// titlebar band is kept clear above the app columns so the sidebar brand and
+/// the hidden-sidebar topbar start below the lights (#536).
+const TITLEBAR_CLEARANCE: f32 = 28.0;
 
 // `complete_list` is called from the Kanban card editor with only the kit,
 // so the frame's density travels on the view thread for that one helper.
@@ -149,6 +155,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     let safe = s.safe_area.get();
     let bottom_inset = safe[2].max(s.keyboard_inset.get());
+    // The traffic lights only cover live content in a macOS full-size-content
+    // window; full screen reports zero and restores the edge-to-edge layout.
+    let titlebar_clearance = if cx.titlebar_inset() > 0.0 {
+        TITLEBAR_CLEARANCE
+    } else {
+        0.0
+    };
     let mut base = row()
         .key("root")
         .w_full()
@@ -180,7 +193,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // toggle moves things at once instead of sliding them. #112: Focus
         // mode hides it the same way, without touching the choice underneath.
         .child(if s.sidebar_visible() && !s.compact() {
-            sidebar(s, &k)
+            sidebar(s, &k).pt(titlebar_clearance)
         } else {
             el().key("sidebar-hidden")
         })
@@ -189,7 +202,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             el()
         })
-        .child(main_column(s, &k, &mut layer));
+        .child(
+            col()
+                .key("main-shell")
+                .w_full()
+                .grow(1.0)
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .items_stretch()
+                .pt(titlebar_clearance)
+                .child(main_column(s, &k, &mut layer)),
+        );
     // Phone: the notes list is a full-width drawer over the page, not a
     // permanent column. It sits below the modal layers added further down.
     if s.compact() && s.sidebar_visible() {
