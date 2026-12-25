@@ -417,9 +417,44 @@ fn is_neighbour(s: &State, id: usize) -> bool {
     })
 }
 
+/// #545: the number of unique notes linked to or from `id`, matching the
+/// undirected, deduplicated edge set the layout draws (self-links excluded).
+/// Summing `links` and `backlinks` counted every reciprocal link twice.
 fn degree(s: &State, id: usize) -> usize {
-    let note = &s.vault.notes[id];
-    note.links.len() + note.backlinks.len()
+    note_degree(&s.vault.notes[id])
+}
+
+/// Size of the union of `links` and `backlinks`, both of which the vault keeps
+/// unique and sorted, so a merge walk counts it without allocating per frame.
+fn note_degree(note: &muninn_core::Note) -> usize {
+    let (a, b) = (&note.links, &note.backlinks);
+    let (mut i, mut j, mut count) = (0, 0, 0);
+    while i < a.len() || j < b.len() {
+        let next = match (a.get(i), b.get(j)) {
+            (Some(&x), Some(&y)) if x == y => {
+                i += 1;
+                j += 1;
+                x
+            }
+            (Some(&x), Some(&y)) if x < y => {
+                i += 1;
+                x
+            }
+            (Some(&x), None) => {
+                i += 1;
+                x
+            }
+            (_, Some(&y)) => {
+                j += 1;
+                y
+            }
+            (None, None) => unreachable!(),
+        };
+        if next != note.id {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Hub cards grow to 1.18×. The layout's separation envelope keeps 28pt of
@@ -1440,6 +1475,43 @@ mod tests {
         // Below card country the envelope is the full 45 pt marker, so an
         // ordinary dot keeps its long-standing 28 pt size.
         assert_eq!(dot_size(15, 0), DOT);
+    }
+
+    /// #545: reciprocal links count once, and a hub's degree is its number of
+    /// unique neighbours.
+    #[test]
+    fn degree_counts_unique_neighbours() {
+        let tmp = muninn_core::testing::TempVault::new(&[
+            ("a.md", "# A\n\n[[b]]\n"),
+            ("b.md", "# B\n\n[[a]]\n"),
+            ("hub.md", "# Hub\n\n[[x]] [[y]] [[z]] [[hub]]\n"),
+            ("x.md", "# X\n\n[[hub]]\n"),
+            ("y.md", "# Y\n\n[[hub]]\n"),
+            ("z.md", "# Z\n"),
+        ]);
+        let vault = tmp.load();
+        let by = |rel: &str| {
+            vault
+                .notes
+                .iter()
+                .find(|n| n.rel == rel)
+                .unwrap_or_else(|| panic!("note {rel}"))
+        };
+        let a = by("a.md");
+        assert_eq!(
+            (a.links.len(), a.backlinks.len()),
+            (1, 1),
+            "fixture is mutual"
+        );
+        assert_eq!(note_degree(a), 1, "A <-> B is one neighbour");
+        assert_eq!(note_degree(by("b.md")), 1);
+        assert_eq!(
+            note_degree(by("hub.md")),
+            3,
+            "three unique neighbours, self-link ignored"
+        );
+        assert_eq!(note_degree(by("x.md")), 1);
+        assert_eq!(note_degree(by("z.md")), 1);
     }
 
     /// #190 slice 2: Global LOD is density-aware, not just zoom-aware. The
