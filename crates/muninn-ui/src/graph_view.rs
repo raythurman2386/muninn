@@ -1,8 +1,11 @@
 //! The graph canvas: world, edges, keyed nodes, camera gestures and floating controls.
 
+use std::cmp::Reverse;
+use std::collections::HashSet;
+
 use rune::{
-    Color, Cursor, Drag, El, LineCap, MagnifyEvent, PointerButton, Shape, Spring, Tx, WheelEvent,
-    canvas, col, effect, el, icon, row, text, text_input,
+    Color, Cursor, Drag, El, LineCap, MagnifyEvent, Phase, PointerButton, Shape, Spring, Tx,
+    WheelEvent, canvas, col, effect, el, icon, row, text, text_input,
 };
 use rune_kit::Kit;
 use rune_theme_opencode::icons as ic;
@@ -32,6 +35,13 @@ const HIGHLIGHT_SPRING: Spring = Spring::new(0.24, 0.0);
 /// there stacked 141–153 card pairs over a dot-packed world. Global therefore
 /// goes dots-only when either the zoom or the density says so.
 const LOD_ZOOM: f32 = 0.6;
+/// Above `cards_fit` (111+ nodes), Global stays in dots at fit zoom (~0.4–0.62)
+/// so dot-packed layouts never stack cards (#190), then reveals non-overlapping
+/// cards once the user zooms in to inspect an area (#540).
+const DENSE_CARD_ZOOM: f32 = 0.85;
+/// Clearance kept between greedily revealed cards in a zoomed-in dense graph
+/// (#540), so newly revealed labels never touch over dot-spaced layouts.
+const DENSE_CARD_CLEARANCE: f32 = 4.0;
 /// Local has only one hop around the selection, so labels stay useful a
 /// little longer; below this only the selection keeps its card.
 const LOCAL_LOD_ZOOM: f32 = 0.55;
@@ -55,14 +65,23 @@ const DOT_PACK_PAD: f32 = 1.0;
 
 /// Whether Global or Local draws this frame as dots only.
 ///
-/// Global is density-aware (#190): the layout only guarantees card spacing
-/// while `cards_fit`, so above it the view draws the [marker envelope] every
-/// zoom. Local has a handful of notes, so its zoom threshold is unchanged.
+/// Global is density-aware (#190, #540): while `cards_fit` (≤110 nodes), cards
+/// appear from `LOD_ZOOM` (0.6). Above `cards_fit`, the layout packs to the
+/// [marker envelope], so Global stays in dots at fit zoom (~0.4–0.62) and
+/// reveals an overlap-safe subset of cards once zoomed to `DENSE_CARD_ZOOM`.
+/// Local has a handful of notes, so its zoom threshold is unchanged.
 ///
 /// [marker envelope]: muninn_graph::marker_extent
 fn graph_dots_only(scope: Scope, zoom: f32, visible: usize) -> bool {
     match scope {
-        Scope::Global => zoom < LOD_ZOOM || !cards_fit(visible),
+        Scope::Global => {
+            let threshold = if cards_fit(visible) {
+                LOD_ZOOM
+            } else {
+                DENSE_CARD_ZOOM
+            };
+            zoom < threshold
+        }
         Scope::Local => zoom < LOCAL_LOD_ZOOM,
     }
 }
@@ -74,6 +93,7 @@ pub fn graph(s: &State, k: &Kit) -> El {
     let edges = s.graph.visible_edges(&visible_nodes);
     let viewport = viewport_rect(s);
     let dots_only = graph_dots_only(s.scope, s.cam.zoom(), visible_nodes.len());
+    let revealed = dense_revealed_cards(s, &visible, &visible_nodes, dots_only, viewport);
     let mut world = el()
         .key("graph-world")
         .size(WORLD[0], WORLD[1])
@@ -92,7 +112,16 @@ pub fn graph(s: &State, k: &Kit) -> El {
         world = world.child(burn_ghost(s, k, burn));
         world = world.child(burn_effect(s, burn));
     }
-    world = nodes_world(world, s, k, &visible, &visible_nodes, dots_only, viewport);
+    world = nodes_world(
+        world,
+        s,
+        k,
+        &visible,
+        &visible_nodes,
+        dots_only,
+        revealed.as_ref(),
+        viewport,
+    );
 
     let mut canvas_el = el()
         .key("graph-canvas")
@@ -114,6 +143,8 @@ pub fn graph(s: &State, k: &Kit) -> El {
             }
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
+            let visible_count = s.visible_nodes().len();
+            let before_dots = graph_dots_only(s.scope, s.cam.zoom(), visible_count);
             s.auto_fit = false;
             if e.mods.shift {
                 // Shift+wheel keeps the old pan behaviour (mostly horizontal
@@ -132,19 +163,29 @@ pub fn graph(s: &State, k: &Kit) -> El {
                 let factor = if delta < 0.0 { 1.08 } else { 0.93 };
                 s.cam.zoom_at([e.x, e.y], factor);
             }
-            tx.live_only();
+            let after_dots = graph_dots_only(s.scope, s.cam.zoom(), visible_count);
+            if before_dots == after_dots {
+                tx.live_only();
+            }
             true
         })
         .on_magnify(|s: &mut State, e: MagnifyEvent, tx: &mut Tx| {
+            let visible_count = s.visible_nodes().len();
+            let before_dots = graph_dots_only(s.scope, s.cam.zoom(), visible_count);
             s.auto_fit = false;
             s.cam.zoom_at([e.x, e.y], 1.0 + e.delta);
-            tx.live_only();
+            let after_dots = graph_dots_only(s.scope, s.cam.zoom(), visible_count);
+            if before_dots == after_dots {
+                tx.live_only();
+            }
             true
         })
         .pointer_buttons([PointerButton::Primary])
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
             s.drag_canvas(d);
-            tx.live_only();
+            if d.phase != Phase::Up {
+                tx.live_only();
+            }
         })
         .on_double_press(|s: &mut State| s.fit_graph())
         .child(world);
@@ -199,6 +240,7 @@ const PHONE_TOUCH: f32 = 48.0;
 const PHONE_SEARCH_TOP: f32 = 74.0;
 
 /// Append the visible nodes (rings first, then cards/dots) to the world.
+#[allow(clippy::too_many_arguments)]
 fn nodes_world(
     mut world: El,
     s: &State,
@@ -206,6 +248,7 @@ fn nodes_world(
     visible: &[usize],
     visible_nodes: &[usize],
     dots_only: bool,
+    revealed: Option<&HashSet<usize>>,
     viewport: [f32; 4],
 ) -> El {
     for &id in visible {
@@ -220,7 +263,7 @@ fn nodes_world(
         }
         // Global keeps neighbours labelled at low zoom; Local keeps only the
         // selection. Isolate dims every non-neighbour to a dot.
-        let as_dot = node_is_dot(s, id, dots_only, focused);
+        let as_dot = node_is_dot(s, id, dots_only, focused, revealed);
         let (w, h) = node_size(s, id, as_dot);
         if focused {
             world = world.child(focus_ring(k, node.pos, w, h));
@@ -239,7 +282,16 @@ fn nodes_world(
         });
     }
     // #294: tag nodes follow the notes, under the same declutter rules.
-    world = tags_world(world, s, k, visible, visible_nodes, dots_only, viewport);
+    world = tags_world(
+        world,
+        s,
+        k,
+        visible,
+        visible_nodes,
+        dots_only,
+        revealed,
+        viewport,
+    );
     world
 }
 
@@ -247,6 +299,7 @@ fn nodes_world(
 /// note ids — as cards, or as dots where the same rules would dot a note
 /// down. A tag the selected note carries keeps its card; every tag still
 /// filters on a click and drags by index.
+#[allow(clippy::too_many_arguments)]
 fn tags_world(
     mut world: El,
     s: &State,
@@ -254,6 +307,7 @@ fn tags_world(
     visible: &[usize],
     visible_nodes: &[usize],
     dots_only: bool,
+    revealed: Option<&HashSet<usize>>,
     viewport: [f32; 4],
 ) -> El {
     for &index in visible_nodes.iter().skip(visible.len()) {
@@ -267,9 +321,13 @@ fn tags_world(
             continue;
         }
         // #294: the declutter that dots a note dots a tag too — a zoomed-out
-        // graph, or an isolated one whose selection does not carry the tag.
+        // graph, an isolated one whose selection does not carry the tag, or a
+        // zoomed-in dense graph where another card already claims the space.
         let carried = s.selected_note_carries(tag);
-        if (dots_only || (s.graph_isolate && s.selected.is_some())) && !carried {
+        let isolated = s.graph_isolate && s.selected.is_some() && !carried;
+        let as_dot = isolated
+            || (!carried && (dots_only || revealed.is_some_and(|set| !set.contains(&index))));
+        if as_dot {
             world = world.child(tag_dot(s, k, index, node));
         } else {
             world = world.child(tag_node(s, k, index, node));
@@ -547,12 +605,154 @@ fn dot_size(n: usize, degree: usize) -> f32 {
     wanted.min(cap)
 }
 
+fn rects_overlap(a: ([f32; 2], [f32; 2]), b: ([f32; 2], [f32; 2]), clearance: f32) -> bool {
+    (a.0[0] - b.0[0]).abs() < (a.1[0] + b.1[0]) / 2.0 + clearance
+        && (a.0[1] - b.0[1]).abs() < (a.1[1] + b.1[1]) / 2.0 + clearance
+}
+
+/// #540: in a zoomed-in dense Global graph (`!cards_fit` and `!dots_only`),
+/// choose an overlap-safe subset of visible nodes to promote from dots to
+/// cards. Priority goes to the selected neighbourhood (and carried tags),
+/// followed by higher-degree hubs in deterministic id order so panning never
+/// causes label flicker.
+fn dense_revealed_cards(
+    s: &State,
+    visible_notes: &[usize],
+    visible_nodes: &[usize],
+    dots_only: bool,
+    viewport: [f32; 4],
+) -> Option<HashSet<usize>> {
+    if s.scope != Scope::Global || dots_only || cards_fit(visible_nodes.len()) {
+        return None;
+    }
+    let mut revealed = HashSet::new();
+    let mut placed: Vec<([f32; 2], [f32; 2])> = Vec::new();
+
+    // 1. Always-card priority tier: selection and its direct neighbours.
+    for &id in visible_notes {
+        let Some(node) = s.graph.node(id) else {
+            continue;
+        };
+        let priority = s.selected == Some(id) || (s.selected.is_some() && is_neighbour(s, id));
+        if priority {
+            let (w, h) = card_size(degree(s, id));
+            revealed.insert(id);
+            placed.push((node.pos, [w, h]));
+        }
+    }
+    for &index in visible_nodes.iter().skip(visible_notes.len()) {
+        let Some(node) = s.graph.node_at(index) else {
+            continue;
+        };
+        if node
+            .kind
+            .tag()
+            .is_some_and(|tag| s.selected_note_carries(tag))
+        {
+            revealed.insert(index);
+            placed.push((node.pos, [NODE_W, NODE_H]));
+        }
+    }
+
+    // 2. Remaining visible non-isolated notes, hubs first.
+    let mut note_candidates: Vec<(Reverse<usize>, usize)> = visible_notes
+        .iter()
+        .copied()
+        .filter(|&id| {
+            if revealed.contains(&id) {
+                return false;
+            }
+            let focused = s.graph_focus == Some(id);
+            let isolated =
+                s.graph_isolate && s.selected.is_some() && !is_neighbour(s, id) && !focused;
+            if isolated {
+                return false;
+            }
+            s.graph
+                .node(id)
+                .is_some_and(|n| !is_culled(n.pos, NODE_W, NODE_H, viewport))
+        })
+        .map(|id| (Reverse(degree(s, id)), id))
+        .collect();
+    note_candidates.sort_unstable();
+
+    for (_, id) in note_candidates {
+        let Some(node) = s.graph.node(id) else {
+            continue;
+        };
+        let (w, h) = card_size(degree(s, id));
+        let candidate = (node.pos, [w, h]);
+        if !placed
+            .iter()
+            .any(|&other| rects_overlap(candidate, other, DENSE_CARD_CLEARANCE))
+        {
+            revealed.insert(id);
+            placed.push(candidate);
+        }
+    }
+
+    // 3. Remaining visible non-isolated tag nodes, largest tag groups first.
+    if !(s.graph_isolate && s.selected.is_some()) {
+        let mut tag_candidates: Vec<(Reverse<usize>, usize)> = visible_nodes
+            .iter()
+            .skip(visible_notes.len())
+            .copied()
+            .filter_map(|index| {
+                if revealed.contains(&index) {
+                    return None;
+                }
+                let node = s.graph.node_at(index)?;
+                let tag = node.kind.tag()?;
+                if is_culled(node.pos, NODE_W, NODE_H, viewport) {
+                    return None;
+                }
+                Some((Reverse(s.vault.notes_with_tag(tag).len()), index))
+            })
+            .collect();
+        tag_candidates.sort_unstable();
+
+        for (_, index) in tag_candidates {
+            let Some(node) = s.graph.node_at(index) else {
+                continue;
+            };
+            let candidate = (node.pos, [NODE_W, NODE_H]);
+            if !placed
+                .iter()
+                .any(|&other| rects_overlap(candidate, other, DENSE_CARD_CLEARANCE))
+            {
+                revealed.insert(index);
+                placed.push(candidate);
+            }
+        }
+    }
+
+    Some(revealed)
+}
+
 /// Whether the node is drawn as a low-zoom dot rather than a card this frame.
-fn node_is_dot(s: &State, id: usize, dots_only: bool, focused: bool) -> bool {
-    let labelled =
-        !dots_only || s.selected == Some(id) || (s.scope == Scope::Global && is_neighbour(s, id));
+fn node_is_dot(
+    s: &State,
+    id: usize,
+    dots_only: bool,
+    focused: bool,
+    revealed: Option<&HashSet<usize>>,
+) -> bool {
     let isolated = s.graph_isolate && s.selected.is_some() && !is_neighbour(s, id) && !focused;
-    !labelled || isolated
+    if isolated {
+        return true;
+    }
+    let priority = s.selected == Some(id)
+        || (s.scope == Scope::Global && s.selected.is_some() && is_neighbour(s, id));
+    if priority {
+        return false;
+    }
+    if dots_only {
+        return true;
+    }
+    if let Some(set) = revealed {
+        return !set.contains(&id);
+    }
+    false
 }
 
 /// The footprint the node is drawn at: a dot below the scope's LOD, a scaled
@@ -575,9 +775,12 @@ fn node_size(s: &State, id: usize, as_dot: bool) -> (f32, f32) {
 /// never drift from what the frame draws.
 pub fn node_footprint(s: &State, id: usize) -> Option<([f32; 2], [f32; 2])> {
     let node = s.graph.node(id)?;
-    let dots_only = graph_dots_only(s.scope, s.cam.zoom(), s.visible_notes().len());
+    let visible = s.visible_notes();
+    let visible_nodes = s.visible_nodes();
+    let dots_only = graph_dots_only(s.scope, s.cam.zoom(), visible_nodes.len());
+    let revealed = dense_revealed_cards(s, &visible, &visible_nodes, dots_only, viewport_rect(s));
     let focused = s.graph_focus == Some(id);
-    let as_dot = node_is_dot(s, id, dots_only, focused);
+    let as_dot = node_is_dot(s, id, dots_only, focused, revealed.as_ref());
     let (w, h) = node_size(s, id, as_dot);
     Some((node.pos, [w, h]))
 }
@@ -1631,10 +1834,10 @@ mod tests {
         assert_eq!(note_degree(by("z.md")), 1);
     }
 
-    /// #190 slice 2: Global LOD is density-aware, not just zoom-aware. The
-    /// 116–118 band fits at 0.607/0.623 — above the 0.6 zoom cliff — while the
-    /// layout is already in marker country, so the old rule drew every card
-    /// over dot spacing (141/153 overlapping pairs). Local is unchanged.
+    /// #190 slice 2 + #540: Global LOD is density-aware at fit zoom, then
+    /// graduates out of dots once the user zooms in (`DENSE_CARD_ZOOM`). The
+    /// 116–118 band fits at 0.607/0.623 — above `LOD_ZOOM` yet still in marker
+    /// country — so it draws dots at fit zoom, and reveals cards when zoomed in.
     #[test]
     fn global_lod_flips_on_density_before_the_zoom_cliff() {
         for (n, fit) in [(116usize, 0.607f32), (118, 0.623)] {
@@ -1645,8 +1848,16 @@ mod tests {
                 "{n} notes at fit zoom {fit} must draw dots"
             );
             assert!(
-                graph_dots_only(Scope::Global, 1.5, n),
-                "density alone must flip {n} notes to dots, at any zoom"
+                graph_dots_only(Scope::Global, DENSE_CARD_ZOOM - 0.01, n),
+                "{n} notes stay in dots below DENSE_CARD_ZOOM"
+            );
+            assert!(
+                !graph_dots_only(Scope::Global, DENSE_CARD_ZOOM, n),
+                "#540: zooming into {n} notes at DENSE_CARD_ZOOM must reveal cards"
+            );
+            assert!(
+                !graph_dots_only(Scope::Global, 1.5, n),
+                "#540: zooming into {n} notes at 1.5x must reveal cards"
             );
         }
         // 90 notes still have room for cards, and its ~0.602 fit zoom keeps
@@ -1741,7 +1952,7 @@ mod tests {
             let mut cards = Vec::new();
             let mut dots = Vec::new();
             for &id in &visible {
-                if node_is_dot(&s, id, dots_only, false) {
+                if node_is_dot(&s, id, dots_only, false, None) {
                     dots.push(id);
                 } else {
                     cards.push(id);
@@ -1783,12 +1994,92 @@ mod tests {
         assert!(!dots_only, "90 notes keep cards at fit zoom");
         for &id in &visible {
             assert!(
-                !node_is_dot(&s, id, dots_only, false),
+                !node_is_dot(&s, id, dots_only, false, None),
                 "no node is a dot at 90 notes"
             );
         }
         assert_eq!(visible.len(), 90);
         assert_no_overlaps("90 cards", &footprints(&s, &visible));
+    }
+
+    /// #540: zooming into a dense vault (160 notes) reveals non-overlapping
+    /// cards beyond the selected neighbourhood, while staying dots at fit zoom.
+    #[test]
+    fn dense_vault_reveals_non_overlapping_cards_when_zoomed_in() {
+        let tmp = linked_vault(160);
+        let mut s = settled_state(&tmp);
+        let selected = s.vault.notes[0].id;
+        s.selected = Some(selected);
+        let visible = s.visible_notes();
+        let visible_nodes = s.visible_nodes();
+
+        // At fit zoom (~0.5), only the selected neighbourhood gets cards.
+        s.cam.set([0.0, 0.0], 0.5);
+        let dots_fit = graph_dots_only(s.scope, s.cam.zoom(), visible_nodes.len());
+        assert!(dots_fit, "160 notes at 0.5x stay in dots");
+        let fit_cards: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|&id| !node_is_dot(&s, id, dots_fit, false, None))
+            .collect();
+        assert!(fit_cards.len() <= 10);
+
+        // Zoom in to 1.2x centred on the world: non-neighbour cards reveal
+        // without overlapping each other.
+        let world_centre = [WORLD[0] / 2.0, WORLD[1] / 2.0];
+        let focused = muninn_graph::Camera::default().focused_on(world_centre, s.canvas, 1.2);
+        s.cam.set(focused.pan(), focused.zoom());
+        let dots_zoomed = graph_dots_only(s.scope, s.cam.zoom(), visible_nodes.len());
+        assert!(!dots_zoomed, "160 notes at 1.2x exit dots-only");
+        let revealed =
+            dense_revealed_cards(&s, &visible, &visible_nodes, dots_zoomed, viewport_rect(&s))
+                .expect("dense zoom reveal active");
+        let extra_cards: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|&id| {
+                !node_is_dot(&s, id, dots_zoomed, false, Some(&revealed)) && !is_neighbour(&s, id)
+            })
+            .collect();
+        assert!(
+            !extra_cards.is_empty(),
+            "zooming into a 160-note vault must reveal labels beyond the selection neighbourhood"
+        );
+        // No two newly revealed cards may overlap each other.
+        assert_no_overlaps("dense zoomed cards", &footprints(&s, &extra_cards));
+    }
+
+    /// #540: `node_footprint` must use `visible_nodes().len()` (including tag
+    /// nodes) just like `graph()`, so a vault whose notes+tags cross
+    /// `cards_fit` agrees on dot vs card footprints.
+    #[test]
+    fn node_footprint_counts_tag_nodes_like_graph() {
+        // 108 notes (cards_fit(108) == true) + 5 tags = 113 visible nodes
+        // (cards_fit(113) == false).
+        let files: Vec<(String, String)> = (0..108)
+            .map(|i| {
+                let tag = format!("#tag{}", i % 5);
+                let body = format!("# Note {i:03}\n\n{tag}\n");
+                (format!("Note {i:03}.md"), body)
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_str()))
+            .collect();
+        let tmp = muninn_core::testing::TempVault::new(&refs);
+        let mut s = settled_state(&tmp);
+        s.selected = Some(0);
+        // Zoom 0.62 is between LOD_ZOOM (0.6) and DENSE_CARD_ZOOM (0.85):
+        // 108 notes alone would draw cards, but 113 visible nodes draw dots.
+        assert!(cards_fit(s.visible_notes().len()));
+        assert!(!cards_fit(s.visible_nodes().len()));
+        s.cam.set([0.0, 0.0], 0.62);
+        let (_, size) = node_footprint(&s, 50).expect("footprint for non-selected note");
+        assert!(
+            size[0] < NODE_W,
+            "node_footprint must draw a dot when notes+tags exceed cards_fit, got {size:?}"
+        );
     }
 
     /// #541: selecting or hovering a node classifies edges into incident,
