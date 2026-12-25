@@ -528,3 +528,32 @@ fn off_and_reduced_motion_skip_the_sidebar_burn() {
         "and emits no fire slot"
     );
 }
+
+/// #541: hovering a graph node sets `graph_hover` to preview its neighbourhood
+/// and clears it when the pointer leaves.
+#[test]
+fn hovering_a_graph_node_tracks_and_clears_graph_hover() {
+    let tmp = temp_vault();
+    let mut rt = graph_runtime(&tmp);
+    let delta = rt.state.vault.resolve("Delta").expect("Delta");
+    assert_eq!(rt.state.graph_hover, None);
+
+    let (x, y) = rt
+        .find(&format!("graph-node-{delta}"))
+        .expect("Delta node mounted");
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.graph_hover,
+        Some(delta),
+        "hovering a note node must set graph_hover"
+    );
+
+    // Move to an empty corner of the canvas to leave the node.
+    rt.pointer_move(4.0, 4.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.graph_hover, None,
+        "leaving the node must clear graph_hover"
+    );
+}

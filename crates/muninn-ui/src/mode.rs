@@ -111,6 +111,8 @@ impl State {
             // A glide belongs to the visible graph; leaving it must not resume
             // mid-flight when the user comes back.
             self.camera_glide = None;
+            self.graph_hover = None;
+            self.graph_tag_hover = None;
         }
         // The same for a Board camera glide: land it before the page's view is
         // written to settings.
