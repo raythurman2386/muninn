@@ -3397,7 +3397,17 @@ impl State {
         // the camera glides to the note instead of jumping there.
         self.graph_focus = Some(id);
         self.load_note(id, false);
-        self.center_graph_on(id);
+        if self.scope == Scope::Local {
+            // #544: selecting another note in Local scope swaps the visible
+            // one-hop neighbourhood; ease to fit the new set (and keep
+            // following if the card pack adjusts positions).
+            self.needs_fit = true;
+            self.auto_fit = true;
+            self.smooth_fit = true;
+            self.glide_graph_fit();
+        } else {
+            self.center_graph_on(id);
+        }
     }
 
     // ---- M2 NAV-03: Back / Forward note history -----------------------------
@@ -5013,14 +5023,13 @@ impl State {
         best.map(|(_, id)| id)
     }
 
-    /// GRP-03: search-to-node. Selects the match, focuses it, and centres it.
+    /// GRP-03: search-to-node. Selects the match, focuses it, and centres it
+    /// (or frames its Local neighbourhood when Local scope is active).
     pub fn reveal_graph_search(&mut self) -> bool {
         let Some(id) = self.graph_search_match() else {
             return false;
         };
         self.select_graph_node(id);
-        self.graph_focus = Some(id);
-        self.center_graph_on(id);
         true
     }
 

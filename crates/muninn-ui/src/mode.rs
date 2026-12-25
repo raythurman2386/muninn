@@ -214,7 +214,11 @@ impl State {
     }
 
     pub fn open_local_graph(&mut self) {
-        self.scope = Scope::Local;
+        // #544: route through `set_scope` before `set_mode` so invoking this
+        // from Graph mode still reheats, repacks, glides to fit, and persists
+        // the scope, while entering Graph from another mode keeps its initial
+        // snap-fit.
+        self.set_scope(Scope::Local);
         self.set_mode(Mode::Graph);
     }
 

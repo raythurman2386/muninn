@@ -5,7 +5,7 @@
 use muninn_core::testing::TempVault;
 use muninn_graph::Camera as GraphCamera;
 use muninn_ui::fx_marks::{FX_BURN, FX_EDGE_HOT, FX_NODE_SEL};
-use muninn_ui::{BurnSpace, GraphEffects, Mode, Scope, State, on_key, poll, view};
+use muninn_ui::{BurnSpace, GraphEffects, Mode, Scope, Settings, State, on_key, poll, view};
 use rune::render::KIND_EFFECT;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -527,6 +527,178 @@ fn off_and_reduced_motion_skip_the_sidebar_burn() {
         !effect_marks(&rt).iter().any(|m| m & 0xffff_0000 == FX_BURN),
         "and emits no fire slot"
     );
+}
+
+fn chain_vault() -> TempVault {
+    TempVault::new(&[
+        ("A.md", "# A\n\n[[B]]\n"),
+        ("B.md", "# B\n\n[[A]] [[C]]\n"),
+        ("C.md", "# C\n\n[[B]] [[D]]\n"),
+        ("D.md", "# D\n\n[[C]] [[E]]\n"),
+        ("E.md", "# E\n\n[[D]]\n"),
+    ])
+}
+
+/// #544: invoking `Open local graph` from the command palette while already on
+/// Graph must go through `set_scope` — reheating, easing to the Local fit, and
+/// persisting the scope.
+#[test]
+fn palette_open_local_graph_from_graph_reheats_glides_and_persists() {
+    let tmp = chain_vault();
+    let config = tmp.path().with_extension("config");
+    let state_home = tmp.path().with_extension("state");
+    std::fs::create_dir_all(&config).expect("config dir");
+    let mut rt = Runtime::new(
+        State::with_settings(
+            tmp.path().to_path_buf(),
+            state_home,
+            config.clone(),
+            Settings::load_from(&config),
+        ),
+        view,
+        (1180.0, 780.0),
+        Env::new(true, 2.0),
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+
+    let b = rt.state.vault.resolve("B").expect("B");
+    rt.state.load_note(b, false);
+    rt.state.set_scope(Scope::Global);
+    rt.state.set_mode(Mode::Graph);
+    for _ in 0..600 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.state.auto_fit = false;
+    rt.state.needs_fit = false;
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.scope, Scope::Global);
+    assert_eq!(rt.state.graph.heat, 0.0);
+
+    // Open the command palette (Cmd+Shift+P) and run "Open local graph".
+    rt.key(KeyEvent {
+        key: Key::Command('p'),
+        mods: Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(1.0 / 60.0);
+    for ch in "local graph".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    // Temporarily detach `poll` for the Enter frame so we can observe the
+    // immediate post-action state (`needs_fit`, `auto_fit`, `heat`, glide,
+    // and persisted settings) before `poll` advances the layout.
+    rt.poll = None;
+    rt.frame(1.0 / 60.0);
+    rt.poll = Some(poll);
+
+    assert_eq!(rt.state.mode, Mode::Graph);
+    assert_eq!(rt.state.scope, Scope::Local);
+    assert!(rt.state.needs_fit, "palette path must mark needs_fit");
+    assert!(rt.state.auto_fit, "palette path must enable auto_fit");
+    assert!(rt.state.graph.heat > 0.0, "palette path must reheat");
+    assert!(
+        rt.state.camera_gliding(),
+        "palette path must start a camera glide"
+    );
+    assert_eq!(
+        Settings::load_from(&config).scope,
+        Scope::Local,
+        "palette path must persist Local scope"
+    );
+
+    // Let the reheat and glide finish, then verify the camera frames the Local set.
+    for _ in 0..600 {
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..60 {
+        if !rt.state.camera_gliding() {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+    }
+    let local = rt.state.local_notes();
+    let bounds = rt.state.graph.bounds(&local).expect("local bounds");
+    let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("usable viewport");
+    assert!(
+        (rt.state.cam.pan()[0] - want.pan()[0]).abs() < 1.0
+            && (rt.state.cam.pan()[1] - want.pan()[1]).abs() < 1.0
+            && (rt.state.cam.zoom() - want.zoom()).abs() < 0.005,
+        "camera must land on the Local fit: {:?} vs {:?}",
+        (rt.state.cam.pan(), rt.state.cam.zoom()),
+        (want.pan(), want.zoom())
+    );
+    assert!(!rt.state.camera_gliding());
+}
+
+/// #544: clicking another node while in Local scope swaps the visible one-hop
+/// neighbourhood and glides the camera to fit the new set (rather than only
+/// centring the clicked node at the old zoom).
+#[test]
+fn local_selection_change_glides_to_fit_new_neighbourhood() {
+    let tmp = chain_vault();
+    let mut rt = runtime(&tmp);
+    let b = rt.state.vault.resolve("B").expect("B");
+    let c = rt.state.vault.resolve("C").expect("C");
+    rt.state.load_note(b, false);
+    rt.state.set_scope(Scope::Local);
+    rt.state.set_mode(Mode::Graph);
+    for _ in 0..600 {
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..60 {
+        if !rt.state.camera_gliding() {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+    }
+    let before = (rt.state.cam.pan(), rt.state.cam.zoom());
+
+    // Click C (currently visible as a neighbour of B).
+    click(&mut rt, &format!("graph-node-{c}"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected, Some(c));
+    assert!(
+        rt.state.auto_fit,
+        "Local selection change must keep auto_fit so card-pack refits land"
+    );
+
+    // Let the card pack and glide finish.
+    for _ in 0..120 {
+        rt.frame(1.0 / 60.0);
+    }
+    let local = rt.state.local_notes();
+    let bounds = rt.state.graph.bounds(&local).expect("new local bounds");
+    let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("usable viewport");
+    assert_ne!(
+        (rt.state.cam.pan(), rt.state.cam.zoom()),
+        before,
+        "camera must move to frame the new neighbourhood"
+    );
+    assert!(
+        (rt.state.cam.pan()[0] - want.pan()[0]).abs() < 1.0
+            && (rt.state.cam.pan()[1] - want.pan()[1]).abs() < 1.0
+            && (rt.state.cam.zoom() - want.zoom()).abs() < 0.005,
+        "camera must land on the new Local neighbourhood fit: {:?} vs {:?}",
+        (rt.state.cam.pan(), rt.state.cam.zoom()),
+        (want.pan(), want.zoom())
+    );
+    assert!(!rt.state.camera_gliding());
 }
 
 /// #541: hovering a graph node sets `graph_hover` to preview its neighbourhood
