@@ -7824,8 +7824,9 @@ fn preview(s: &State, k: &Kit) -> El {
 /// One read-only property row, from the original frontmatter in file order.
 struct PropertyRow {
     key: String,
-    /// The original line(s), used when a value's shape falls back to raw text.
-    raw: String,
+    /// Every original line belonging to this entry, in order. Kept so an
+    /// unsupported shape can fall back to the complete original text.
+    raw_lines: Vec<String>,
     value: PropertyValue,
 }
 
@@ -7874,22 +7875,15 @@ fn raw_frontmatter_lines(source: &str) -> Option<Vec<&str>> {
 }
 
 /// Append an original continuation line to `row`, switching to raw text when
-/// the flat parser cannot represent the shape.
+/// the flat parser cannot represent the shape. Every original line is kept, so
+/// a later fallback includes list items and block-scalar content too.
 fn raw_continuation(row: &mut PropertyRow, line: &str) {
-    match &mut row.value {
-        PropertyValue::Raw(raw) => {
-            raw.push('\n');
-            raw.push_str(line);
-        }
-        // Block list items are already in the parsed `List`; a `- item` after
-        // a flow list is malformed and falls back to the raw lines.
-        PropertyValue::List(_) if line.trim_start().starts_with('-') && !row.raw.contains('[') => {}
-        _ => {
-            let mut raw = std::mem::take(&mut row.raw);
-            raw.push('\n');
-            raw.push_str(line);
-            row.value = PropertyValue::Raw(raw);
-        }
+    row.raw_lines.push(line.to_owned());
+    let keep_list = matches!(&row.value, PropertyValue::List(_))
+        && line.trim_start().starts_with('-')
+        && !row.raw_lines[0].contains('[');
+    if !keep_list {
+        row.value = PropertyValue::Raw(row.raw_lines.join("\n"));
     }
 }
 
@@ -7904,7 +7898,12 @@ fn property_rows(source: &str, front: &Frontmatter) -> Vec<PropertyRow> {
     let mut seen = std::collections::HashSet::new();
     for line in lines {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        let in_raw = rows
+            .last()
+            .is_some_and(|row| matches!(row.value, PropertyValue::Raw(_)));
+        // Inside a raw block scalar, blank and `#` lines are value content;
+        // standalone comments between entries stay ignored.
+        if !in_raw && (trimmed.is_empty() || trimmed.starts_with('#')) {
             continue;
         }
         let indented = line.starts_with(' ') || line.starts_with('\t');
@@ -7938,7 +7937,7 @@ fn property_rows(source: &str, front: &Frontmatter) -> Vec<PropertyRow> {
             }
         };
         rows.push(PropertyRow {
-            raw: line.to_owned(),
+            raw_lines: vec![line.to_owned()],
             key,
             value,
         });

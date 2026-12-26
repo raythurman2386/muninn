@@ -8,7 +8,10 @@
 use std::fs;
 
 use muninn_core::testing::TempVault;
-use muninn_ui::{Mode, PropertiesVisibility, Settings, SettingsTab, State, on_key, poll, view};
+use muninn_i18n::Lang;
+use muninn_ui::{
+    LanguageChoice, Mode, PropertiesVisibility, Settings, SettingsTab, State, on_key, poll, view,
+};
 use rune::{ElementInfo, Env, Runtime};
 
 const NOTE: &str = "\
@@ -28,6 +31,7 @@ Body text with #bodytag and a [[Target Note]] link.
 fn runtime(tmp: &TempVault, stem: &str) -> Runtime<State> {
     let mut settings = Settings::load_from(&tmp.path().with_extension("settings"));
     settings.last_vault = Some(tmp.path().to_path_buf());
+    settings.ui_language = LanguageChoice::Language(Lang::EnUs);
     let state = State::with_settings(
         tmp.path().to_path_buf(),
         tmp.path().with_extension("state"),
@@ -274,7 +278,12 @@ nested:
 meta: {a: 1, b: 2}
 summary: |
   first line
-  second line
+
+  # second line
+items:
+  - first
+  - second
+    detail: value
 ---
 # Real Heading
 
@@ -286,7 +295,19 @@ Body.
     assert_eq!(element(&rt, "property-value-1").text.as_deref(), None);
     assert!(texts(&rt).iter().any(|t| t.contains("  inner: value")));
     assert!(texts(&rt).iter().any(|t| t.contains("{a: 1, b: 2}")));
-    assert!(texts(&rt).iter().any(|t| t.contains("  second line")));
+    let summary = texts(&rt)
+        .into_iter()
+        .find(|t| t.contains("first line"))
+        .expect("raw block scalar");
+    assert!(summary.contains("\n\n  # second line"), "{summary:?}");
+    let items = texts(&rt)
+        .into_iter()
+        .find(|t| t.contains("detail: value"))
+        .expect("raw list fallback");
+    assert!(
+        items.contains("  - first") && items.contains("  - second"),
+        "the raw fallback keeps earlier list items: {items:?}"
+    );
     assert!(fs::read_to_string(tmp.path().join("Complex.md")).expect("read note") == source);
     assert!(
         !rt.state.dirty(),
