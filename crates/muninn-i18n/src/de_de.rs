@@ -1104,6 +1104,16 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewCompletions => "Vervollständigungen",
         Key::PreviewAttachments => "ANHÄNGE",
         Key::PreviewAttachmentsNote => "Dateien bleiben außerhalb des Notizindex",
+        Key::PreviewPropertiesTitle => "EIGENSCHAFTEN",
+        Key::PreviewPropertiesRawTitle => "ROHES YAML",
+        Key::PreviewPropertiesToggle => "Eigenschaften ein- oder ausblenden",
+        Key::SettingsPropertiesVisibilityTitle => "Notizeigenschaften im Lesemodus",
+        Key::SettingsPropertiesVisibilityCaption => {
+            "Zeigt den YAML-Kopf als schreibgeschützten Abschnitt über dem Text. Notizdateien werden nie verändert."
+        }
+        Key::SettingsPropertiesVisible => "Eigenschaften",
+        Key::SettingsPropertiesHidden => "Ausgeblendet",
+        Key::SettingsPropertiesRaw => "Rohes YAML",
         Key::PreviewOpen => "Öffnen",
         Key::PreviewOpenBoard => "Tafel öffnen",
         Key::PreviewMissingFile => "fehlende Datei",

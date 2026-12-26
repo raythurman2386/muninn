@@ -1112,6 +1112,16 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewCompletions => "Complétions",
         Key::PreviewAttachments => "PIÈCES JOINTES",
         Key::PreviewAttachmentsNote => "Les fichiers restent hors de l’index des notes",
+        Key::PreviewPropertiesTitle => "PROPRIÉTÉS",
+        Key::PreviewPropertiesRawTitle => "YAML BRUT",
+        Key::PreviewPropertiesToggle => "Afficher ou masquer les propriétés",
+        Key::SettingsPropertiesVisibilityTitle => "Propriétés de la note en mode Lecture",
+        Key::SettingsPropertiesVisibilityCaption => {
+            "Affiche l’en-tête YAML dans une section en lecture seule au-dessus du corps. Les fichiers ne sont jamais modifiés."
+        }
+        Key::SettingsPropertiesVisible => "Propriétés",
+        Key::SettingsPropertiesHidden => "Masqué",
+        Key::SettingsPropertiesRaw => "YAML brut",
         Key::PreviewOpen => "Ouvrir",
         Key::PreviewOpenBoard => "Ouvrir le tableau",
         Key::PreviewMissingFile => "fichier manquant",

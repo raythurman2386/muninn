@@ -4,6 +4,16 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Read mode Properties section:** leading frontmatter now appears above the Markdown body as a collapsible, read-only Properties section in file order, with muted key labels, wrapping values, tag chips and clickable wikilinks. Unsupported YAML shapes fall back to their original text, and Settings › Editor offers a visibility choice (Properties / Hidden / Raw YAML). Note bytes are never modified (#561).
+
+### Fixed
+
+- **Frontmatter in Read mode:** Read no longer renders leading YAML keys, comments or `---` delimiters as Markdown body text or turns the last YAML line into a setext heading. Heading keys and deep links are computed from the same body-only source (#556).
+
 ## [0.22.0] - 2026-12-26
 
 ### Fixed
