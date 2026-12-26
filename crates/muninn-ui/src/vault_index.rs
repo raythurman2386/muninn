@@ -20,7 +20,8 @@ use muninn_i18n::{Key as TextKey, t};
 
 use crate::State;
 use crate::view::{
-    caption, close_button, close_button_compact, divider_h, pressable, spaced_frame,
+    caption, close_button, close_button_compact, divider_h, page_bottom_pad, page_gutter,
+    page_section_gap, page_top_pad, pressable, spaced_frame,
 };
 
 /// What clicking a row does.
@@ -180,8 +181,7 @@ const VAULT_INDEX_LIMIT: usize = 1000;
 /// cached file. Rows are 40 pt on desktop and 48 pt on compact, and every row
 /// is a focusable button with the full path as its secondary line.
 pub(crate) fn vault_index_panel(s: &State, k: &Kit) -> El {
-    let compact = s.compact();
-    let pad = s.spaced(if compact { 16.0 } else { 28.0 });
+    let pad = page_gutter(s);
     col()
         .key("vault-index-panel")
         .w_full()
@@ -205,15 +205,14 @@ pub(crate) fn vault_index_panel(s: &State, k: &Kit) -> El {
 }
 
 fn vault_index_body(s: &State, k: &Kit, pad: f32) -> El {
-    let compact = s.compact();
     let total = s.vault_index_rows.len();
     let mut body = col()
         .key("vault-index-body")
         .w_full()
         .min_w(0.0)
         .px(pad)
-        .pt(s.spaced(if compact { 12.0 } else { 16.0 }))
-        .gap(s.spaced(if compact { 10.0 } else { 12.0 }))
+        .pt(page_top_pad(s))
+        .gap(page_section_gap(s))
         .child(
             text(t(TextKey::VaultIndexSubtitle))
                 .key("vault-index-subtitle")
@@ -248,7 +247,7 @@ fn vault_index_list(s: &State, k: &Kit) -> El {
         .w_full()
         .min_w(0.0)
         .gap(s.spaced(2.0))
-        .pb(s.spaced(24.0))
+        .pb(page_bottom_pad(s))
         .role("list");
     if shown == 0 {
         return list.child(
@@ -273,7 +272,7 @@ fn vault_index_list(s: &State, k: &Kit) -> El {
 fn vault_index_header(s: &State, k: &Kit) -> El {
     let compact = s.compact();
     let touch = s.touch_chrome();
-    let pad = s.spaced(if compact { 16.0 } else { 28.0 });
+    let pad = page_gutter(s);
     let close = if touch {
         close_button_compact(k, "vault-index-close", |s: &mut State| {
             s.close_vault_index()

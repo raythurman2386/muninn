@@ -8,6 +8,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Fixed
 
+- **Unified page gutters and card rhythm:** Settings, Help, Vault index, Kanban, Board and Graph chrome now share one desktop (28 pt) and compact (12 pt) page gutter with matching top/bottom padding and section gaps; Settings and Help cards share one padding/rhythm recipe, Settings tab root gaps match the page body, and the Kanban/Board strips that hard-coded 28 pt align with their compact bodies (#538).
 - **Graph layout orphans:** isolated notes and disconnected islands now settle near the main connected cluster instead of drifting hundreds of points away and shrinking the fitted graph into part of the canvas; connected vaults keep their original deterministic force layout (#542).
 - **Graph fit and chrome:** fitted graph framing now keeps nodes clear of the top controls, search/stats and bottom info card/hint/sheet, and auto-fit reframes when the canvas resizes or the sidebar toggles; a manually panned or zoomed camera is left alone (#543).
 - **Settings text fields:** Sync and Vaults now use the kit's boxed text inputs with consistent fill, padding, focus rings, and the 48 pt touch field height on touch layouts; the Editor's insert date/time fields now draw visible labels above their boxes, and the Vaults path card uses the same input treatment instead of a hand-rolled border (#539).

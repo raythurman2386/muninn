@@ -962,7 +962,11 @@ fn density_scales_table_spacing_and_keeps_widths_and_targets() {
             let mark = rect(&rt, "kanban-card-0-0-mark");
             let text = rect(&rt, "kanban-table-0-0-text");
 
-            let table_width = if phone { width - 24.0 } else { 1080.0 };
+            let table_width = if phone {
+                width - density.spacing(12.0) * 2.0
+            } else {
+                1080.0
+            };
             assert_close(
                 table[2],
                 table_width,
@@ -1033,28 +1037,27 @@ fn density_scales_table_spacing_and_keeps_widths_and_targets() {
                     );
                 }
             }
-            fixed.push((table[2], head[3], row[3], mark[2], mark[3]));
+            fixed.push((head[3], row[3], mark[2], mark[3]));
         }
         for pair in fixed.windows(2) {
-            assert_close(pair[1].0, pair[0].0, &format!("table width at {width}"));
+            assert_close(
+                pair[1].0,
+                pair[0].0,
+                &format!("table head height at {width}"),
+            );
             assert_close(
                 pair[1].1,
                 pair[0].1,
-                &format!("table head height at {width}"),
+                &format!("table row height at {width}"),
             );
             assert_close(
                 pair[1].2,
                 pair[0].2,
-                &format!("table row height at {width}"),
+                &format!("table checkbox width at {width}"),
             );
             assert_close(
                 pair[1].3,
                 pair[0].3,
-                &format!("table checkbox width at {width}"),
-            );
-            assert_close(
-                pair[1].4,
-                pair[0].4,
                 &format!("table checkbox height at {width}"),
             );
         }

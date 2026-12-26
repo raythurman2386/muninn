@@ -97,7 +97,6 @@ use crate::{DiskState, MenuTarget, Mode, State};
 const STRIP_W: f32 = 52.0;
 /// Horizontal page inset on a phone. The lanes use the same measure to stay
 /// inside the viewport when they wrap onto their own rows.
-pub(crate) const PHONE_BODY_PAD_X: f32 = 12.0;
 /// Opacity of a card or lane while it is dragged (slice 6).
 const DRAGGED: f32 = 0.45;
 
@@ -620,8 +619,8 @@ pub fn kanban(s: &State, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(s.spaced(if s.compact() { PHONE_BODY_PAD_X } else { 28.0 }))
-                .pb(s.spaced(24.0))
+                .px(crate::view::page_gutter(s))
+                .pb(crate::view::page_bottom_pad(s))
                 .child(body),
         )
 }
@@ -655,7 +654,7 @@ fn message(s: &State, k: &Kit) -> El {
         None => el(),
     };
     col()
-        .px(s.spaced(28.0))
+        .px(crate::view::page_gutter(s))
         .pb(s.spaced(8.0))
         .gap(s.spaced(4.0))
         .w_full()
@@ -727,7 +726,7 @@ fn compact_header(s: &State, k: &Kit) -> El {
         .key("kanban-header")
         .w_full()
         .min_w(0.0)
-        .px(s.spaced(12.0))
+        .px(crate::view::page_gutter(s))
         .pt(s.spaced(8.0))
         .pb(s.spaced(6.0))
         .gap(s.spaced(8.0));
@@ -857,7 +856,7 @@ fn header(s: &State, k: &Kit) -> El {
     let head = row()
         .key("kanban-header")
         .h(58.0)
-        .px(s.spaced(28.0))
+        .px(crate::view::page_gutter(s))
         .gap(s.spaced(10.0))
         .center_y();
     // At the 840-point minimum the labelled action buttons do not fit beside
@@ -1159,7 +1158,7 @@ fn lane_row(s: &State, columns: Vec<El>) -> El {
     if !s.compact() {
         return row().gap(s.spaced(12.0)).items_start().children(columns);
     }
-    let inner = (s.window_width.get() - PHONE_BODY_PAD_X * 2.0).max(160.0);
+    let inner = (s.window_width.get() - crate::view::page_gutter(s) * 2.0).max(160.0);
     row()
         .gap(s.spaced(10.0))
         .items_start()

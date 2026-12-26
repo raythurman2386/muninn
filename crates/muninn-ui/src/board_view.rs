@@ -925,7 +925,13 @@ impl State {
 }
 
 pub fn board(s: &State, k: &Kit) -> El {
-    let short = s.short_landscape();
+    // Short landscape reclaims the last 20 pt of height to keep the touch
+    // editor, Done and controls from overlapping inside the canvas.
+    let bottom = if s.short_landscape() {
+        s.spaced(4.0)
+    } else {
+        crate::view::page_bottom_pad(s)
+    };
     let mut page = col()
         .key("board-page")
         .w_full()
@@ -938,8 +944,8 @@ pub fn board(s: &State, k: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(s.spaced(if short { 12.0 } else { 28.0 }))
-                .pb(s.spaced(if short { 4.0 } else { 24.0 }))
+                .px(crate::view::page_gutter(s))
+                .pb(bottom)
                 .child(surface(s, k)),
         );
     // #188: the board list floats under its header button; the surface takes
@@ -954,16 +960,15 @@ pub fn board(s: &State, k: &Kit) -> El {
 /// the permanent sidebar, body gutters and the 12 pt inset on both sides.
 pub(crate) fn canvas_chrome_width(s: &State) -> f32 {
     let short = s.short_landscape();
-    let body_px = if short { 12.0 } else { 28.0 };
     let inset = if short { 4.0 } else { 12.0 };
-    (crate::view::main_width(s) - s.spaced(body_px) * 2.0 - inset * 2.0).max(120.0)
+    (crate::view::main_width(s) - crate::view::page_gutter(s) * 2.0 - inset * 2.0).max(120.0)
 }
 
 fn header(s: &State, k: &Kit) -> El {
     row()
         .min_h(58.0)
         .min_w(0.0)
-        .px(s.spaced(28.0))
+        .px(crate::view::page_gutter(s))
         .gap(s.spaced(10.0))
         .center_y()
         .flex_wrap()
@@ -1138,7 +1143,7 @@ fn board_picker(s: &State, k: &Kit) -> El {
                     .color(k.c.text_base),
             ),
     );
-    list.absolute(28.0, 58.0)
+    list.absolute(crate::view::page_gutter(s), 58.0)
 }
 
 /// Slice 8: New board (an empty `Untitled board.excalidraw`, opened).
@@ -1287,16 +1292,28 @@ fn board_heading(
     }
     .child(title)
     .child(detail);
-    if let Some((label, color)) = status.filter(|(label, _)| !label.is_empty()) {
-        let state = text(label)
-            .key("board-save-state")
-            .font(crate::view::caption(k))
-            .color(color);
-        heading = if phone {
-            heading.child(state.wrap_anywhere().min_w(0.0))
-        } else {
-            heading.child(spacer()).child(state)
+    let shown_status = status.filter(|(label, _)| !label.is_empty());
+    if phone {
+        // Reserve the status line even while clean: typing flips it to
+        // Unsaved, and letting that line appear mid-edit would shrink the
+        // canvas under the text editor and its Done button.
+        let state = match shown_status {
+            Some((label, color)) => text(label)
+                .key("board-save-state")
+                .font(crate::view::caption(k))
+                .color(color)
+                .wrap_anywhere()
+                .min_w(0.0),
+            None => el().h(crate::view::caption(k).line_height),
         };
+        heading = heading.child(state);
+    } else if let Some((label, color)) = shown_status {
+        heading = heading.child(spacer()).child(
+            text(label)
+                .key("board-save-state")
+                .font(crate::view::caption(k))
+                .color(color),
+        );
     }
     heading
 }

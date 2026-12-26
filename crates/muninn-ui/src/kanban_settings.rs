@@ -512,7 +512,7 @@ pub(crate) fn app_tab(s: &State, k: &Kit) -> El {
     let mut body = col()
         .key("settings-tab-kanban")
         .w_full()
-        .gap(s.spaced(14.0))
+        .gap(crate::view::page_section_gap(s))
         .child(
             text(t(Key::KanbanUiDefaultsNote))
                 .font(crate::view::caption(k))

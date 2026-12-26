@@ -1272,3 +1272,105 @@ fn the_appearance_density_picker_applies_and_persists_immediately() {
     let _ = fs::remove_dir_all(&config);
     let _ = fs::remove_dir_all(&state_home);
 }
+
+#[test]
+fn settings_tab_sections_share_one_gap_and_card_padding() {
+    for (width, height) in [(1180.0, 780.0), (390.0, 780.0)] {
+        let vault = vault_fixture();
+        let config = unique_dir("spacing-config");
+        let state_home = unique_dir("spacing-state");
+        let mut rt = Runtime::new(
+            State::with_settings(
+                vault.path().to_path_buf(),
+                state_home.clone(),
+                config.clone(),
+                Settings {
+                    theme: ThemeMode::Dark,
+                    last_vault: Some(vault.path().to_path_buf()),
+                    ..Settings::default()
+                },
+            ),
+            view,
+            (width, height),
+            Env::new(true, 2.0),
+        );
+        rt.poll = Some(poll);
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        rt.update(|s, _| s.open_settings());
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        let gap = if rt.state.compact() { 12.0 } else { 16.0 };
+        let tab_keys = [
+            "settings-tab-vaults",
+            "settings-tab-editor",
+            "settings-tab-appearance",
+            "settings-tab-graph",
+            "settings-tab-sync",
+            "settings-tab-kanban",
+        ];
+        for (index, tab) in SettingsTab::ALL.iter().enumerate() {
+            rt.update(|s, _| s.set_settings_tab(*tab));
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+            let elements = rt.elements();
+            let key = tab_keys[index];
+            let root = elements
+                .iter()
+                .position(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            let children: Vec<[f32; 4]> = elements
+                .iter()
+                .filter(|e| {
+                    e.parent == Some(root) && !e.exiting && e.rect[2] > 0.0 && e.rect[3] > 0.0
+                })
+                .map(|e| e.rect)
+                .collect();
+            assert!(!children.is_empty(), "{key} has a card at {width}");
+            for pair in children.windows(2) {
+                let got = pair[1][1] - (pair[0][1] + pair[0][3]);
+                assert!(
+                    (got - gap).abs() <= 1.0,
+                    "{key} card gap at {width}: {got} vs {gap}"
+                );
+            }
+        }
+
+        rt.update(|s, _| s.set_settings_tab(SettingsTab::Appearance));
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        let elements = rt.elements();
+        let card_index = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("settings-theme-card") && !e.exiting)
+            .expect("theme card");
+        let card = elements[card_index].rect;
+        let children: Vec<[f32; 4]> = elements
+            .iter()
+            .filter(|e| {
+                e.parent == Some(card_index) && !e.exiting && e.rect[2] > 0.0 && e.rect[3] > 0.0
+            })
+            .map(|e| e.rect)
+            .collect();
+        let first = children.first().expect("card heading");
+        let last = children.last().expect("card control");
+        assert!(
+            (first[0] - card[0] - 16.0).abs() <= 0.6 && (first[1] - card[1] - 14.0).abs() <= 0.6,
+            "settings card top/left padding at {width}: first {first:?} card {card:?}"
+        );
+        assert!(
+            (card[1] + card[3] - (last[1] + last[3]) - 16.0).abs() <= 0.6,
+            "settings card bottom padding at {width}: last {last:?} card {card:?}"
+        );
+        for pair in children.windows(2) {
+            let got = pair[1][1] - (pair[0][1] + pair[0][3]);
+            assert!(
+                (got - 12.0).abs() <= 0.6,
+                "settings card inner gap at {width}: {got}"
+            );
+        }
+    }
+}
