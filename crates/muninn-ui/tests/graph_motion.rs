@@ -214,6 +214,11 @@ fn switching_scope_glides_to_the_new_fit() {
     rt.frame(1.0 / 60.0);
     rt.state.auto_fit = false;
     rt.state.needs_fit = false;
+    // Gamma's one-hop neighbourhood narrows the fit to itself and Alpha, so
+    // Global and Local still frame different bounds now that the disconnected
+    // notes settle inside the main component's envelope (#542).
+    let gamma = rt.state.vault.resolve("Gamma").expect("Gamma");
+    rt.state.selected = Some(gamma);
 
     let local = rt.state.local_notes();
     let bounds = rt.state.graph.bounds(&local).expect("local bounds");

@@ -1,5 +1,10 @@
 //! A deterministic force-directed layout for a vault's link graph.
 //!
+//! Disconnected notes and components have no link springs, so they would drift
+//! far from the main cluster under pairwise repulsion and stretch the fitted
+//! graph around empty space (#542). They get a stronger pull toward the largest
+//! component's centroid; a connected vault takes the original force path.
+//!
 //! Nodes start on a golden-angle spiral seeded by their vault-relative path,
 //! so the same vault lays out the same way every launch (duplicate titles in
 //! different folders seed to different angles). Repulsion, link springs,
@@ -181,6 +186,13 @@ const LINK_LEN: f32 = 175.0;
 /// 150/300/600/1000/2000 notes, and clamps to [`LINK_LEN`] below ~60 notes.
 const LINK_WORLD_FRACTION: f32 = 0.88;
 const GRAVITY: f32 = 0.0016;
+/// Stronger centre pull for nodes outside the largest connected component.
+/// Without link springs an isolated note only feels pairwise repulsion, so the
+/// ordinary gravity lets it drift hundreds of points away and stretches fit
+/// bounds around empty space (#542). Pulling detached notes and orphan islands
+/// toward the main component's centroid keeps them compact near the cluster
+/// while the main component keeps the exact original force field.
+const ORPHAN_GRAVITY: f32 = 0.048;
 /// Velocity retained per step. Small vaults keep the original constant so their
 /// settled positions stay bit-identical; dense vaults are damped a little more
 /// so the spring/repulsion/separation tail loses energy instead of orbiting.
@@ -283,6 +295,14 @@ pub struct Graph {
     /// Undirected, deduplicated links, as pairs of **node indices**. Note
     /// indices are note ids; tag indices are `notes.len() + ordinal`.
     pub edges: Vec<(usize, usize)>,
+    /// Nodes outside the largest connected component, true for orphan notes
+    /// and disconnected islands. Empty when the graph is one component, so the
+    /// common layout path stays bit-identical (#542).
+    orphans: Vec<bool>,
+    /// The topology `orphans` was computed from, so the cache is valid even
+    /// when the mask is empty and catches direct public-field edits.
+    orphans_nodes: usize,
+    orphans_edges: Vec<(usize, usize)>,
     /// Extra energy while the layout settles.
     pub heat: f32,
     /// A cooled near-full layout has run its final card packing: positions are
@@ -371,6 +391,58 @@ fn add_springs(force: &mut [[f32; 2]], nodes: &[GNode], edges: &[(usize, usize)]
     }
 }
 
+/// Mark nodes outside the largest connected component for #542. Returns an
+/// empty vector when every node is connected, so a connected vault takes the
+/// original gravity path bit-for-bit. Ties keep the component with the lowest
+/// node index, keeping deterministic focus for a vault of isolated notes.
+fn orphan_mask(nodes: &[GNode], edges: &[(usize, usize)]) -> Vec<bool> {
+    let count = nodes.len();
+    if count < 2 {
+        return Vec::new();
+    }
+    let mut adjacency = vec![Vec::new(); count];
+    for &(a, b) in edges {
+        if a < count && b < count && a != b {
+            adjacency[a].push(b);
+            adjacency[b].push(a);
+        }
+    }
+    let mut seen = vec![false; count];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    for start in 0..count {
+        if seen[start] {
+            continue;
+        }
+        let mut stack = vec![start];
+        seen[start] = true;
+        let mut component = Vec::new();
+        while let Some(node) = stack.pop() {
+            component.push(node);
+            for &next in &adjacency[node] {
+                if !seen[next] {
+                    seen[next] = true;
+                    stack.push(next);
+                }
+            }
+        }
+        components.push(component);
+    }
+    if components.len() <= 1 {
+        return Vec::new();
+    }
+    let mut main_index = 0;
+    for (index, component) in components.iter().enumerate().skip(1) {
+        if component.len() > components[main_index].len() {
+            main_index = index;
+        }
+    }
+    let mut orphans = vec![true; count];
+    for &node in &components[main_index] {
+        orphans[node] = false;
+    }
+    orphans
+}
+
 /// The spring stiffness for this density. While links are still [`LINK_LEN`]
 /// the original [`SPRING`] keeps small vaults — including the 15-note sample —
 /// exact; shorter links need [`SPRING_DENSE`] to stay cohesive against
@@ -406,15 +478,48 @@ fn ease_off_the_walls(nodes: &mut [GNode]) {
     }
 }
 
+/// Integrate the force pass, pulling detached components toward the main
+/// component's centroid with [`ORPHAN_GRAVITY`]. Connected vaults run the
+/// original per-node integration unchanged.
+fn integrate_all(nodes: &mut [GNode], force: &[[f32; 2]], p: StepParams, orphans: &[bool]) {
+    if orphans.is_empty() {
+        for (i, node) in nodes.iter_mut().enumerate() {
+            integrate(node, force[i], p, p.centre, GRAVITY);
+        }
+        return;
+    }
+    let mut sum = [0.0f32; 2];
+    let mut count = 0u32;
+    for (index, node) in nodes.iter().enumerate() {
+        if !orphans[index] {
+            sum[0] += node.pos[0];
+            sum[1] += node.pos[1];
+            count += 1;
+        }
+    }
+    let centre = if count == 0 {
+        p.centre
+    } else {
+        [sum[0] / count as f32, sum[1] / count as f32]
+    };
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if orphans[i] {
+            integrate(node, force[i], p, centre, ORPHAN_GRAVITY);
+        } else {
+            integrate(node, force[i], p, p.centre, GRAVITY);
+        }
+    }
+}
+
 /// Integrate one node: gravity, damping, speed cap, wall absorption (dense
 /// only) and the world clamp.
-fn integrate(node: &mut GNode, force: [f32; 2], p: StepParams) {
+fn integrate(node: &mut GNode, force: [f32; 2], p: StepParams, centre: [f32; 2], gravity: f32) {
     if node.fixed {
         node.vel = [0.0; 2];
         return;
     }
-    let gx = (p.centre[0] - node.pos[0]) * GRAVITY;
-    let gy = (p.centre[1] - node.pos[1]) * GRAVITY;
+    let gx = (centre[0] - node.pos[0]) * gravity;
+    let gy = (centre[1] - node.pos[1]) * gravity;
     node.vel[0] = (node.vel[0] + force[0] + gx) * p.damping;
     node.vel[1] = (node.vel[1] + force[1] + gy) * p.damping;
     let speed = (node.vel[0] * node.vel[0] + node.vel[1] * node.vel[1]).sqrt();
@@ -473,6 +578,9 @@ impl Graph {
         let mut graph = Graph {
             nodes: Vec::new(),
             edges: Vec::new(),
+            orphans: Vec::new(),
+            orphans_nodes: 0,
+            orphans_edges: Vec::new(),
             heat: 1.0,
             packed: false,
             probe: Vec::new(),
@@ -541,6 +649,7 @@ impl Graph {
         let (tags, tag_edges, tags_reseeded) = tag_nodes(vault, &old, note_count, count);
         self.nodes.extend(tags);
         self.edges.extend(tag_edges);
+        self.rebuild_orphans();
         if old_len != self.nodes.len() || old_edges != self.edges || reseeded || tags_reseeded {
             self.heat = 1.0;
             self.packed = false;
@@ -577,6 +686,13 @@ impl Graph {
         self.nodes.get_mut(index)
     }
 
+    /// Recompute the orphan mask and remember the topology it came from.
+    fn rebuild_orphans(&mut self) {
+        self.orphans = orphan_mask(&self.nodes, &self.edges);
+        self.orphans_nodes = self.nodes.len();
+        self.orphans_edges = self.edges.clone();
+    }
+
     /// Push the layout one fixed step; true only when a node (or separation)
     /// actually moved this step.
     ///
@@ -608,6 +724,11 @@ impl Graph {
             self.quiet = true;
             return false;
         }
+        // `nodes` and `edges` are public for callers that inspect or extend the
+        // graph directly; rebuild the mask if either topology changed.
+        if self.orphans_nodes != self.nodes.len() || self.orphans_edges != self.edges {
+            self.rebuild_orphans();
+        }
         let dense = self.nodes.len() > EXHAUSTIVE_LIMIT;
         let params = StepParams {
             centre: crate::camera::world_centre(),
@@ -618,9 +739,7 @@ impl Graph {
         let before: Vec<[f32; 2]> = self.nodes.iter().map(|n| n.pos).collect();
         let mut force = repulsion_force(&self.nodes);
         add_springs(&mut force, &self.nodes, &self.edges);
-        for (i, node) in self.nodes.iter_mut().enumerate() {
-            integrate(node, force[i], params);
-        }
+        integrate_all(&mut self.nodes, &force, params, &self.orphans);
         separate(&mut self.nodes);
         if dense {
             ease_off_the_walls(&mut self.nodes);
@@ -1935,6 +2054,82 @@ mod tests {
         let edges = g.visible_edges(&[a, b, c]);
         assert!(edges.contains(&(a.min(b), a.max(b))));
         assert_eq!(g.visible_edges(&[a]), Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+    use muninn_core::testing::TempVault;
+
+    /// #542: an isolated note or a disconnected island has no springs holding
+    /// it to the main cluster, so ordinary gravity lets pairwise repulsion drive
+    /// it far away and stretch the fitted graph around empty space. They must
+    /// stay near the main component instead.
+    #[test]
+    fn isolated_notes_and_disconnected_islands_stay_near_the_cluster() {
+        let tmp = TempVault::new(&[
+            ("A.md", "[[B]] [[C]]"),
+            ("B.md", "[[A]] [[C]]"),
+            ("C.md", "[[A]] [[D]]"),
+            ("D.md", "[[C]]"),
+            ("Orphan.md", "# Orphan\n"),
+            ("Island A.md", "[[Island B]]"),
+            ("Island B.md", "[[Island A]]"),
+        ]);
+        let v = tmp.load();
+        let mut g = Graph::new(&v);
+        let mut chunks = 0;
+        while !g.is_quiet() {
+            g.settle_quietly(64);
+            chunks += 1;
+            assert!(chunks < 1000, "orphan layout must settle");
+        }
+        let is_main = |rel: &str| matches!(rel, "A.md" | "B.md" | "C.md" | "D.md");
+        let main: Vec<&GNode> = g.nodes.iter().filter(|n| is_main(&n.rel)).collect();
+        assert_eq!(main.len(), 4, "the fixture has a four-note main component");
+        let mut centre = [0.0f32; 2];
+        for node in &main {
+            centre[0] += node.pos[0];
+            centre[1] += node.pos[1];
+        }
+        centre[0] /= main.len() as f32;
+        centre[1] /= main.len() as f32;
+        let distance =
+            |pos: [f32; 2]| ((pos[0] - centre[0]).powi(2) + (pos[1] - centre[1]).powi(2)).sqrt();
+        let radius = main
+            .iter()
+            .map(|node| distance(node.pos))
+            .fold(0.0f32, f32::max);
+        for node in g.nodes.iter().filter(|n| !is_main(&n.rel)) {
+            let d = distance(node.pos);
+            assert!(
+                d <= radius * 1.1,
+                "{} drifted {d:.1} pt from the main centre, beyond the {radius:.1} pt cluster radius",
+                node.rel
+            );
+        }
+    }
+    #[test]
+    fn direct_structural_edits_refresh_the_orphan_mask() {
+        let tmp = TempVault::new(&[("A.md", "[[B]]"), ("B.md", "[[A]]"), ("C.md", "# Alone\n")]);
+        let v = tmp.load();
+        let mut g = Graph::new(&v);
+        assert_eq!(g.orphans, [false, false, true], "C starts disconnected");
+        g.edges.push((1, 2));
+        g.reheat();
+        assert!(g.step());
+        assert!(
+            g.orphans.is_empty(),
+            "an edge-only edit reconnects the graph"
+        );
+
+        let extra = g.nodes[0].clone();
+        g.nodes.push(extra);
+        g.reheat();
+        assert!(g.step(), "the edited graph steps without panicking");
+        assert_eq!(g.orphans.len(), g.nodes.len());
+        assert!(g.orphans.last().copied().unwrap_or(false));
     }
 }
 
