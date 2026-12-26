@@ -172,8 +172,12 @@ fn collect_lines(source: &str, start: usize) -> Vec<(&str, usize)> {
     let mut lines = Vec::new();
     let mut at = start;
     while let Some((body, used)) = next_line(source, at) {
-        lines.push((body, at + used));
         at += used;
+        let closing = body.trim_end() == "---" || body.trim_end() == "...";
+        lines.push((body, at));
+        if closing {
+            break;
+        }
     }
     lines
 }
@@ -299,25 +303,23 @@ fn block_scalar_content(
     let mut content = Vec::new();
     let mut indent = indent;
     while let Some(&(candidate, _)) = lines.get(*index) {
-        if candidate.trim().is_empty() {
-            content.push(String::new());
-        } else {
-            let width = leading_indent(candidate);
-            let block_indent = *indent.get_or_insert(width);
-            if width == 0 || width < block_indent {
-                break;
-            }
-            content.push(candidate[block_indent..].to_owned());
+        let spaces = candidate.bytes().take_while(|&b| b == b' ').count();
+        let blank = candidate.trim().is_empty();
+        let block_indent = indent.unwrap_or(spaces);
+        if !blank && spaces < block_indent {
+            break;
+        }
+        content.push(candidate[block_indent.min(spaces)..].to_owned());
+        if !blank {
+            indent = Some(block_indent);
         }
         *index += 1;
     }
     content
 }
 
-fn leading_indent(line: &str) -> usize {
-    line.bytes()
-        .take_while(|b| matches!(b, b' ' | b'\t'))
-        .count()
+fn has_leading_ws(line: &str) -> bool {
+    line.starts_with([' ', '\t'])
 }
 
 /// Assemble a block scalar from its content lines with the block indentation
@@ -356,26 +358,34 @@ fn block_scalar(content: &[String], style: BlockStyle, chomp: Chomp) -> String {
 }
 
 /// YAML folded scalar: a break between two ordinary lines folds to a space;
-/// an empty line contributes one newline; breaks next to a more-indented line
-/// stay as newlines.
+/// blank lines contribute one newline each (two when a blank run borders a
+/// more-indented line, whose adjacent breaks are never folded).
 fn fold_lines(lines: &[String]) -> String {
     let mut out = String::new();
-    for (index, line) in lines.iter().enumerate() {
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
         if line.is_empty() {
             out.push('\n');
+            index += 1;
             continue;
         }
-        if index > 0 && !lines[index - 1].is_empty() {
-            let previous = &lines[index - 1];
-            out.push(
-                if leading_indent(previous) > 0 || leading_indent(line) > 0 {
-                    '\n'
-                } else {
-                    ' '
-                },
-            );
-        }
         out.push_str(line);
+        let Some(next) = ((index + 1)..lines.len()).find(|&at| !lines[at].is_empty()) else {
+            break;
+        };
+        let blanks = next - index - 1;
+        let breaks = if has_leading_ws(line) || has_leading_ws(&lines[next]) {
+            blanks + 1
+        } else {
+            blanks
+        };
+        for _ in 0..breaks {
+            out.push('\n');
+        }
+        if breaks == 0 {
+            out.push(' ');
+        }
+        index = next;
     }
     out
 }
@@ -652,7 +662,7 @@ mod tests {
         assert_eq!(alone.text("owner"), Some(""));
         assert!(alone.get("absent").is_none());
 
-        let source = "---\nowner:\ntitle: \"\"\n---\nBody\n";
+        let source = "---\nowner:\ntitle: \"\"\n---\nBody\n---\nnot: frontmatter\n...\n";
         let front = Frontmatter::parse(source);
         assert!(!front.is_empty());
         assert_eq!(
@@ -670,7 +680,10 @@ mod tests {
             ],
             "file order is kept"
         );
-        assert_eq!(&source[front.body_start()..], "Body\n");
+        assert_eq!(
+            &source[front.body_start()..],
+            "Body\n---\nnot: frontmatter\n...\n"
+        );
     }
 
     #[test]
@@ -744,6 +757,8 @@ mod tests {
                 "Line one\nLine two\n",
             ),
             ("|-\n  a\n    indented\n  b\n", "a\n  indented\nb"),
+            ("|-\n  a\n    \n  b\n", "a\n  \nb"),
+            ("|-\n  \tfirst\n  second\n", "\tfirst\nsecond"),
             ("|foo\n  ignored\n", "|foo"),
             ("\"|\"\n", "|"),
         ];
@@ -769,6 +784,7 @@ mod tests {
             (">+\n  one\n\n", "one\n\n"),
             (">\n  a\n  b\n\n  c\n", "a b\nc\n"),
             (">\n  a\n    indented\n  b\n", "a\n  indented\nb\n"),
+            (">-\n  a\n\n    code\n\n  b\n", "a\n\n  code\n\nb"),
         ];
         for (yaml, expected) in cases {
             let source = format!("---\nsummary: {yaml}---\n");
