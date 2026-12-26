@@ -217,7 +217,8 @@ fn switching_scope_glides_to_the_new_fit() {
 
     let local = rt.state.local_notes();
     let bounds = rt.state.graph.bounds(&local).expect("local bounds");
-    let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("a usable viewport");
+    let want = GraphCamera::fitted_to_inset(bounds, rt.state.canvas, rt.state.graph_fit_insets())
+        .expect("a usable viewport");
     let from = (rt.state.cam.pan(), rt.state.cam.zoom());
     assert!(
         (from.0[0] - want.pan()[0]).abs() > 1.0 || (from.1 - want.zoom()).abs() > 0.01,
@@ -254,7 +255,8 @@ fn switching_scope_glides_to_the_new_fit() {
     }
     let local = rt.state.local_notes();
     let bounds = rt.state.graph.bounds(&local).expect("local bounds");
-    let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("a usable viewport");
+    let want = GraphCamera::fitted_to_inset(bounds, rt.state.canvas, rt.state.graph_fit_insets())
+        .expect("a usable viewport");
     assert!(
         (rt.state.cam.pan()[0] - want.pan()[0]).abs() < 1.0
             && (rt.state.cam.pan()[1] - want.pan()[1]).abs() < 1.0
@@ -634,7 +636,8 @@ fn palette_open_local_graph_from_graph_reheats_glides_and_persists() {
     }
     let local = rt.state.local_notes();
     let bounds = rt.state.graph.bounds(&local).expect("local bounds");
-    let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("usable viewport");
+    let want = GraphCamera::fitted_to_inset(bounds, rt.state.canvas, rt.state.graph_fit_insets())
+        .expect("usable viewport");
     assert!(
         (rt.state.cam.pan()[0] - want.pan()[0]).abs() < 1.0
             && (rt.state.cam.pan()[1] - want.pan()[1]).abs() < 1.0
@@ -684,7 +687,8 @@ fn local_selection_change_glides_to_fit_new_neighbourhood() {
     }
     let local = rt.state.local_notes();
     let bounds = rt.state.graph.bounds(&local).expect("new local bounds");
-    let want = GraphCamera::fitted_to(bounds, rt.state.canvas).expect("usable viewport");
+    let want = GraphCamera::fitted_to_inset(bounds, rt.state.canvas, rt.state.graph_fit_insets())
+        .expect("usable viewport");
     assert_ne!(
         (rt.state.cam.pan(), rt.state.cam.zoom()),
         before,

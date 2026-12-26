@@ -133,10 +133,11 @@ pub fn graph(s: &State, k: &Kit) -> El {
         .fill(k.c.bg_base)
         .cursor(Cursor::Grab)
         .on_drawn_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
+            s.graph_canvas_rect.set(r);
             let size = [r[2], r[3]];
             if (s.canvas[0] - size[0]).abs() > 0.5 || (s.canvas[1] - size[1]).abs() > 0.5 {
                 s.canvas = size;
-                if s.needs_fit {
+                if s.needs_fit || s.auto_fit {
                     s.refit();
                 }
                 tx.instant();
@@ -146,6 +147,7 @@ pub fn graph(s: &State, k: &Kit) -> El {
             let visible_count = s.visible_nodes().len();
             let before_dots = graph_dots_only(s.scope, s.cam.zoom(), visible_count);
             s.auto_fit = false;
+            s.needs_fit = false;
             if e.mods.shift {
                 // Shift+wheel keeps the old pan behaviour (mostly horizontal
                 // on a notched mouse wheel); it never zooms.
@@ -173,6 +175,7 @@ pub fn graph(s: &State, k: &Kit) -> El {
             let visible_count = s.visible_nodes().len();
             let before_dots = graph_dots_only(s.scope, s.cam.zoom(), visible_count);
             s.auto_fit = false;
+            s.needs_fit = false;
             s.cam.zoom_at([e.x, e.y], 1.0 + e.delta);
             let after_dots = graph_dots_only(s.scope, s.cam.zoom(), visible_count);
             if before_dots == after_dots {
@@ -203,11 +206,32 @@ pub fn graph(s: &State, k: &Kit) -> El {
         );
     }
 
-    let mut chrome = canvas_el.child(controls(s, k));
+    let wake_chrome = |el: El| {
+        el.on_drawn_layout_tx(|_: &mut State, _: [f32; 4], tx: &mut Tx| {
+            tx.wake_after(std::time::Duration::ZERO);
+        })
+    };
+    // A text-scale change can wrap the controls without a canvas resize; a
+    // tiny width that follows the type scale wakes poll once it changes.
+    let scale_watch = el()
+        .key("graph-scale-watch")
+        .pin(Some(0.0), Some(0.0), None, None)
+        .size(k.ty.ui.size, 1.0)
+        .fill(k.c.bg_base)
+        .a11y_hidden()
+        .on_drawn_layout_tx(|_: &mut State, _: [f32; 4], tx: &mut Tx| {
+            tx.request_poll();
+        });
+    let mut chrome = canvas_el.child(scale_watch);
+    chrome = chrome.child(wake_chrome(
+        controls(s, k).drawn_rect_into(&s.graph_controls_rect),
+    ));
     // #376: on a phone the find-node field gets its own full-width row. It
     // stays a pinned sibling of the controls so the canvas keeps pan/pinch.
     if s.compact() {
-        chrome = chrome.child(graph_search(s, k));
+        chrome = chrome.child(wake_chrome(
+            graph_search(s, k).drawn_rect_into(&s.graph_search_rect),
+        ));
     }
     // The readout and the long keyboard strip cannot share the canvas with
     // the controls and the info sheet. They are desktop chrome (or a roomy
@@ -216,12 +240,15 @@ pub fn graph(s: &State, k: &Kit) -> El {
     let crowded_touch =
         s.touch_chrome() && (crate::view::main_width(s) < 900.0 || k.ty.ui.size / 13.0 > 1.5);
     if !s.compact() && !crowded_touch {
-        chrome = chrome.child(stats(
-            s,
-            k,
-            visible.len(),
-            visible_nodes.len() - visible.len(),
-            edges.len(),
+        chrome = chrome.child(wake_chrome(
+            stats(
+                s,
+                k,
+                visible.len(),
+                visible_nodes.len() - visible.len(),
+                edges.len(),
+            )
+            .drawn_rect_into(&s.graph_stats_rect),
         ));
     }
     chrome = chrome.child(info(s, k));
@@ -1516,6 +1543,7 @@ fn phone_chip(s: &State, k: &Kit, spec: PhoneChip<'_>, press: impl Fn(&mut State
 fn stats(s: &State, k: &Kit, notes: usize, tags: usize, edges: usize) -> El {
     let width = (crate::view::main_width(s) - 28.0).max(120.0);
     row()
+        .key("graph-stats")
         .pin(None, Some(14.0), Some(14.0), None)
         .h(30.0)
         .max_w(width)
@@ -1753,6 +1781,7 @@ fn info_compact(s: &State, k: &Kit) -> El {
 fn hint(s: &State, k: &Kit) -> El {
     let width = (crate::view::main_width(s) - 28.0).max(120.0);
     row()
+        .key("graph-hint")
         .pin(None, None, Some(14.0), Some(14.0))
         .min_h(26.0)
         .max_w(width)

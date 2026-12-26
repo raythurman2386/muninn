@@ -90,17 +90,61 @@ impl Camera {
     /// points. Public so the UI can glide toward a fit instead of snapping to it.
     #[must_use]
     pub fn fitted_to(bounds: [f32; 4], view: [f32; 2]) -> Option<Camera> {
+        Self::fitted_with(bounds, view, [0.0; 4], 64.0)
+    }
+
+    /// Fit inside the canvas area left after covering UI chrome, `[left, top, right, bottom]`
+    /// in view points, keeping a smaller margin so the framed nodes stay clear of overlays.
+    /// Returns `None` when the minimum zoom would still overflow the clear area.
+    #[must_use]
+    pub fn fitted_to_inset(bounds: [f32; 4], view: [f32; 2], insets: [f32; 4]) -> Option<Camera> {
+        let camera = Self::fitted_with(bounds, view, insets, 32.0)?;
+        let left = insets[0].max(0.0);
+        let top = insets[1].max(0.0);
+        let right = insets[2].max(0.0);
+        let bottom = insets[3].max(0.0);
+        let tl = camera.screen([bounds[0], bounds[1]]);
+        let br = camera.screen([bounds[2], bounds[3]]);
+        let eps = 0.01;
+        (tl[0] >= left - eps
+            && tl[1] >= top - eps
+            && br[0] <= view[0] - right + eps
+            && br[1] <= view[1] - bottom + eps)
+            .then_some(camera)
+    }
+
+    fn fitted_with(
+        bounds: [f32; 4],
+        view: [f32; 2],
+        insets: [f32; 4],
+        margin: f32,
+    ) -> Option<Camera> {
         if view[0] < 40.0 || view[1] < 40.0 {
             return None;
         }
-        let margin = 64.0;
+        let left = insets[0].max(0.0);
+        let top = insets[1].max(0.0);
+        let right = insets[2].max(0.0);
+        let bottom = insets[3].max(0.0);
+        let safe_w = (view[0] - left - right).max(1.0);
+        let safe_h = (view[1] - top - bottom).max(1.0);
         let span_x = (bounds[2] - bounds[0]).max(NODE_W);
         let span_y = (bounds[3] - bounds[1]).max(NODE_H);
-        let zoom = ((view[0] - margin * 2.0) / span_x)
-            .min((view[1] - margin * 2.0) / span_y)
+        let zoom = ((safe_w - margin * 2.0).max(1.0) / span_x)
+            .min((safe_h - margin * 2.0).max(1.0) / span_y)
             .clamp(0.24, 1.8);
         let world = [(bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0];
-        Some(Camera::centred_on(world, view, zoom))
+        let centre = [left + safe_w / 2.0, top + safe_h / 2.0];
+        let c = world_centre();
+        let mut camera = Camera::new();
+        camera.set(
+            [
+                centre[0] - c[0] - (world[0] - c[0]) * zoom,
+                centre[1] - c[1] - (world[1] - c[1]) * zoom,
+            ],
+            zoom,
+        );
+        Some(camera)
     }
 
     /// Centre `bounds` (min x, min y, max x, max y) in a canvas of `view` points.
