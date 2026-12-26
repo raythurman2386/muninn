@@ -702,7 +702,7 @@ pub(crate) fn find_bar(s: &State, k: &Kit) -> El {
         .key("kanban-find-bar")
         .w_full()
         .h(40.0)
-        .px(s.spaced(28.0))
+        .px(crate::view::page_gutter(s))
         .gap(s.spaced(8.0))
         .center_y()
         .fill(k.c.layer_01)
@@ -788,7 +788,7 @@ pub(crate) fn filter_panel(s: &State, k: &Kit) -> El {
     let mut panel = col()
         .key("kanban-filter-panel")
         .w_full()
-        .px(s.spaced(28.0))
+        .px(crate::view::page_gutter(s))
         .pb(s.spaced(10.0))
         .gap(s.spaced(6.0))
         .child(

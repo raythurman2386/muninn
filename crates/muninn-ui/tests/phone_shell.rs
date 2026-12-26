@@ -1650,3 +1650,102 @@ fn palette_keeps_its_desktop_centering_and_outside_dismissal() {
         "an outside press closes the palette"
     );
 }
+
+#[test]
+fn page_gutters_share_the_desktop_and_compact_scale() {
+    let rect = |rt: &Runtime<State>, key: &str| {
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .0
+    };
+    let assert_gutter = |rt: &Runtime<State>, parent: &str, child: &str, want: f32, page: &str| {
+        let p = rect(rt, parent);
+        let c = rect(rt, child);
+        let got = c[0] - p[0];
+        assert!(
+            (got - want).abs() <= 0.75,
+            "{page} gutter: {child} at {got} from {parent}, want {want}"
+        );
+    };
+    let settle = |rt: &mut Runtime<State>| {
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    for (size, want) in [((1180.0, 780.0), 28.0), ((390.0, 780.0), 12.0)] {
+        let compact = size.0 < 600.0;
+        let (_vault, mut rt) = runtime(size);
+        rt.update(|s, _| s.open_settings());
+        settle(&mut rt);
+        assert_gutter(
+            &rt,
+            "settings-panel",
+            "settings-tab-vaults",
+            want,
+            "settings body",
+        );
+        assert_gutter(
+            &rt,
+            "settings-panel",
+            "settings-title",
+            want,
+            "settings header",
+        );
+
+        let (_vault, mut rt) = runtime(size);
+        rt.update(|s, _| s.open_help());
+        settle(&mut rt);
+        assert_gutter(
+            &rt,
+            "help-panel",
+            "help-section-navigation",
+            want,
+            "help body",
+        );
+
+        let (_vault, mut rt) = runtime(size);
+        rt.update(|s, _| s.open_vault_index());
+        settle(&mut rt);
+        assert_gutter(
+            &rt,
+            "vault-index-panel",
+            "vault-index-subtitle",
+            want,
+            "vault index body",
+        );
+
+        let (_vault, mut rt) = runtime(size);
+        rt.update(|s, _| s.set_mode(Mode::Board));
+        settle(&mut rt);
+        assert_gutter(&rt, "board-page", "board-picker", want, "board header");
+
+        let (_vault, mut rt) = runtime(size);
+        rt.update(|s, _| s.set_mode(Mode::Kanban));
+        settle(&mut rt);
+        assert_gutter(&rt, "kanban-page", "kanban-title", want, "kanban header");
+        let elements = rt.elements();
+        let body_index = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("kanban-body") && !e.exiting)
+            .expect("kanban body");
+        let body = elements[body_index].rect;
+        let child = elements
+            .iter()
+            .find(|e| {
+                e.parent == Some(body_index) && !e.exiting && e.rect[2] > 0.0 && e.rect[3] > 0.0
+            })
+            .expect("kanban body child");
+        assert!(
+            (child.rect[0] - body[0] - want).abs() <= 0.75,
+            "kanban body gutter: {:?} vs {want}",
+            child.rect
+        );
+
+        if compact {
+            let (_vault, mut rt) = runtime(size);
+            rt.update(|s, _| s.set_mode(Mode::Graph));
+            settle(&mut rt);
+            assert_gutter(&rt, "graph-canvas", "scope-global", want, "graph chrome");
+        }
+    }
+}

@@ -334,3 +334,53 @@ fn help_and_settings_close_controls_share_one_shape() {
         "same right inset: help {help:?} settings {settings:?}"
     );
 }
+
+#[test]
+fn help_cards_share_the_page_card_padding_and_gap() {
+    for (width, height) in [(1180.0, 780.0), (390.0, 780.0)] {
+        let (_tmp, rt) = help_at(width, height, true);
+        let elements = rt.elements();
+        for (key, gap) in [
+            ("help-section-navigation", 12.0),
+            ("help-about", 12.0),
+            ("help-trash", 12.0),
+        ] {
+            let card_index = elements
+                .iter()
+                .position(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap_or_else(|| panic!("missing {key} at {width}"));
+            let card = elements[card_index].rect;
+            let children: Vec<[f32; 4]> = elements
+                .iter()
+                .filter(|e| {
+                    e.parent == Some(card_index) && !e.exiting && e.rect[2] > 0.0 && e.rect[3] > 0.0
+                })
+                .map(|e| e.rect)
+                .collect();
+            let first = children
+                .first()
+                .unwrap_or_else(|| panic!("{key} first child"));
+            let last = children
+                .last()
+                .unwrap_or_else(|| panic!("{key} last child"));
+            assert!(
+                (first[0] - card[0] - 16.0).abs() <= 0.6
+                    && (first[1] - card[1] - 14.0).abs() <= 0.6,
+                "{key} top/left padding at {width}: first {first:?} card {card:?}"
+            );
+            if !key.starts_with("help-section-") {
+                assert!(
+                    (card[1] + card[3] - (last[1] + last[3]) - 16.0).abs() <= 0.6,
+                    "{key} bottom padding at {width}: last {last:?} card {card:?}"
+                );
+            }
+            for pair in children.windows(2) {
+                let got = pair[1][1] - (pair[0][1] + pair[0][3]);
+                assert!(
+                    (got - gap).abs() <= 0.6,
+                    "{key} inner gap at {width}: {got} vs {gap}"
+                );
+            }
+        }
+    }
+}

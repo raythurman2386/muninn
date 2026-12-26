@@ -93,12 +93,11 @@ impl TableLayout {
                 progress: Some(PROGRESS_COL),
             };
         }
-        // The root pads the system's side insets and `kanban-body` pads
-        // `PHONE_BODY_PAD_X`; what is left is the width the table may use.
+        // The root pads the system's side insets and `kanban-body` pads the
+        // shared compact gutter, so the table uses exactly that content box.
         let safe = s.safe_area.get();
-        let width =
-            (s.window_width.get() - safe[1] - safe[3] - crate::kanban_view::PHONE_BODY_PAD_X * 2.0)
-                .max(COMPACT_MIN_W);
+        let width = (s.window_width.get() - safe[1] - safe[3] - crate::view::page_gutter(s) * 2.0)
+            .max(COMPACT_MIN_W);
         Self {
             width,
             lane: None,

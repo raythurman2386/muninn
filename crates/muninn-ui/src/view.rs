@@ -72,6 +72,70 @@ pub(crate) fn main_width(s: &State) -> f32 {
     }
 }
 
+/// Shared page and card spacing scale (#538).
+///
+/// Every page uses one desktop and one compact horizontal gutter, matching
+/// top/bottom body padding, and one card surface recipe so Settings, Help,
+/// Vault index, Kanban, Board and Graph chrome line up at every width.
+pub(crate) const PAGE_PAD_X_DESKTOP: f32 = 28.0;
+pub(crate) const PAGE_PAD_X_COMPACT: f32 = 12.0;
+const PAGE_PAD_TOP_DESKTOP: f32 = 16.0;
+const PAGE_PAD_TOP_COMPACT: f32 = 12.0;
+const PAGE_PAD_BOTTOM: f32 = 24.0;
+const PAGE_GAP_DESKTOP: f32 = 16.0;
+const PAGE_GAP_COMPACT: f32 = 12.0;
+const CARD_PAD_X: f32 = 16.0;
+const CARD_PAD_TOP: f32 = 14.0;
+const CARD_PAD_BOTTOM: f32 = 16.0;
+const CARD_GAP: f32 = 12.0;
+
+/// Horizontal page gutter, respecting density and the compact layout.
+pub(crate) fn page_gutter(s: &State) -> f32 {
+    s.spaced(if s.compact() {
+        PAGE_PAD_X_COMPACT
+    } else {
+        PAGE_PAD_X_DESKTOP
+    })
+}
+
+/// Top padding of a page's scrolling body.
+pub(crate) fn page_top_pad(s: &State) -> f32 {
+    s.spaced(if s.compact() {
+        PAGE_PAD_TOP_COMPACT
+    } else {
+        PAGE_PAD_TOP_DESKTOP
+    })
+}
+
+/// Bottom padding shared by every page body.
+pub(crate) fn page_bottom_pad(s: &State) -> f32 {
+    s.spaced(PAGE_PAD_BOTTOM)
+}
+
+/// Vertical gap between sections on a page.
+pub(crate) fn page_section_gap(s: &State) -> f32 {
+    s.spaced(if s.compact() {
+        PAGE_GAP_COMPACT
+    } else {
+        PAGE_GAP_DESKTOP
+    })
+}
+
+/// The shared card surface: Settings and Help groups use the same radius,
+/// fill, border, padding and internal rhythm.
+pub(crate) fn page_card(s: &State, k: &Kit) -> El {
+    col()
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(CARD_GAP))
+        .radius(k.radius.lg)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_base)
+        .px(s.spaced(CARD_PAD_X))
+        .pt(s.spaced(CARD_PAD_TOP))
+        .pb(s.spaced(CARD_PAD_BOTTOM))
+}
+
 /// The kit for touch chrome: control boxes keep a 48 pt floor while the
 /// desktop and phone shells otherwise keep their own metrics. Desktop
 /// non-touch layouts get the kit unchanged.
@@ -1536,10 +1600,6 @@ fn sync_field_key(label: TextKey) -> String {
     format!("sync-field-{}", slug.replace('_', "-"))
 }
 
-/// Horizontal padding of the Settings page. The header, the tab strip and the
-/// tab bodies share it, so the page lines up with the Board page's gutter.
-const SETTINGS_PAD_X: f32 = 28.0;
-
 /// The Settings page. It replaces the main column like Help and the Kanban
 /// Board settings panel (the sidebar stays), uses the whole width and height
 /// left after it, and scrolls its body. Preferences still write through their
@@ -1552,7 +1612,7 @@ const SETTINGS_PAD_X: f32 = 28.0;
 /// section (sync, graph effects) lands by editing one function rather than
 /// the page shell.
 fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
-    let pad = s.spaced(if s.compact() { 16.0 } else { SETTINGS_PAD_X });
+    let pad = page_gutter(s);
     let bottom = if s.compact() {
         s.keyboard_inset.get().max(s.safe_area.get()[2])
     } else {
@@ -1605,9 +1665,9 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                         .w_full()
                         .min_w(0.0)
                         .px(pad)
-                        .pt(s.spaced(if s.compact() { 12.0 } else { 16.0 }))
-                        .pb(s.spaced(32.0) + bottom)
-                        .gap(s.spaced(if s.compact() { 12.0 } else { 16.0 }))
+                        .pt(page_top_pad(s))
+                        .pb(page_bottom_pad(s) + bottom)
+                        .gap(page_section_gap(s))
                         .child(
                             col()
                                 .key("settings-tab-content")
@@ -1627,9 +1687,9 @@ fn settings_panel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 /// dialog.
 fn settings_header(s: &State, k: &Kit) -> El {
     let compact = s.compact();
-    // #461: the header shares the tab strip's and body's density-aware gutter,
-    // so the title and the Close button line up with the cards at every density.
-    let pad = s.spaced(if compact { 16.0 } else { SETTINGS_PAD_X });
+    // #461/#538: the header shares the tab strip's and body's density-aware
+    // gutter, so the title and Close line up with the cards at every density.
+    let pad = page_gutter(s);
     let mut header = row()
         .h(if compact { 64.0 } else { 58.0 })
         .px(pad)
@@ -1766,16 +1826,7 @@ fn settings_tab_bar(s: &State, k: &Kit) -> El {
 /// The card surface one Settings group sits on, matching the Help page's
 /// section cards: `layer_02`, a hairline border and the kit's large radius.
 pub(crate) fn settings_card(s: &State, k: &Kit) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .gap(s.spaced(12.0))
-        .radius(k.radius.lg)
-        .fill(k.c.layer_02)
-        .border(1.0, k.c.border_base)
-        .px(s.spaced(16.0))
-        .pt(s.spaced(14.0))
-        .pb(s.spaced(16.0))
+    page_card(s, k)
 }
 
 /// A card's heading: the group title, then its explanation in muted caption
@@ -1898,7 +1949,7 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     let mut tab = col()
         .key("settings-tab-vaults")
         .w_full()
-        .gap(s.spaced(14.0))
+        .gap(page_section_gap(s))
         .child(vault_storage_section(s, k));
     match vault_storage_mode(s) {
         VaultStorage::Folder => tab = tab.child(recent_vaults_section(s, k)),
@@ -2432,7 +2483,7 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
     col()
         .key("settings-tab-editor")
         .w_full()
-        .gap(s.spaced(18.0))
+        .gap(page_section_gap(s))
         .child(settings_section(
             s,
             k,
@@ -2634,7 +2685,7 @@ fn settings_appearance_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut tab = col()
         .key("settings-tab-appearance")
         .w_full()
-        .gap(spaced_frame(14.0))
+        .gap(page_section_gap(s))
         .child(settings_language_section(s, k, layer))
         .child(settings_density_section(s, k))
         .child(pair);
@@ -3262,7 +3313,7 @@ fn settings_graph_tab(s: &State, k: &Kit) -> El {
     col()
         .key("settings-tab-graph")
         .w_full()
-        .gap(spaced_frame(18.0))
+        .gap(page_section_gap(s))
         .child(settings_section(
             s,
             k,
@@ -4706,7 +4757,7 @@ fn locked_note_page(s: &State, k: &Kit, id: usize) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(s.spaced(28.0))
+        .px(page_gutter(s))
         .py(s.spaced(24.0))
         .center()
         .items_center()
@@ -4937,14 +4988,10 @@ fn welcome_graph_hint(k: &Kit) -> El {
 
 const ISSUES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues");
 
-/// Horizontal padding of the help page. Column count is chosen from the width
-/// left after this inset, so the grid and the footer share one measure.
-const HELP_PAD_X: f32 = 28.0;
-
 /// How the shortcut map fills the main column.
 ///
 /// The sidebar keeps its own width rule (`window_width < 900` shrinks it).
-/// What remains, minus [`HELP_PAD_X`], picks the grid: one column while a
+/// What remains, minus the shared page gutter, picks the grid: one column while a
 /// second card would be narrower than a key column plus a wrapping
 /// description, two columns on a normal desktop, and four once each card can
 /// still hold a wrapped key row (about 300pt).
@@ -5740,7 +5787,8 @@ fn palette_row(
 /// full shortcut map lives here, reachable from the sidebar `?` button,
 /// `Cmd/Ctrl+?`, or plain `?` when no text field owns the keyboard.
 fn help_panel(s: &State, k: &Kit) -> El {
-    let mut layout = help_layout(s.window_width.get(), s.spaced(HELP_PAD_X));
+    let pad = page_gutter(s);
+    let mut layout = help_layout(s.window_width.get(), pad);
     if s.compact() {
         // A phone has no permanent sidebar to discount, and one column is far
         // too narrow for a side-by-side key column: keep the ~220pt strip from
@@ -5753,11 +5801,15 @@ fn help_panel(s: &State, k: &Kit) -> El {
         .w_full()
         .min_w(0.0)
         .equal_columns(layout.columns)
-        .gap(s.spaced(12.0))
+        .gap(page_section_gap(s))
         .items_stretch();
     for (index, (title, shortcuts)) in shortcut_groups().into_iter().enumerate() {
         sections = sections.child(help_section(s, k, index, title, shortcuts, &layout));
     }
+    help_scroll(s, k, pad, sections)
+}
+
+fn help_scroll(s: &State, k: &Kit, pad: f32, sections: El) -> El {
     col()
         .key("help-panel")
         .w_full()
@@ -5780,10 +5832,10 @@ fn help_panel(s: &State, k: &Kit) -> El {
                     col()
                         .w_full()
                         .min_w(0.0)
-                        .px(s.spaced(HELP_PAD_X))
-                        .pt(s.spaced(18.0))
-                        .pb(s.spaced(28.0))
-                        .gap(s.spaced(14.0))
+                        .px(pad)
+                        .pt(page_top_pad(s))
+                        .pb(page_bottom_pad(s))
+                        .gap(page_section_gap(s))
                         .child(sections)
                         .child(help_locked_notes(s, k))
                         .child(help_about(s, k))
@@ -5800,10 +5852,10 @@ fn help_header(s: &State, k: &Kit) -> El {
         close_button(k, "help-close", |s: &mut State| s.close_help())
     };
     row()
-        // #185: the same 58 pt header and 28 pt inset as Settings, Board and
-        // the Kanban panels, so the shared Close lands on the same centre line.
+        // #185/#538: the same 58 pt header and shared page gutter as
+        // Settings, Board and the Kanban panels, so Close shares one line.
         .h(58.0)
-        .px(s.spaced(HELP_PAD_X))
+        .px(page_gutter(s))
         .gap(s.spaced(12.0))
         .center_y()
         .child(
@@ -5852,18 +5904,9 @@ fn help_section(
             }
         })
         .collect();
-    col()
+    page_card(s, k)
         .key(format!("help-section-{slug}"))
-        .w_full()
-        .min_w(0.0)
         .self_stretch()
-        .gap(s.spaced(10.0))
-        .radius(k.radius.lg)
-        .fill(k.c.layer_02)
-        .border(1.0, k.c.border_base)
-        .px(s.spaced(14.0))
-        .pt(s.spaced(12.0))
-        .pb(s.spaced(10.0))
         .role("group")
         .label(title.to_owned())
         .child(help_section_head(s, k, title))
@@ -6151,20 +6194,11 @@ fn help_trash(s: &State, k: &Kit) -> El {
 
 /// Shared chrome for the autosave, diagnostics and trash blocks.
 fn help_card(s: &State, k: &Kit, key: &str, title: &str) -> El {
-    col()
-        .key(key.to_owned())
-        .w_full()
-        .min_w(0.0)
-        .gap(s.spaced(8.0))
-        .radius(k.radius.lg)
-        .fill(k.c.layer_02)
-        .border(1.0, k.c.border_base)
-        .padding(s.spaced(14.0))
-        .child(
-            text(title.to_owned())
-                .font(TextStyle::new(12.0, 650.0).tracking(0.4).lh(16.0))
-                .color(k.c.text_muted),
-        )
+    page_card(s, k).key(key.to_owned()).child(
+        text(title.to_owned())
+            .font(TextStyle::new(12.0, 650.0).tracking(0.4).lh(16.0))
+            .color(k.c.text_muted),
+    )
 }
 
 /// Human byte size for the trash readout. The cap is 100 MB, so one decimal
@@ -6417,8 +6451,8 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
         .key("broken-list")
         .w_full()
         .gap(s.spaced(4.0))
-        .px(s.spaced(28.0))
-        .pb(s.spaced(24.0))
+        .px(page_gutter(s))
+        .pb(page_bottom_pad(s))
         .focus_group()
         .role("list");
     if broken.is_empty() {
@@ -6499,7 +6533,7 @@ fn broken_links_panel(s: &State, k: &Kit) -> El {
         .child(
             row()
                 .h(58.0)
-                .px(s.spaced(28.0))
+                .px(page_gutter(s))
                 .gap(s.spaced(10.0))
                 .center_y()
                 .child(
@@ -8585,7 +8619,7 @@ pub(crate) fn divider_h(k: &Kit) -> El {
 
 #[cfg(test)]
 mod help_layout_tests {
-    use super::{HELP_PAD_X, diagnostics_parts, help_layout, shortcut_label};
+    use super::{PAGE_PAD_X_DESKTOP, diagnostics_parts, help_layout, shortcut_label};
 
     #[test]
     fn shortcut_labels_keep_every_chord_and_context() {
@@ -8635,13 +8669,25 @@ mod help_layout_tests {
 
     #[test]
     fn column_count_follows_the_main_column() {
-        assert_eq!(help_layout(840.0, HELP_PAD_X).columns, 1, "narrow window");
-        assert!(!help_layout(840.0, HELP_PAD_X).stacked);
-        assert_eq!(help_layout(1180.0, HELP_PAD_X).columns, 2, "default window");
-        assert!(!help_layout(1180.0, HELP_PAD_X).stacked);
-        assert_eq!(help_layout(1600.0, HELP_PAD_X).columns, 4, "wide window");
-        assert!(help_layout(1600.0, HELP_PAD_X).stacked);
-        assert_eq!(help_layout(1920.0, HELP_PAD_X).columns, 4);
+        assert_eq!(
+            help_layout(840.0, PAGE_PAD_X_DESKTOP).columns,
+            1,
+            "narrow window"
+        );
+        assert!(!help_layout(840.0, PAGE_PAD_X_DESKTOP).stacked);
+        assert_eq!(
+            help_layout(1180.0, PAGE_PAD_X_DESKTOP).columns,
+            2,
+            "default window"
+        );
+        assert!(!help_layout(1180.0, PAGE_PAD_X_DESKTOP).stacked);
+        assert_eq!(
+            help_layout(1600.0, PAGE_PAD_X_DESKTOP).columns,
+            4,
+            "wide window"
+        );
+        assert!(help_layout(1600.0, PAGE_PAD_X_DESKTOP).stacked);
+        assert_eq!(help_layout(1920.0, PAGE_PAD_X_DESKTOP).columns, 4);
     }
 
     #[test]

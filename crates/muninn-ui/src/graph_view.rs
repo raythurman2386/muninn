@@ -17,6 +17,7 @@ use muninn_i18n::{
 };
 
 use crate::settings::GraphEffects;
+use crate::view::PAGE_PAD_X_COMPACT;
 use crate::{BurnMark, BurnSpace, Scope, State};
 
 /// Neighbour dimming eases on selection, so a click reads as a change of
@@ -262,7 +263,6 @@ pub fn graph(s: &State, k: &Kit) -> El {
 /// search field takes the next full-width row so it never shares a row with
 /// the scope switch. The bottom sheet is pinned inside the canvas, which
 /// already ends above the phone navigation bar.
-const PHONE_CHROME_PAD: f32 = 12.0;
 const PHONE_TOUCH: f32 = 48.0;
 const PHONE_SEARCH_TOP: f32 = 74.0;
 
@@ -1250,9 +1250,9 @@ fn graph_search(s: &State, k: &Kit) -> El {
 fn phone_controls(s: &State, k: &Kit) -> El {
     row()
         .pin(
-            Some(PHONE_CHROME_PAD),
-            Some(PHONE_CHROME_PAD),
-            Some(PHONE_CHROME_PAD),
+            Some(PAGE_PAD_X_COMPACT),
+            Some(PAGE_PAD_X_COMPACT),
+            Some(PAGE_PAD_X_COMPACT),
             None,
         )
         .gap(s.spaced(6.0))
@@ -1307,9 +1307,9 @@ fn phone_graph_search(s: &State, k: &Kit) -> El {
         k,
         row()
             .pin(
-                Some(PHONE_CHROME_PAD),
+                Some(PAGE_PAD_X_COMPACT),
                 Some(PHONE_SEARCH_TOP),
-                Some(PHONE_CHROME_PAD),
+                Some(PAGE_PAD_X_COMPACT),
                 None,
             )
             .h(PHONE_TOUCH)
@@ -1570,10 +1570,10 @@ fn info_card(s: &State, compact: bool, k: &Kit) -> El {
     let card = col().key("graph-info");
     if compact {
         card.pin(
-            Some(PHONE_CHROME_PAD),
+            Some(PAGE_PAD_X_COMPACT),
             None,
-            Some(PHONE_CHROME_PAD),
-            Some(PHONE_CHROME_PAD),
+            Some(PAGE_PAD_X_COMPACT),
+            Some(PAGE_PAD_X_COMPACT),
         )
         .px(s.spaced(12.0))
         .py(s.spaced(10.0))

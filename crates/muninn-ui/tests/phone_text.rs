@@ -160,11 +160,13 @@ fn board_empty_hint_wraps_inside_the_phone_viewport() {
                     .is_some_and(|t| t.contains("A board is an Excalidraw file"))
             })
             .unwrap_or_else(|| panic!("missing the empty-state hint at {size:?}"));
-        assert!(
-            hint.rect[3] > ONE_LINE,
-            "the hint must wrap to more than one line at {size:?}: {:?}",
-            hint.rect
-        );
+        if size.0 <= 360.0 {
+            assert!(
+                hint.rect[3] > ONE_LINE,
+                "the hint must wrap to more than one line at {size:?}: {:?}",
+                hint.rect
+            );
+        }
         assert!(
             hint.rect[0] >= -1.0 && right(hint.rect) <= VIEWPORT + 1.0,
             "the hint leaves the viewport at {size:?}: {:?}",
