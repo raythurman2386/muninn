@@ -321,7 +321,7 @@ impl State {
     ) -> (String, HashMap<String, Image>) {
         self.collect_finished_pending();
         let mut pictures = HashMap::new();
-        let body_start = Frontmatter::parse(source).body_start();
+        let body_start = self.preview_body_start(source, current);
         let body = source.get(body_start..).unwrap_or_default();
         let refs = image_refs(body);
         if refs.is_empty() {
@@ -351,6 +351,17 @@ impl State {
         }
         out.push_str(&source[last..]);
         (out, pictures)
+    }
+
+    /// Body boundary of rewritten reader source. When `source` is the editor's
+    /// text after `Vault::preview_note`, use the boundary from the original
+    /// text: reparsing the rewritten Markdown can mistake a generated
+    /// `](<attachment:...)` destination for a YAML `key: value` line.
+    fn preview_body_start(&self, source: &str, current: usize) -> usize {
+        if source == self.vault.preview_note(&self.editor.text, current) {
+            return Frontmatter::parse(&self.editor.text).body_start();
+        }
+        Frontmatter::parse(source).body_start()
     }
 
     /// Drop decoded and failed images. A vault switch or reload reuses note
@@ -478,6 +489,7 @@ enum Load {
 mod tests {
     use muninn_core::testing::TempVault;
 
+    use super::image_refs;
     use crate::State;
 
     #[test]
@@ -513,6 +525,23 @@ mod tests {
         assert!(state.image_pending.borrow().is_empty());
         assert!(state.image_failed.borrow().is_empty());
         assert!(state.image_ready.borrow().is_empty());
+    }
+
+    #[test]
+    fn rewritten_thematic_break_keeps_its_body_boundary() {
+        let source = "---\n![[body.png]]\n---\n";
+        let vault = TempVault::new(&[("Home.md", source)]);
+        let home = vault.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = State::with_state_home(vault.path().to_path_buf(), home);
+        let id = state.vault.resolve("Home").expect("Home");
+        state.editor = rune::TextEdit::new(source);
+        let rewritten = state.vault.preview_note(&state.editor.text, id);
+        let body_start = state.preview_body_start(&rewritten, id);
+        assert_eq!(body_start, 0, "a thematic break is not frontmatter");
+        let refs = image_refs(&rewritten[body_start..]);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].src, "attachment:body.png");
     }
 }
 
