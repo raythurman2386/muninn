@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use muninn_core::{Vault, is_inline_image};
+use muninn_core::{Frontmatter, Vault, is_inline_image};
 use muninn_i18n::{Key, t};
 use rune::{Image, ImageCache, ImageLimits};
 
@@ -312,7 +312,8 @@ impl State {
     }
 
     /// Reader source with unresolved images replaced by placeholders, plus the
-    /// pictures that are ready to draw.
+    /// pictures that are ready to draw. Leading frontmatter is metadata and is
+    /// kept verbatim: its image references are never decoded or replaced.
     pub fn prepare_preview_images(
         &self,
         source: &str,
@@ -320,28 +321,33 @@ impl State {
     ) -> (String, HashMap<String, Image>) {
         self.collect_finished_pending();
         let mut pictures = HashMap::new();
-        let refs = image_refs(source);
+        let body_start = Frontmatter::parse(source).body_start();
+        let body = source.get(body_start..).unwrap_or_default();
+        let refs = image_refs(body);
         if refs.is_empty() {
             return (source.to_owned(), pictures);
         }
         let mut out = String::with_capacity(source.len());
-        let mut last = 0;
+        out.push_str(&source[..body_start]);
+        let mut last = body_start;
         for image in refs {
-            out.push_str(&source[last..image.start]);
+            let start = body_start + image.start;
+            let end = body_start + image.end;
+            out.push_str(&source[last..start]);
             let name = file_name(&image.src, &image.alt);
             match self.load_preview_image(current, &image.src) {
                 Load::Ready(picture) => {
                     pictures.insert(image.src.clone(), picture);
-                    out.push_str(&source[image.start..image.end]);
+                    out.push_str(&source[start..end]);
                 }
                 Load::Pending => {
-                    out.push_str(&source[image.start..image.end]);
+                    out.push_str(&source[start..end]);
                 }
                 Load::Missing => out.push_str(&image_placeholder(&name, false)),
                 Load::Broken => out.push_str(&image_placeholder(&name, true)),
-                Load::Skip => out.push_str(&source[image.start..image.end]),
+                Load::Skip => out.push_str(&source[start..end]),
             }
-            last = image.end;
+            last = end;
         }
         out.push_str(&source[last..]);
         (out, pictures)
@@ -489,6 +495,24 @@ mod tests {
         assert!(state.image_failed.borrow().is_empty());
         assert!(state.image_ready.borrow().is_empty());
         assert!(state.image_pending.borrow().is_empty());
+    }
+
+    #[test]
+    fn frontmatter_image_references_are_never_decoded() {
+        let source = "---\ncover: \"![[pic.png]]\"\n---\n\nBody.\n";
+        let vault = TempVault::new(&[("Home.md", source)]);
+        std::fs::write(vault.path().join("pic.png"), b"not an image").expect("pic");
+        let home = vault.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let state = State::with_state_home(vault.path().to_path_buf(), home);
+        let id = state.vault.resolve("Home").expect("Home");
+        let rewritten = state.vault.preview_note(&state.vault.note(id).source, id);
+        let (out, pictures) = state.prepare_preview_images(&rewritten, id);
+        assert_eq!(out, source);
+        assert!(pictures.is_empty());
+        assert!(state.image_pending.borrow().is_empty());
+        assert!(state.image_failed.borrow().is_empty());
+        assert!(state.image_ready.borrow().is_empty());
     }
 }
 

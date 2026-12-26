@@ -154,3 +154,31 @@ fn image_syntax_in_code_is_not_replaced() {
     assert!(source.contains("![fenced](missing.png)"), "{source}");
     assert!(!source.contains("Missing image"), "{source}");
 }
+
+#[test]
+fn frontmatter_images_are_not_loaded_or_replaced() {
+    let missing = "---\ncover: \"![[gone.png]]\"\n---\n\nBody.\n";
+    let vault = TempVault::new(&[("Home.md", missing)]);
+    let s = state(&vault);
+    let id = s.selected.expect("note");
+    let rewritten = s.vault.preview_note(&s.editor.text, id);
+    let (out, pictures) = s.prepare_preview_images(&rewritten, id);
+    assert_eq!(
+        (rewritten.as_str(), out.as_str(), pictures.is_empty()),
+        (missing, missing, true)
+    );
+    assert!(!out.contains(&image_placeholder("gone.png", false)));
+
+    let source = "---\ncover: \"![[front.png]]\"\n---\n\n![[body.png]]\n";
+    let vault = TempVault::new(&[("Home.md", source)]);
+    std::fs::write(vault.path().join("front.png"), png(8, 4)).expect("front");
+    std::fs::write(vault.path().join("body.png"), png(6, 3)).expect("body");
+    let mut state = state(&vault);
+    wait_until(&mut state, |_, pictures| pictures == 1);
+    let id = state.selected.expect("note");
+    let rewritten = state.vault.preview_note(&state.editor.text, id);
+    let (out, pictures) = state.prepare_preview_images(&rewritten, id);
+    assert!(pictures.contains_key("attachment:body.png"), "{out}");
+    assert!(!pictures.contains_key("attachment:front.png"), "{out}");
+    assert!(out.starts_with("---\ncover: \"![[front.png]]\"\n---\n"));
+}

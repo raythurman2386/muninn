@@ -92,49 +92,64 @@ impl Vault {
     /// DES-02: the reader source. Image embeds (`![[pic.png]]`) become Markdown
     /// images the reader draws inline. Other attachment embeds become a
     /// filename-and-size placeholder before the ordinary wikilink rewrite runs.
+    /// Leading frontmatter is metadata and is preserved byte-for-byte.
     #[must_use]
     pub fn preview_with_attachments(&self, source: &str, current: usize) -> String {
-        let source = self.rewrite_attachments(source, current);
-        self.preview(&source, current)
+        let body_start = Frontmatter::parse(source).body_start();
+        let prefix = &source[..body_start];
+        let body = source.get(body_start..).unwrap_or_default();
+        let body = self.rewrite_body(body, current);
+        if prefix.is_empty() {
+            return body;
+        }
+        let mut out = String::with_capacity(prefix.len() + body.len());
+        out.push_str(prefix);
+        out.push_str(&body);
+        out
     }
 
     /// #294: the note reader's source. Attachments become placeholders and
     /// wikilinks become note links first; body `#tags` then become ordinary
-    /// Markdown links with a `tag:` destination. Frontmatter is deliberately
-    /// never scanned: its `tags:`/`tag:` values are metadata, not body links.
-    /// The rewrite runs on the exact source the reader draws, so heading block
-    /// keys computed from it stay in step with `State::goto_heading` (EDT-04).
+    /// Markdown links with a `tag:` destination. Frontmatter is metadata, not
+    /// Markdown body: its prefix is preserved byte-for-byte and never scanned
+    /// for links, embeds or tags. The rewritten source keeps frontmatter so
+    /// heading block keys computed from it stay in step with
+    /// `State::goto_heading` (EDT-04).
     #[must_use]
     pub fn preview_note(&self, source: &str, current: usize) -> String {
-        let source = self.preview_with_attachments(source, current);
-        let front = Frontmatter::parse(&source);
-        let body_start = front.body_start();
+        let body_start = Frontmatter::parse(source).body_start();
+        let prefix = &source[..body_start];
         let body = source.get(body_start..).unwrap_or_default();
+        let body = self.rewrite_body(body, current);
         // A byte-order mark is a boundary, not part of the first word (the
         // scanner mirrors `note_tags`); shift token offsets past it.
-        let (body, base) = match body.strip_prefix('\u{feff}') {
-            Some(body) => (body, body_start + '\u{feff}'.len_utf8()),
-            None => (body, body_start),
+        let (scan_body, base) = match body.strip_prefix('\u{feff}') {
+            Some(scan_body) => (scan_body, '\u{feff}'.len_utf8()),
+            None => (body.as_str(), 0),
         };
-        let tags = crate::kanban::scan_tags(body);
+        let tags = crate::kanban::scan_tags(scan_body);
         if tags.is_empty() {
-            return source;
+            let mut out = String::with_capacity(prefix.len() + body.len());
+            out.push_str(prefix);
+            out.push_str(&body);
+            return out;
         }
-        let mut out = String::with_capacity(source.len() + tags.len() * 24);
+        let mut out = String::with_capacity(prefix.len() + body.len() + tags.len() * 24);
+        out.push_str(prefix);
         let mut last = 0;
         for token in tags {
             let start = base + token.start;
             let end = base + token.end;
-            out.push_str(&source[last..start]);
+            out.push_str(&body[last..start]);
             out.push('[');
             // The visible label keeps the `#` as the author wrote it.
-            escape_label(&source[start..end], &mut out);
+            escape_label(&body[start..end], &mut out);
             out.push_str("](<tag:");
             escape_dest(&token.tag, &mut out);
             out.push_str(">)");
             last = end;
         }
-        out.push_str(&source[last..]);
+        out.push_str(&body[last..]);
         out
     }
 
@@ -216,6 +231,14 @@ impl Vault {
             }
         }
         candidates.into_iter().find(|path| self.store.is_file(path))
+    }
+
+    /// Rewrite one Markdown body: attachment embeds first, then wikilinks.
+    /// Callers hand this only the region after frontmatter so metadata values
+    /// never become Markdown links or images.
+    fn rewrite_body(&self, body: &str, current: usize) -> String {
+        let body = self.rewrite_attachments(body, current);
+        self.preview(&body, current)
     }
 
     /// Replace every `![[attachment]]` span with a visible placeholder, leaving
@@ -594,5 +617,54 @@ mod preview_note_tests {
         let out = v.preview_with_attachments(card, home);
         assert!(out.contains("#release"), "{out}");
         assert!(!out.contains("tag:release"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod preview_boundary_tests {
+    use crate::testing::TempVault;
+    use crate::{Frontmatter, Vault};
+
+    fn load(files: &[(&str, &str)]) -> (TempVault, Vault, usize) {
+        let tmp = TempVault::new(files);
+        let v = tmp.load();
+        let home = v.resolve("Home").unwrap();
+        (tmp, v, home)
+    }
+
+    #[test]
+    fn preview_note_preserves_frontmatter_and_rewrites_only_body() {
+        let source = "---\nrelated: \"[[Target]]\"\ncover: \"![[gone.png]]\"\ntags: [secret, #meta]\n---\n\nBody [[Target]] and ![[body.png]] with #bodytag\n";
+        let (_tmp, v, home) = load(&[("Home.md", source), ("Target.md", "# Target\n")]);
+        let out = v.preview_note(&v.note(home).source, home);
+        let prefix = &source[..Frontmatter::parse(source).body_start()];
+        assert!(out.starts_with(prefix), "frontmatter was mutated: {out}");
+        assert!(
+            ["note:", "attachment:", "tag:"]
+                .iter()
+                .all(|s| !out[..prefix.len()].contains(s)),
+            "{out}"
+        );
+        assert_eq!(
+            &out[prefix.len()..],
+            "\nBody [Target](<note:Target>) and ![body.png](<attachment:body.png>) with [#bodytag](<tag:bodytag>)\n"
+        );
+        let metadata = "---\ncover: \"![[gone.png]]\"\nrelated: \"[[Target]]\"\n---\n\nPlain.\n";
+        assert_eq!(v.preview_note(metadata, home), metadata);
+        assert_eq!(v.preview_with_attachments(metadata, home), metadata);
+    }
+
+    #[test]
+    fn bom_and_thematic_break_bodies_still_rewrite_tags() {
+        let (_tmp, v, home) = load(&[("Home.md", "")]);
+        for (source, expected) in [
+            ("\u{feff}#BomTag\n", "\u{feff}[#BomTag](<tag:BomTag>)\n"),
+            (
+                "---\nfirst #one\n---\n\n#BodyTag\n",
+                "---\nfirst [#one](<tag:one>)\n---\n\n[#BodyTag](<tag:BodyTag>)\n",
+            ),
+        ] {
+            assert_eq!(v.preview_note(source, home), expected, "{source}");
+        }
     }
 }
