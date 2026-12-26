@@ -4,12 +4,14 @@
 //! from the YAML block at the top of a note (a board's `kanban-plugin`, a
 //! note's `tags`, a linked note's metadata). Muninn has no YAML dependency,
 //! so this reader understands only the flat shape both Obsidian and people
-//! write: `key: value`, quoted values, `- item` lists, `[a, b]` flow lists,
-//! comments, CRLF and a leading byte-order mark.
+//! write: `key: value` (including an empty value), quoted values with standard
+//! double-quoted escapes, `|` / `>` block scalars, `- item` lists, `[a, b]`
+//! flow lists, comments, CRLF and a leading byte-order mark.
 //!
 //! Anything nested (an indented `key:`, a map inside a list) is ignored; it is
-//! not rewritten and no caller writes through this reader. The reader keeps
-//! the byte offset where the block ends so a body scanner can skip it.
+//! not rewritten and no caller writes through this reader. Unsupported YAML
+//! shapes keep their raw text rather than being silently mangled. The reader
+//! keeps the byte offset where the block ends so a body scanner can skip it.
 
 /// One frontmatter value, as far as the flat shape goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,25 +45,23 @@ impl Frontmatter {
         if first.trim_end() != "---" {
             return Self::default();
         }
-        let mut at = start + used;
-        let mut entries: Vec<(String, Option<FrontmatterValue>)> = Vec::new();
+        let lines = collect_lines(source, start + used);
+        let mut entries = Vec::new();
         // A leading `---` is also a thematic break. The block is frontmatter
         // only when at least one line reads as `key: value`; otherwise the
         // whole file is body (section 7's the-break case).
         let mut saw_key = false;
-        while let Some((body, used)) = next_line(source, at) {
-            at += used;
-            let line = body;
+        let mut index = 0;
+        while let Some(&(line, end)) = lines.get(index) {
+            index += 1;
             if line.trim_end() == "---" || line.trim_end() == "..." {
-                if !saw_key {
-                    return Self::default();
-                }
-                return Self {
-                    entries: entries
-                        .into_iter()
-                        .filter_map(|(key, value)| value.map(|value| (key, value)))
-                        .collect(),
-                    body_start: at,
+                return if saw_key {
+                    Self {
+                        entries: finish_entries(entries),
+                        body_start: end,
+                    }
+                } else {
+                    Self::default()
                 };
             }
             if line.trim().is_empty() || line.trim_start().starts_with('#') {
@@ -78,20 +78,21 @@ impl Frontmatter {
                 // A nested map or other indented line: flat reading ignores it.
                 continue;
             }
-            let Some(colon) = line.find(':') else {
+            let Some((key, raw)) = key_value(line) else {
                 continue;
             };
-            // `foo:: bar` is an inline field, not `foo: : bar` frontmatter.
-            if line.as_bytes().get(colon + 1) == Some(&b':') {
-                continue;
-            }
-            let key = line[..colon].trim();
-            if key.is_empty() || key.contains(char::is_whitespace) {
-                continue;
-            }
             saw_key = true;
-            let raw = line[colon + 1..].trim();
-            let value = (!raw.is_empty()).then(|| parse_value(raw));
+            let value = match block_scalar_header(raw) {
+                Some(header) => {
+                    let content = block_scalar_content(&lines, &mut index, header.indent);
+                    Some(FrontmatterValue::Text(block_scalar(
+                        &content,
+                        header.style,
+                        header.chomp,
+                    )))
+                }
+                None => (!raw.is_empty()).then(|| parse_value(raw)),
+            };
             entries.push((key.to_owned(), value));
         }
         // An unterminated block is ordinary text, like a line `---` that
@@ -165,6 +166,48 @@ fn next_line(source: &str, at: usize) -> Option<(&str, usize)> {
     }
 }
 
+/// Lines after the opening `---`, each paired with the byte offset just after
+/// its line ending, so a block scalar can consume continuations in place.
+fn collect_lines(source: &str, start: usize) -> Vec<(&str, usize)> {
+    let mut lines = Vec::new();
+    let mut at = start;
+    while let Some((body, used)) = next_line(source, at) {
+        lines.push((body, at + used));
+        at += used;
+    }
+    lines
+}
+
+/// Split a flat `key: value` line. `foo:: bar` is an inline field, not
+/// `foo: : bar` frontmatter.
+fn key_value(line: &str) -> Option<(&str, &str)> {
+    let colon = line.find(':')?;
+    if line.as_bytes().get(colon + 1) == Some(&b':') {
+        return None;
+    }
+    let key = line[..colon].trim();
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((key, line[colon + 1..].trim()))
+}
+
+/// A present key with nothing after `:` is still an entry, with an empty text
+/// value, so `owner:` and `owner: ""` agree.
+fn finish_entries(
+    entries: Vec<(String, Option<FrontmatterValue>)>,
+) -> Vec<(String, FrontmatterValue)> {
+    entries
+        .into_iter()
+        .map(|(key, value)| {
+            (
+                key,
+                value.unwrap_or_else(|| FrontmatterValue::Text(String::new())),
+            )
+        })
+        .collect()
+}
+
 fn add_list_item(entries: &mut [(String, Option<FrontmatterValue>)], item: &str) {
     let Some(item) = item.strip_prefix('-') else {
         return;
@@ -194,6 +237,147 @@ fn parse_value(raw: &str) -> FrontmatterValue {
         return FrontmatterValue::List(flow_items(inner));
     }
     FrontmatterValue::Text(unquote(raw))
+}
+
+#[derive(Clone, Copy)]
+enum BlockStyle {
+    Literal,
+    Folded,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chomp {
+    Clip,
+    Strip,
+    Keep,
+}
+
+#[derive(Clone, Copy)]
+struct BlockHeader {
+    style: BlockStyle,
+    chomp: Chomp,
+    /// Explicit indentation indicator (`1`..=`9`), when present.
+    indent: Option<usize>,
+}
+
+/// Recognise a YAML block scalar header: `|` or `>`, optionally followed by
+/// one indentation indicator (`1`..=`9`) and/or one chomping indicator
+/// (`-` or `+`) in either order, then a comment or end of line.
+fn block_scalar_header(raw: &str) -> Option<BlockHeader> {
+    let header = strip_comment(raw).trim();
+    let mut chars = header.chars();
+    let style = match chars.next()? {
+        '|' => BlockStyle::Literal,
+        '>' => BlockStyle::Folded,
+        _ => return None,
+    };
+    let mut chomp = Chomp::Clip;
+    let mut indent = None;
+    for c in chars {
+        match c {
+            '-' if chomp == Chomp::Clip => chomp = Chomp::Strip,
+            '+' if chomp == Chomp::Clip => chomp = Chomp::Keep,
+            '1'..='9' if indent.is_none() => indent = Some((c as u8 - b'0') as usize),
+            _ => return None,
+        }
+    }
+    Some(BlockHeader {
+        style,
+        chomp,
+        indent,
+    })
+}
+
+/// Consume the blank and indented lines belonging to a block scalar, removing
+/// the block indentation from each content line. A line indented less than the
+/// block ends it and is left for the outer loop.
+fn block_scalar_content(
+    lines: &[(&str, usize)],
+    index: &mut usize,
+    indent: Option<usize>,
+) -> Vec<String> {
+    let mut content = Vec::new();
+    let mut indent = indent;
+    while let Some(&(candidate, _)) = lines.get(*index) {
+        if candidate.trim().is_empty() {
+            content.push(String::new());
+        } else {
+            let width = leading_indent(candidate);
+            let block_indent = *indent.get_or_insert(width);
+            if width == 0 || width < block_indent {
+                break;
+            }
+            content.push(candidate[block_indent..].to_owned());
+        }
+        *index += 1;
+    }
+    content
+}
+
+fn leading_indent(line: &str) -> usize {
+    line.bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count()
+}
+
+/// Assemble a block scalar from its content lines with the block indentation
+/// already removed. `chomp` controls the trailing line breaks: clip keeps one,
+/// strip keeps none, keep preserves every blank line.
+fn block_scalar(content: &[String], style: BlockStyle, chomp: Chomp) -> String {
+    let last = content.iter().rposition(|line| !line.is_empty());
+    let (body, trailing_blanks) = match last {
+        Some(index) => (&content[..=index], content.len() - 1 - index),
+        None => (&[][..], content.len()),
+    };
+    let mut text = match style {
+        BlockStyle::Literal => body.join("\n"),
+        BlockStyle::Folded => fold_lines(body),
+    };
+    if body.is_empty() {
+        let mut out = String::new();
+        if chomp == Chomp::Keep {
+            for _ in 0..trailing_blanks {
+                out.push('\n');
+            }
+        }
+        return out;
+    }
+    match chomp {
+        Chomp::Strip => {}
+        Chomp::Clip => text.push('\n'),
+        Chomp::Keep => {
+            text.push('\n');
+            for _ in 0..trailing_blanks {
+                text.push('\n');
+            }
+        }
+    }
+    text
+}
+
+/// YAML folded scalar: a break between two ordinary lines folds to a space;
+/// an empty line contributes one newline; breaks next to a more-indented line
+/// stay as newlines.
+fn fold_lines(lines: &[String]) -> String {
+    let mut out = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        if index > 0 && !lines[index - 1].is_empty() {
+            let previous = &lines[index - 1];
+            out.push(
+                if leading_indent(previous) > 0 || leading_indent(line) > 0 {
+                    '\n'
+                } else {
+                    ' '
+                },
+            );
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 /// Split a flow list on commas that are not inside quotes.
@@ -267,6 +451,8 @@ fn strip_comment(raw: &str) -> &str {
     raw.trim_end()
 }
 
+/// Decode YAML double-quoted escapes; single-quoted `''` becomes `'`.
+/// Unsupported escapes keep their backslash and characters verbatim.
 fn unquote(raw: &str) -> String {
     let raw = raw.trim();
     let Some(first) = raw.chars().next() else {
@@ -280,18 +466,79 @@ fn unquote(raw: &str) -> String {
         return inner.replace("''", "'");
     }
     let mut out = String::with_capacity(inner.len());
-    let mut escaped = false;
-    for c in inner.chars() {
-        if escaped {
-            out.push(c);
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(esc) => push_escape(&mut out, &mut chars, esc),
+                None => out.push('\\'),
+            }
         } else {
             out.push(c);
         }
     }
     out
+}
+
+fn push_escape(out: &mut String, chars: &mut std::iter::Peekable<std::str::Chars<'_>>, esc: char) {
+    let simple = match esc {
+        '0' => Some('\0'),
+        'a' => Some('\x07'),
+        'b' => Some('\x08'),
+        't' => Some('\t'),
+        'n' => Some('\n'),
+        'v' => Some('\x0b'),
+        'f' => Some('\x0c'),
+        'r' => Some('\r'),
+        'e' => Some('\x1b'),
+        ' ' => Some(' '),
+        '"' => Some('"'),
+        '/' => Some('/'),
+        '\\' => Some('\\'),
+        'N' => Some('\u{0085}'),
+        '_' => Some('\u{00a0}'),
+        'L' => Some('\u{2028}'),
+        'P' => Some('\u{2029}'),
+        _ => None,
+    };
+    match simple {
+        Some(c) => out.push(c),
+        None => push_hex_escape(out, chars, esc),
+    }
+}
+
+fn push_hex_escape(
+    out: &mut String,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    esc: char,
+) {
+    let digits = match esc {
+        'x' => 2,
+        'u' => 4,
+        'U' => 8,
+        _ => {
+            out.push('\\');
+            out.push(esc);
+            return;
+        }
+    };
+    let hex: String = chars.clone().take(digits).collect();
+    if hex.len() != digits || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        out.push('\\');
+        out.push(esc);
+        return;
+    }
+    for _ in 0..digits {
+        chars.next();
+    }
+    match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+        Some(c) => out.push(c),
+        None => {
+            out.push('\\');
+            out.push(esc);
+            out.push_str(&hex);
+        }
+    }
 }
 
 fn parse_scalar(raw: &str) -> String {
@@ -301,6 +548,13 @@ fn parse_scalar(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scalar(source: &str, key: &str) -> String {
+        Frontmatter::parse(source)
+            .text(key)
+            .unwrap_or_else(|| panic!("missing key {key}"))
+            .to_owned()
+    }
 
     #[test]
     fn a_scalar_quoted_list_and_absent_key() {
@@ -388,5 +642,137 @@ mod tests {
         let open = "---\ntitle: x\nno close\n";
         assert!(Frontmatter::parse(open).is_empty());
         assert_eq!(Frontmatter::parse(open).body_start(), 0);
+    }
+
+    #[test]
+    fn empty_values_stay_in_entries_and_match_quoted_empty() {
+        let alone = Frontmatter::parse("---\nowner:\n---\n");
+        assert!(!alone.is_empty());
+        assert_eq!(alone.iter().count(), 1);
+        assert_eq!(alone.text("owner"), Some(""));
+        assert!(alone.get("absent").is_none());
+
+        let source = "---\nowner:\ntitle: \"\"\n---\nBody\n";
+        let front = Frontmatter::parse(source);
+        assert!(!front.is_empty());
+        assert_eq!(
+            front.get("owner"),
+            Some(&FrontmatterValue::Text(String::new()))
+        );
+        assert_eq!(front.text("owner"), Some(""));
+        assert_eq!(front.text("title"), Some(""));
+        assert_eq!(front.list("owner"), None, "an empty text is not a list");
+        assert_eq!(
+            front.iter().collect::<Vec<_>>(),
+            vec![
+                ("owner", &FrontmatterValue::Text(String::new())),
+                ("title", &FrontmatterValue::Text(String::new())),
+            ],
+            "file order is kept"
+        );
+        assert_eq!(&source[front.body_start()..], "Body\n");
+    }
+
+    #[test]
+    fn first_occurrence_wins_even_when_the_first_value_is_empty() {
+        let empty_first = Frontmatter::parse("---\nowner:\nowner: later\n---\n");
+        assert_eq!(empty_first.text("owner"), Some(""));
+        assert_eq!(
+            empty_first.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+            ["owner", "owner"],
+            "duplicates stay in file order; the first one wins for lookups"
+        );
+        assert_eq!(
+            Frontmatter::parse("---\nowner: first\nowner:\n---\n").text("owner"),
+            Some("first")
+        );
+    }
+
+    #[test]
+    fn an_empty_key_still_takes_following_list_items() {
+        let front = Frontmatter::parse("---\ntags:\n  - work\n  - home\n---\n");
+        assert_eq!(
+            front.list("tags"),
+            Some(&["work".to_owned(), "home".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn quoted_scalars_decode_escapes_and_keep_unsupported_ones() {
+        let cases = [
+            ("title: \"Line\\nBreak\"", "title", "Line\nBreak"),
+            ("path: \"C:\\temp\"", "path", "C:\temp"),
+            ("quotes: \"a\\\"b\\\\c\\/d\"", "quotes", "a\"b\\c/d"),
+            (
+                "controls: \"\\b\\f\\r\\t\\0\\a\\v\\e\"",
+                "controls",
+                "\x08\x0c\r\t\0\x07\x0b\x1b",
+            ),
+            ("unicode: \"\\u00e9\\U0001F600\\x41\"", "unicode", "é😀A"),
+            (
+                "specials: \"\\N\\_\\L\\P\\ \"",
+                "specials",
+                "\u{0085}\u{00a0}\u{2028}\u{2029} ",
+            ),
+            ("a: 'it''s'", "a", "it's"),
+            ("b: 'C:\\temp'", "b", r"C:\temp"),
+            ("c: ''", "c", ""),
+            (
+                "odd: \"\\q \\u12 \\U00110000 \\uD800\"",
+                "odd",
+                "\\q \\u12 \\U00110000 \\uD800",
+            ),
+            ("trailing: \"abc\\\"", "trailing", "abc\\"),
+        ];
+        for (line, key, expected) in cases {
+            assert_eq!(
+                scalar(&format!("---\n{line}\n---\n"), key),
+                expected,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_block_scalars_read_indented_lines_and_chomping() {
+        let cases = [
+            ("|\n  Line one\n  Line two\n", "Line one\nLine two\n"),
+            ("|-\n  Line one\n  Line two\n", "Line one\nLine two"),
+            ("|+\n  Line one\n\n", "Line one\n\n"),
+            (
+                "|2 # note\n  Line one\n  Line two\n",
+                "Line one\nLine two\n",
+            ),
+            ("|-\n  a\n    indented\n  b\n", "a\n  indented\nb"),
+            ("|foo\n  ignored\n", "|foo"),
+            ("\"|\"\n", "|"),
+        ];
+        for (yaml, expected) in cases {
+            let source = format!("---\ndescription: {yaml}---\nBody\n");
+            let front = Frontmatter::parse(&source);
+            assert_eq!(front.text("description"), Some(expected), "{yaml}");
+            assert_eq!(&source[front.body_start()..], "Body\n");
+        }
+        let crlf = "---\r\ndescription: |\r\n  Line one\r\nnext: value\r\n---\r\nBody\r\n";
+        let front = Frontmatter::parse(crlf);
+        assert_eq!(front.text("description"), Some("Line one\n"));
+        assert_eq!(front.text("next"), Some("value"));
+        assert_eq!(&crlf[front.body_start()..], "Body\r\n");
+        assert!(!front.is_empty());
+    }
+
+    #[test]
+    fn folded_block_scalars_fold_breaks_and_keep_blank_or_indented_lines() {
+        let cases = [
+            (">\n  Line one\n  Line two\n", "Line one Line two\n"),
+            (">-\n  Line one\n  Line two\n", "Line one Line two"),
+            (">+\n  one\n\n", "one\n\n"),
+            (">\n  a\n  b\n\n  c\n", "a b\nc\n"),
+            (">\n  a\n    indented\n  b\n", "a\n  indented\nb\n"),
+        ];
+        for (yaml, expected) in cases {
+            let source = format!("---\nsummary: {yaml}---\n");
+            assert_eq!(scalar(&source, "summary"), expected, "{yaml}");
+        }
     }
 }

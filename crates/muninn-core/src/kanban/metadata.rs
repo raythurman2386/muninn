@@ -467,8 +467,76 @@ mod tests {
         assert_eq!(entry(&entries, "status"), Some("In review"));
         assert_eq!(entry(&entries, "tags"), Some("work, home"));
         assert_eq!(entry(&entries, "flow"), Some("one, two, three"));
-        assert_eq!(entry(&entries, "nested"), None);
+        assert_eq!(
+            entry(&entries, "nested"),
+            Some(""),
+            "an empty key stays present"
+        );
         assert_eq!(entry(&entries, "inner"), None);
+    }
+
+    fn rows_for_agenda(
+        agenda: &str,
+        fields: &[(&str, bool)],
+        show_missing: bool,
+    ) -> Vec<MetadataRow> {
+        let tmp = TempVault::new(&[
+            ("Agenda.md", agenda),
+            (
+                "Board.md",
+                "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] see [[Agenda]]\n",
+            ),
+        ]);
+        let vault = tmp.load();
+        let board = vault.resolve("Board").expect("Board");
+        card_metadata(
+            &vault,
+            Some(board),
+            "see [[Agenda]]",
+            &settings(fields, show_missing),
+        )
+    }
+
+    #[test]
+    fn a_present_empty_key_is_blank_not_the_missing_marker() {
+        let entries = note_metadata("---\nowner:\n---\n");
+        assert_eq!(entry(&entries, "owner"), Some(""));
+        assert_eq!(
+            entry(&entries, "due"),
+            None,
+            "an absent key is still absent"
+        );
+
+        let rows = rows_for_agenda(
+            "---\nowner:\n---\n",
+            &[("owner", false), ("due", false)],
+            true,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].value.as_deref(),
+            Some(""),
+            "a present empty value is blank, not `—`"
+        );
+        assert_eq!(
+            rows[1].value, None,
+            "only the absent key asks for the missing marker"
+        );
+    }
+
+    #[test]
+    fn block_scalars_and_quoted_escapes_reach_card_metadata() {
+        let source = "---\ndescription: |\n  Line one\n  Line two\ntitle: \"Line\\nBreak\"\npath: \"C:\\temp\"\n---\n";
+        let entries = note_metadata(source);
+        assert_eq!(entry(&entries, "description"), Some("Line one\nLine two\n"));
+        assert_ne!(entry(&entries, "description"), Some("|"));
+        assert_eq!(entry(&entries, "title"), Some("Line\nBreak"));
+        assert_eq!(entry(&entries, "path"), Some("C:\temp"));
+
+        let rows = rows_for_agenda(source, &[("description", false), ("title", false)], false);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].value.as_deref(), Some("Line one\nLine two\n"));
+        assert_eq!(rows[1].value.as_deref(), Some("Line\nBreak"));
     }
 
     #[test]

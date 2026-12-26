@@ -4,6 +4,12 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Frontmatter empty values and scalars:** a present key with no value (`owner:`) now stays in the flat reader as empty text, matching `owner: ""`, so card metadata shows it as blank rather than the missing marker; double-quoted YAML escapes (`\n`, `\t`, `\uXXXX`, etc.) now decode instead of dropping backslashes, and `|` / `>` block scalars (with chomping/indent indicators) read their indented content as multi-line text. Unsupported YAML shapes keep their raw bytes, and the reader stays read-only (#559, #560).
+
 ## [0.22.0] - 2026-12-26
 
 ### Fixed

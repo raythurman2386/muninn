@@ -78,7 +78,7 @@ kanban-plugin: board
     file exactly as written, quotes and all, and switching views is display
     state: it never rewrites the frontmatter or any other byte.
 - **Other frontmatter.** Keys besides `kanban-plugin` may be present. They are passthrough and are kept byte for byte, including order, comments, quoting and blank lines.
-- **Reader.** Muninn reads frontmatter with its own minimal flat reader: `key: value` lines and simple `- item` lists. Anything more complex is passthrough.
+- **Reader.** Muninn reads frontmatter with its own minimal flat reader: `key: value` lines (a key with nothing after the colon stays present with an empty value), single- and double-quoted values with standard YAML escapes, `|` literal and `>` folded block scalars (with optional chomping/indent indicators), and simple `- item` lists. Anything more complex stays passthrough and keeps its raw text; no frontmatter is rewritten.
 - **Edge cases** that must still detect: a value quoted as `'board'` or `"board"`; CRLF line endings; a UTF-8 byte-order mark before the first `---`.
 
 ## 4. Lanes
@@ -265,7 +265,8 @@ without changing the file. Only an edit the user asks for writes a token.
   renders the value through the reader: a link works, a note embed becomes a
   link, and an attachment embed keeps the reader's filename placeholder;
   otherwise it is plain text. A missing note or key draws nothing, unless
-  `show-missing-metadata` asks for `key: —`. This is display-only: viewing,
+  `show-missing-metadata` asks for `key: —`; a key present with an empty value
+  draws `key: ` (blank), not the missing marker. This is display-only: viewing,
   scrolling or a dirty board never changes the card, the linked note or any
   other byte.
 
