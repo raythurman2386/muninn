@@ -304,8 +304,10 @@ fn block_scalar_content(
     let mut indent = indent;
     while let Some(&(candidate, _)) = lines.get(*index) {
         let spaces = candidate.bytes().take_while(|&b| b == b' ').count();
-        let blank = candidate.trim().is_empty();
-        let block_indent = indent.unwrap_or(spaces);
+        // A tab is content, not a blank line, and a column-0 key ends the
+        // block even before the indentation has been inferred.
+        let blank = candidate.bytes().all(|b| matches!(b, b' ' | b'\r'));
+        let block_indent = indent.unwrap_or(spaces.max(1));
         if !blank && spaces < block_indent {
             break;
         }
@@ -774,6 +776,20 @@ mod tests {
         assert_eq!(front.text("next"), Some("value"));
         assert_eq!(&crlf[front.body_start()..], "Body\r\n");
         assert!(!front.is_empty());
+    }
+
+    #[test]
+    fn a_tab_line_or_empty_gap_after_a_header_does_not_swallow_the_next_key() {
+        let source = "---\ndescription: |-\n  \t\nnext: value\n---\n";
+        let front = Frontmatter::parse(source);
+        assert_eq!(front.text("description"), Some("\t"));
+        assert_eq!(front.text("next"), Some("value"));
+        assert_eq!(&source[front.body_start()..], "");
+
+        let gap = "---\ndescription: |-\n\nnext: value\n---\n";
+        let front = Frontmatter::parse(gap);
+        assert_eq!(front.text("description"), Some(""));
+        assert_eq!(front.text("next"), Some("value"));
     }
 
     #[test]
