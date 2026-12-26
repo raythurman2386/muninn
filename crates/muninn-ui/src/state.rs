@@ -815,6 +815,14 @@ pub struct State {
     graph_cards_dirty: bool,
     /// The graph canvas's measured size, in points.
     pub canvas: [f32; 2],
+    /// The graph canvas and chrome rects as last drawn, in window points;
+    /// fitted framing keeps nodes inside the area those overlays leave free.
+    pub(crate) graph_canvas_rect: rune::Live<[f32; 4]>,
+    pub(crate) graph_controls_rect: rune::Live<[f32; 4]>,
+    pub(crate) graph_search_rect: rune::Live<[f32; 4]>,
+    pub(crate) graph_stats_rect: rune::Live<[f32; 4]>,
+    /// The chrome insets the last fit used, so poll refits when overlays change.
+    pub(crate) graph_fit_inset_applied: [f32; 4],
     /// The window's content size in points. `view` writes these from
     /// `Cx::window_size()` before building, so the compact breakpoint is
     /// correct on the first frame; a `Cell` keeps builders reading `&State`.
@@ -1514,6 +1522,11 @@ impl State {
             graph_isolate: false,
             graph_cards_dirty: false,
             canvas: [900.0, 620.0],
+            graph_canvas_rect: rune::Live::new([0.0; 4]),
+            graph_controls_rect: rune::Live::new([0.0; 4]),
+            graph_search_rect: rune::Live::new([0.0; 4]),
+            graph_stats_rect: rune::Live::new([0.0; 4]),
+            graph_fit_inset_applied: [0.0; 4],
             window_width: std::cell::Cell::new(1180.0),
             window_height: std::cell::Cell::new(780.0),
             system_text_scale: std::cell::Cell::new(1.0),
@@ -4731,16 +4744,69 @@ impl State {
         self.refit_with(true)
     }
 
+    /// Insets `[left, top, right, bottom]` covered by the graph's chrome:
+    /// top controls/search/stats and the bottom info card/hint. The top is
+    /// measured from the rects those elements last drew into their `Live`s, so
+    /// wrapped desktop controls and the phone's two rows are exact. The bottom
+    /// reserves the tallest info card across densities, keeping density a
+    /// chrome-spacing preference instead of moving the framed graph.
+    #[must_use]
+    pub fn graph_fit_insets(&self) -> [f32; 4] {
+        let canvas = self.graph_canvas_rect.get();
+        if canvas[2] <= 0.0 || canvas[3] <= 0.0 {
+            return [0.0; 4];
+        }
+        let canvas_right = canvas[0] + canvas[2];
+        let overlaps_x = |r: [f32; 4]| {
+            r[2] > 0.0 && r[3] > 0.0 && r[0] < canvas_right && r[0] + r[2] > canvas[0]
+        };
+        let mut top = 0.0_f32;
+        let mut consider_top = |r: [f32; 4]| {
+            if overlaps_x(r) {
+                top = top.max(r[1] + r[3] - canvas[1]);
+            }
+        };
+        consider_top(self.graph_controls_rect.get());
+        if self.compact() {
+            consider_top(self.graph_search_rect.get());
+        } else {
+            consider_top(self.graph_stats_rect.get());
+        }
+        let has_info = self.selected.is_some() || self.graph_tag_hover.is_some();
+        let text = self.system_text_scale.get().clamp(1.0, 2.0);
+        let bottom: f32 = if has_info {
+            if self.compact() {
+                156.0 + (text - 1.0) * 52.0
+            } else if self.touch_chrome() {
+                190.0 + (text - 1.0) * 100.0
+            } else {
+                164.0 + (text - 1.0) * 92.0
+            }
+        } else if self.compact() {
+            0.0
+        } else {
+            40.0
+        };
+        let max_inset = (canvas[3] - 40.0).max(0.0);
+        let top = top.clamp(0.0, max_inset);
+        let bottom = bottom.clamp(0.0, (max_inset - top).max(0.0));
+        [0.0, top, 0.0, bottom]
+    }
+
     fn refit_with(&mut self, smooth: bool) -> bool {
         let before = (self.cam.pan(), self.cam.zoom());
         let visible = self.visible_nodes();
-        if let Some(bounds) = self.graph.bounds(&visible)
-            && let Some(target) = GraphCamera::fitted_to(bounds, self.canvas)
-        {
-            if smooth {
-                self.ease_camera_to(target);
-            } else {
-                self.cam.fit(bounds, self.canvas);
+        let insets = self.graph_fit_insets();
+        self.graph_fit_inset_applied = insets;
+        if let Some(bounds) = self.graph.bounds(&visible) {
+            let target = GraphCamera::fitted_to_inset(bounds, self.canvas, insets)
+                .or_else(|| GraphCamera::fitted_to(bounds, self.canvas));
+            if let Some(target) = target {
+                if smooth {
+                    self.ease_camera_to(target);
+                } else {
+                    self.cam.set(target.pan(), target.zoom());
+                }
             }
         }
         self.needs_fit = false;
@@ -4887,10 +4953,13 @@ impl State {
         let Some(bounds) = self.graph.bounds(&visible) else {
             return;
         };
-        let Some(target) = GraphCamera::fitted_to(bounds, self.canvas) else {
-            return;
-        };
-        self.ease_camera_to(target);
+        let insets = self.graph_fit_insets();
+        self.graph_fit_inset_applied = insets;
+        let target = GraphCamera::fitted_to_inset(bounds, self.canvas, insets)
+            .or_else(|| GraphCamera::fitted_to(bounds, self.canvas));
+        if let Some(target) = target {
+            self.ease_camera_to(target);
+        }
     }
 
     /// Start a camera glide to `target`, or land it at once when motion is
@@ -4898,6 +4967,7 @@ impl State {
     /// navigation (a click, search reveal or scope button) stops auto-fit.
     fn glide_camera_to(&mut self, target: GraphCamera) {
         self.auto_fit = false;
+        self.needs_fit = false;
         self.smooth_fit = false;
         self.ease_camera_to(target);
     }
@@ -4981,6 +5051,7 @@ impl State {
 
     pub fn zoom_graph(&mut self, factor: f32) {
         self.auto_fit = false;
+        self.needs_fit = false;
         self.cam
             .zoom_at([self.canvas[0] / 2.0, self.canvas[1] / 2.0], factor);
     }
@@ -8436,6 +8507,7 @@ impl State {
         match drag.phase {
             Phase::Down => {
                 self.auto_fit = false;
+                self.needs_fit = false;
                 if let Some(node) = self.graph.node_mut_at(index) {
                     node.fixed = true;
                     node.vel = [0.0; 2];
@@ -8483,6 +8555,7 @@ impl State {
     pub fn drag_canvas(&mut self, drag: &Drag) {
         if drag.phase == Phase::Down {
             self.auto_fit = false;
+            self.needs_fit = false;
             self.pan_at_press = self.cam.pan();
         }
         let pan = if drag.cancelled() {

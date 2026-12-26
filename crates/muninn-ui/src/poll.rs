@@ -285,9 +285,6 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.advance_camera_glide() {
             changed = true;
         }
-        if s.camera_gliding() {
-            tx.wake_after(std::time::Duration::ZERO);
-        }
         // DES-03: `graph_step` honours `State::reduced_motion` (the same settle,
         // run in quiet batches with only its landing frame painted); pan, zoom
         // and the initial fit still work.
@@ -313,7 +310,11 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // A reduced-motion quiet settle is deferred: its intermediate positions
         // are never painted, so the first fit has to use the batch's landing
         // frame instead of the overlapping seed spiral.
-        if s.auto_fit && !s.graph_quiet_settling() && (moved || packed || s.needs_fit) {
+        let insets_changed = s.graph_fit_insets() != s.graph_fit_inset_applied;
+        if s.auto_fit
+            && !s.graph_quiet_settling()
+            && (moved || packed || s.needs_fit || insets_changed)
+        {
             let fit_changed = if s.smooth_fit {
                 s.refit_glide()
             } else {
@@ -322,6 +323,11 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             if fit_changed {
                 changed = true;
             }
+        }
+        // A glide can also start in the refit block above (an inset change
+        // while smooth_fit is on); wake for it after that block.
+        if s.camera_gliding() {
+            tx.wake_after(std::time::Duration::ZERO);
         }
     }
     // Rune merges this tx into the same frame as `on_key` (#2406): a snap

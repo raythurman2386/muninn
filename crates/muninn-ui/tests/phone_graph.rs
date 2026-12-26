@@ -12,8 +12,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
-use muninn_i18n::{Key, graph_stats_with_tags, t};
-use muninn_ui::{Density, Mode, Scope, Settings, State, on_key, poll, view};
+use muninn_graph::Camera as GraphCamera;
+use muninn_i18n::{Key, Lang, graph_stats_with_tags, t};
+use muninn_ui::{Density, LanguageChoice, Mode, Scope, Settings, State, on_key, poll, view};
 use rune::{Env, MagnifyEvent, Runtime};
 
 type GraphGeometry = ([f32; 4], Vec<(String, [f32; 4])>);
@@ -468,5 +469,221 @@ fn density_changes_graph_chrome_spacing_not_world_or_node_rects() {
             chrome[1].1, chrome[2].1,
             "comfortable and spacious info cards must differ at {size:?}"
         );
+    }
+}
+
+fn fit_runtime(size: (f32, f32), touch: bool, text_scale: f32) -> (TempVault, Runtime<State>) {
+    let (vault, mut rt) = runtime(size);
+    if touch {
+        rt.set_touch_controls(true);
+    }
+    if text_scale > 1.0 {
+        rt.set_system_text_scale(text_scale);
+    }
+    settle(&mut rt, 8);
+    rt.update(|s, _| {
+        let alpha = s.vault.resolve("Alpha").expect("Alpha");
+        s.selected = Some(alpha);
+    });
+    settle(&mut rt, 300);
+    (vault, rt)
+}
+
+fn assert_nodes_clear_of_chrome(
+    rt: &Runtime<State>,
+    size: (f32, f32),
+    touch: bool,
+    text_scale: f32,
+) {
+    let elements = rt.elements();
+    let nodes: Vec<(&str, [f32; 4])> = elements
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("graph-node-"))
+        })
+        .map(|e| (e.key.as_deref().unwrap(), e.rect))
+        .collect();
+    assert!(!nodes.is_empty(), "nodes drawn at {size:?}");
+
+    let mut chrome = vec![
+        ("scope-global", rect(rt, "scope-global")),
+        ("scope-local", rect(rt, "scope-local")),
+        ("graph-search-box", rect(rt, "graph-search-box")),
+        ("graph-fit", rect(rt, "graph-fit")),
+        ("graph-reset", rect(rt, "graph-reset")),
+        ("graph-isolate", rect(rt, "graph-isolate")),
+        ("graph-info", rect(rt, "graph-info")),
+    ];
+    for key in ["graph-stats", "graph-hint"] {
+        if let Some((r, _)) = rt.presented(key) {
+            chrome.push((key, r));
+        }
+    }
+    for (node_key, node_rect) in &nodes {
+        for (chrome_key, chrome_rect) in &chrome {
+            assert!(
+                !overlaps(*node_rect, *chrome_rect),
+                "{node_key} {node_rect:?} overlaps {chrome_key} {chrome_rect:?} at {size:?} touch={touch} scale={text_scale}"
+            );
+        }
+    }
+}
+
+/// #543: fitted framing keeps every drawn node clear of the top controls,
+/// stats/hint, and the info card/sheet across desktop, tablet and phone sizes.
+#[test]
+fn fitted_nodes_never_overlap_graph_chrome() {
+    for (size, touch) in [
+        ((1180.0, 780.0), false),
+        ((840.0, 640.0), false),
+        ((640.0, 480.0), false),
+        ((360.0, 780.0), false),
+        ((800.0, 1280.0), true),
+    ] {
+        let (_vault, rt) = fit_runtime(size, touch, 1.0);
+        assert_nodes_clear_of_chrome(&rt, size, touch, 1.0);
+    }
+}
+
+#[test]
+fn fitted_nodes_stay_clear_of_chrome_at_200_percent_text() {
+    for (size, touch) in [
+        ((840.0, 640.0), false),
+        ((360.0, 780.0), false),
+        ((800.0, 1280.0), true),
+    ] {
+        let (_vault, rt) = fit_runtime(size, touch, 2.0);
+        assert_nodes_clear_of_chrome(&rt, size, touch, 2.0);
+    }
+}
+
+/// #543: while auto-fit is active, hiding/showing the sidebar refits the graph
+/// to the new canvas; a manual camera is left untouched.
+#[test]
+fn sidebar_toggle_refits_while_auto_fit_and_keeps_manual_camera() {
+    let (_vault, mut rt) = fit_runtime((1180.0, 780.0), false, 1.0);
+    assert!(rt.state.auto_fit, "the initial fit is active");
+    let before_canvas = rt.state.canvas;
+    let before_cam = (rt.state.cam.pan(), rt.state.cam.zoom());
+
+    rt.update(|s, _| s.toggle_sidebar());
+    settle(&mut rt, 120);
+    assert!(rt.state.auto_fit, "a resize keeps auto-fit active");
+    assert!(
+        rt.state.canvas[0] > before_canvas[0] + 10.0,
+        "hiding the sidebar widens the canvas: {:?} -> {:?}",
+        before_canvas,
+        rt.state.canvas
+    );
+    assert_ne!(
+        (rt.state.cam.pan(), rt.state.cam.zoom()),
+        before_cam,
+        "auto-fit must reframe after the canvas resizes"
+    );
+
+    let visible = rt.state.visible_nodes();
+    let bounds = rt.state.graph.bounds(&visible).expect("visible bounds");
+    let cam = rt.state.cam.inner();
+    let tl = cam.screen([bounds[0], bounds[1]]);
+    let br = cam.screen([bounds[2], bounds[3]]);
+    let centre = [(tl[0] + br[0]) / 2.0, (tl[1] + br[1]) / 2.0];
+    let insets = rt.state.graph_fit_insets();
+    let canvas = rt.state.canvas;
+    let safe_centre = [
+        (insets[0] + canvas[0] - insets[2]) / 2.0,
+        (insets[1] + canvas[1] - insets[3]) / 2.0,
+    ];
+    assert!(
+        (centre[0] - safe_centre[0]).abs() < 1.5 && (centre[1] - safe_centre[1]).abs() < 1.5,
+        "the refitted bounds must centre in the new safe area: {centre:?} vs {safe_centre:?}"
+    );
+
+    // Once the camera is moved manually, resizing keeps that camera.
+    rt.update(|s, _| s.zoom_graph(1.05));
+    assert!(!rt.state.auto_fit);
+    settle(&mut rt, 4);
+    let manual = (rt.state.cam.pan(), rt.state.cam.zoom());
+    rt.update(|s, _| s.toggle_sidebar());
+    settle(&mut rt, 60);
+    assert!(!rt.state.auto_fit);
+    assert!(
+        (rt.state.cam.pan()[0] - manual.0[0]).abs() < 0.01
+            && (rt.state.cam.pan()[1] - manual.0[1]).abs() < 0.01
+            && (rt.state.cam.zoom() - manual.1).abs() < 0.001,
+        "a manual camera must win over resize refit: {:?} vs {:?}",
+        (rt.state.cam.pan(), rt.state.cam.zoom()),
+        manual
+    );
+
+    // A sidebar toggle followed immediately by a manual zoom must not let the
+    // queued fit land after the zoom.
+    let (_vault, mut rt) = fit_runtime((1180.0, 780.0), false, 1.0);
+    rt.update(|s, _| s.toggle_sidebar());
+    rt.update(|s, _| s.zoom_graph(1.05));
+    let zoomed = (rt.state.cam.pan(), rt.state.cam.zoom());
+    assert!(!rt.state.needs_fit, "manual zoom cancels the queued fit");
+    settle(&mut rt, 60);
+    assert!(
+        (rt.state.cam.pan()[0] - zoomed.0[0]).abs() < 0.01
+            && (rt.state.cam.pan()[1] - zoomed.0[1]).abs() < 0.01
+            && (rt.state.cam.zoom() - zoomed.1).abs() < 0.001,
+        "the manual zoom must survive the sidebar resize: {:?} vs {:?}",
+        (rt.state.cam.pan(), rt.state.cam.zoom()),
+        zoomed
+    );
+}
+
+#[test]
+fn fitted_nodes_stay_clear_of_spacious_touch_cards_in_shipped_languages() {
+    for lang in Lang::SHIPPED {
+        let (_vault, mut rt) = fit_runtime((800.0, 1280.0), true, 2.0);
+        rt.update(|s, _| {
+            s.set_ui_language(LanguageChoice::Language(*lang));
+            s.set_density(Density::Spacious);
+        });
+        settle(&mut rt, 60);
+        assert_nodes_clear_of_chrome(&rt, (800.0, 1280.0), true, 2.0);
+        let card = rect(&rt, "graph-info");
+        let canvas = rect(&rt, "graph-canvas");
+        let insets = rt.state.graph_fit_insets();
+        assert!(
+            card[1] + 1.0 >= bottom(canvas) - insets[3],
+            "the bottom inset {} must cover the {lang:?} card at {card:?} in canvas {canvas:?}",
+            insets[3]
+        );
+    }
+}
+
+#[test]
+fn changing_text_scale_refits_while_auto_fit() {
+    for size in [(360.0, 780.0), (800.0, 1280.0)] {
+        let touch = size.0 > 500.0;
+        let (_vault, mut rt) = fit_runtime(size, touch, 1.0);
+        let before = rt.state.graph_fit_insets();
+        rt.set_system_text_scale(2.0);
+        settle(&mut rt, 120);
+        assert!(rt.state.auto_fit);
+        let after = rt.state.graph_fit_insets();
+        assert_ne!(
+            before, after,
+            "text scale changes the reserved chrome at {size:?}"
+        );
+        let visible = rt.state.visible_nodes();
+        let bounds = rt.state.graph.bounds(&visible).expect("visible bounds");
+        let want = GraphCamera::fitted_to_inset(bounds, rt.state.canvas, after)
+            .or_else(|| GraphCamera::fitted_to(bounds, rt.state.canvas))
+            .expect("a usable viewport");
+        assert!(
+            (rt.state.cam.pan()[0] - want.pan()[0]).abs() < 1.0
+                && (rt.state.cam.pan()[1] - want.pan()[1]).abs() < 1.0
+                && (rt.state.cam.zoom() - want.zoom()).abs() < 0.01,
+            "auto-fit must apply the new text-scale inset at {size:?}: {:?} vs {:?}",
+            (rt.state.cam.pan(), rt.state.cam.zoom()),
+            (want.pan(), want.zoom())
+        );
+        assert_nodes_clear_of_chrome(&rt, size, touch, 2.0);
     }
 }

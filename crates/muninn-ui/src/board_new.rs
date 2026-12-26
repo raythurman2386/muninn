@@ -32,6 +32,9 @@ impl State {
         if !self.sidebar_shown() {
             self.release_sidebar_fields();
         }
+        if self.mode == Mode::Graph && self.auto_fit {
+            self.needs_fit = true;
+        }
     }
 
     /// Show the sidebar in the current mode if it is hidden. Cmd+K and the
