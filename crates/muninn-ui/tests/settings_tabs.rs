@@ -910,3 +910,184 @@ fn phone_vaults_tab_lists_folder_vaults_with_grant_state_and_actions() {
     }
     muninn_ui::saf_vaults::uninstall_for_tests();
 }
+
+fn has_outline(rt: &Runtime<State>, key: &str, color: Color) -> bool {
+    let rect = element(&rt.elements(), key).rect;
+    let scale = rt.window_scale();
+    let enc: fn(f32) -> f32 = if rune::theme::blends_srgb() {
+        rune::theme::srgb_encode
+    } else {
+        |v| v
+    };
+    let want = [enc(color.r), enc(color.g), enc(color.b), color.a];
+    let scaled = [
+        rect[0] * scale,
+        rect[1] * scale,
+        rect[2] * scale,
+        rect[3] * scale,
+    ];
+    rt.instances.iter().any(|instance| {
+        instance
+            .rect
+            .iter()
+            .zip(scaled.iter())
+            .all(|(a, b)| (a - b).abs() <= 0.5)
+            && instance
+                .border
+                .iter()
+                .zip(want.iter())
+                .all(|(a, b)| (a - b).abs() <= 0.002)
+            && instance.fill == [0.0; 4]
+    })
+}
+
+/// #539: Sync and Vaults text fields use the kit's boxed `TextInput` shell,
+/// keep their element keys, draw a non-transparent fill, and show the kit focus
+/// ring while focused on desktop.
+#[test]
+fn settings_text_fields_are_boxed_and_focus_ringed() {
+    let mut f = fixture("inputs-desktop");
+    let kit = resolve_kit(&f.rt.state, true);
+    open_settings(&mut f.rt);
+
+    let elements = f.rt.elements();
+    let path = element(&elements, "vault-path");
+    assert_eq!(path.role, "textbox");
+    assert_ne!(path.fill, Color::TRANSPARENT);
+    assert_eq!(path.fill, kit.c.bg_base);
+    assert!(
+        (path.rect[3] - 28.0).abs() <= 1.0,
+        "desktop vault path height: {:?}",
+        path.rect
+    );
+    assert!(drawn_text(&f.rt, "Vault folder path"));
+
+    click(&mut f.rt, "vault-path");
+    assert!(f.rt.state.vault_field.focused);
+    assert!(
+        has_outline(&f.rt, "vault-path", kit.c.border_focus),
+        "the focused vault path draws the kit outline"
+    );
+
+    click(&mut f.rt, "settings-tabs/segment4");
+    f.rt.update(|s, _| s.set_sync_provider(0));
+    frames(&mut f.rt, 4);
+    for key in [
+        "sync-field-github-owner",
+        "sync-field-repository",
+        "sync-field-branch",
+        "sync-field-prefix",
+        "sync-field-github-client-id",
+    ] {
+        let elements = f.rt.elements();
+        let field = element(&elements, key);
+        assert_eq!(field.role, "textbox", "{key}");
+        assert_eq!(field.fill, kit.c.bg_base, "{key}");
+        assert!(
+            (field.rect[3] - 28.0).abs() <= 1.0,
+            "{key} desktop height: {:?}",
+            field.rect
+        );
+    }
+    click(&mut f.rt, "sync-field-github-owner");
+    assert!(f.rt.state.sync_ui.github_owner.focused);
+    assert!(
+        has_outline(&f.rt, "sync-field-github-owner", kit.c.border_focus),
+        "the focused Sync field draws the kit outline"
+    );
+}
+
+/// #539: the Vaults tab now uses `touch_kit`, so its app-private name field
+/// takes the 48 pt touch field floor; desktop touch tablets also get 48 pt
+/// fields in Vaults and Sync.
+#[test]
+fn settings_fields_take_touch_metrics_on_touch_layouts() {
+    let mut f = phone_fixture_at("inputs-touch", (360.0, 780.0));
+    open_settings_screen(&mut f.rt);
+    let kit = resolve_kit(&f.rt.state, true);
+    {
+        let elements = f.rt.elements();
+        let field = element(&elements, "app-vault-name");
+        assert_eq!(field.role, "textbox");
+        assert_eq!(field.fill, kit.c.bg_base);
+        assert!(
+            (field.rect[3] - 48.0).abs() <= 1.0,
+            "phone app-private name field height: {:?}",
+            field.rect
+        );
+    }
+    assert!(drawn_text(&f.rt, "New vault name"));
+    click(&mut f.rt, "app-vault-name");
+    assert!(f.rt.state.vault_field.focused);
+    assert!(has_outline(&f.rt, "app-vault-name", kit.c.border_focus));
+
+    let mut d = fixture("inputs-touch-tablet");
+    d.rt.set_touch_controls(true);
+    frames(&mut d.rt, 8);
+    open_settings(&mut d.rt);
+    {
+        let elements = d.rt.elements();
+        let path = element(&elements, "vault-path");
+        assert!(
+            (path.rect[3] - 48.0).abs() <= 1.0,
+            "tablet touch vault path height: {:?}",
+            path.rect
+        );
+    }
+    // Switch by state so a mouse click doesn't drop the touch posture.
+    d.rt.update(|s, _| {
+        s.set_settings_tab(SettingsTab::Sync);
+        s.set_sync_provider(0);
+    });
+    frames(&mut d.rt, 4);
+    let elements = d.rt.elements();
+    let sync = element(&elements, "sync-field-github-owner");
+    assert!(
+        (sync.rect[3] - 48.0).abs() <= 1.0,
+        "tablet touch Sync field height: {:?}",
+        sync.rect
+    );
+}
+
+/// #539: the Editor's insert date/time fields draw their labels visibly above
+/// the boxed inputs, not only as accessibility-only names.
+#[test]
+fn insert_date_fields_have_visible_labels_above_them() {
+    let mut f = fixture("insert-date-labels");
+    open_settings(&mut f.rt);
+    click(&mut f.rt, "settings-tabs/segment1");
+
+    for (label_key, field_key, label) in [
+        (
+            "settings-insert-date-format-label",
+            "settings-insert-date-format",
+            "Date format",
+        ),
+        (
+            "settings-insert-time-format-label",
+            "settings-insert-time-format",
+            "Time format",
+        ),
+        (
+            "settings-insert-weekday-names-label",
+            "settings-insert-weekday-names",
+            "Weekday names",
+        ),
+        (
+            "settings-insert-month-names-label",
+            "settings-insert-month-names",
+            "Month names",
+        ),
+    ] {
+        let elements = f.rt.elements();
+        let label_el = element(&elements, label_key);
+        assert_eq!(label_el.text.as_deref(), Some(label), "{label_key}");
+        let field = element(&elements, field_key);
+        assert!(
+            label_el.rect[1] + label_el.rect[3] <= field.rect[1] + 0.5,
+            "{label_key} sits above {field_key}: label {:?}, field {:?}",
+            label_el.rect,
+            field.rect
+        );
+    }
+}

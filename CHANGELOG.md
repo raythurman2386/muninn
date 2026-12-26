@@ -8,6 +8,7 @@ All notable changes to Muninn are documented here. The format is based on
 
 ### Fixed
 
+- **Settings text fields:** Sync and Vaults now use the kit's boxed text inputs with consistent fill, padding, focus rings, and the 48 pt touch field height on touch layouts; the Editor's insert date/time fields now draw visible labels above their boxes, and the Vaults path card uses the same input treatment instead of a hand-rolled border (#539).
 - **macOS titlebar clearance:** full-size-content windows now reserve the 28 pt titlebar band above the sidebar and main column whenever Rune reports a nonzero titlebar inset, so the macOS traffic lights no longer overlap the Muninn logo/name or the hidden-sidebar topbar; full screen restores the edge-to-edge layout (#536).
 
 ## [0.21.0] - 2026-12-22

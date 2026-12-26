@@ -1516,16 +1516,15 @@ fn sync_field(
     col()
         .w_full()
         .gap(spaced_frame(2.0))
-        .child(text(t(label)).font(caption(k)).color(k.c.text_muted))
+        .child(settings_caption(k, None, t(label)))
         .child(
-            text_input(field, k.ty.ui_compact)
-                .key(sync_field_key(label))
+            TextInput::new(field)
                 .label(t(label))
-                .single_line()
-                .w_full()
-                .color(k.c.text_base)
-                .caret(k.c.text_accent, k.selection())
-                .on_edit(edit),
+                .width(None)
+                .on_edit(edit)
+                .build(k)
+                .key(sync_field_key(label))
+                .label(t(label)),
         )
 }
 
@@ -1892,6 +1891,10 @@ const fn vault_storage_copy(storage: VaultStorage) -> Option<(TextKey, TextKey)>
 /// host gets the app-private vault list and a name field, and web gets only
 /// the storage explanation it already had.
 fn settings_vaults_tab(s: &State, k: &Kit) -> El {
+    // #539: the Vaults tab's fields join the 48 pt touch floor on tablets,
+    // like Editor, Graph and Sync already do.
+    let kit = touch_kit(s, k);
+    let k = &kit;
     let mut tab = col()
         .key("settings-tab-vaults")
         .w_full()
@@ -2096,16 +2099,11 @@ fn app_private_vaults_section(s: &State, k: &Kit) -> El {
 /// host's parent, and the hint says so. Validation errors appear in the same
 /// place the desktop path card reports its own.
 fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
-    let touch = s.touch_chrome();
-    let mut name_input = text_input(&s.vault_field, k.ty.ui_compact)
-        .key("app-vault-name")
+    let name_input = TextInput::new(&s.vault_field)
         .label(t(TextKey::SettingsVaultsPrivateNewLabel))
-        .single_line()
-        .w_full()
-        .color(k.c.text_base)
-        .caret(k.c.text_accent, k.selection())
+        .width(None)
         .on_edit(|s: &mut State| &mut s.vault_field)
-        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+        .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
             if e.key == Key::Escape {
                 s.close_settings();
                 tx.blur();
@@ -2113,14 +2111,19 @@ fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
             }
             crate::shortcut(s, e, tx)
         })
-        .on_submit(|s: &mut State, _| s.submit_new_vault());
-    if touch {
-        name_input = name_input.h(48.0).align_y(Align::Center);
-    }
+        .on_submit(|s: &mut State, _| s.submit_new_vault())
+        .build(k)
+        .key("app-vault-name")
+        .label(t(TextKey::SettingsVaultsPrivateNewLabel));
     let mut panel = col()
         .key("settings-app-vault-new")
         .w_full()
         .gap(s.spaced(6.0))
+        .child(settings_caption(
+            k,
+            Some("app-vault-name-label"),
+            t(TextKey::SettingsVaultsPrivateNewLabel),
+        ))
         .child(name_input)
         .child(
             text(t(TextKey::SettingsVaultsPrivateNewHint))
@@ -2142,7 +2145,7 @@ fn app_private_new_vault_section(s: &State, k: &Kit) -> El {
     }
     panel = panel.child(
         pressable(k, "app-vault-create".to_owned())
-            .min_h(if touch { 48.0 } else { 0.0 })
+            .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
             .px(s.spaced(8.0))
             .py(s.spaced(3.0))
             .fill(k.c.layer_03)
@@ -2500,10 +2503,10 @@ fn settings_ocr_section(s: &State, k: &Kit) -> El {
             .w_full()
             .gap(spaced_frame(8.0))
             .child(switch)
-            .child(settings_caption(k, "settings-ocr-status", &status))
+            .child(settings_caption(k, Some("settings-ocr-status"), &status))
             .child(settings_caption(
                 k,
-                "settings-ocr-license",
+                Some("settings-ocr-license"),
                 t(TextKey::SettingsOcrLicense),
             ));
         if enabled && s.ocr_waiting_for_power() {
@@ -2542,63 +2545,80 @@ fn settings_ocr_section(s: &State, k: &Kit) -> El {
 /// #433: the Insert date/time formats and name lists. Each field persists as
 /// it is typed; an empty name list follows the app language and a blank
 /// format keeps the built-in one.
+fn insert_date_field(
+    k: &Kit,
+    key: &'static str,
+    label: TextKey,
+    placeholder: &str,
+    field: &rune::TextEdit,
+    edit: impl for<'a> Fn(&'a mut State) -> &'a mut rune::TextEdit + Clone + 'static,
+    set: fn(&mut State, &str),
+) -> El {
+    let change = edit.clone();
+    let input = TextInput::new(field)
+        .label(t(label))
+        .placeholder(placeholder)
+        .width(None)
+        .on_edit(edit)
+        .on_change(move |s: &mut State, _: &mut Tx| {
+            let text = change(s).text.clone();
+            set(s, &text);
+        })
+        .build(k)
+        .key(key)
+        .label(t(label));
+    col()
+        .w_full()
+        .gap(spaced_frame(2.0))
+        .child(settings_caption(k, Some(&format!("{key}-label")), t(label)))
+        .child(input)
+}
+
 fn insert_dates_section(s: &State, k: &Kit) -> El {
-    let date_format = TextInput::new(&s.insert_date_format_field)
-        .label(t(TextKey::SettingsEditorInsertDateFormatLabel))
-        .placeholder("YYYY-MM-DD")
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.insert_date_format_field)
-        .on_change(|s: &mut State, _| {
-            let text = s.insert_date_format_field.text.clone();
-            s.set_insert_date_format(&text);
-        })
-        .build(k)
-        .key("settings-insert-date-format");
-    let time_format = TextInput::new(&s.insert_time_format_field)
-        .label(t(TextKey::SettingsEditorInsertTimeFormatLabel))
-        .placeholder("HH:mm")
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.insert_time_format_field)
-        .on_change(|s: &mut State, _| {
-            let text = s.insert_time_format_field.text.clone();
-            s.set_insert_time_format(&text);
-        })
-        .build(k)
-        .key("settings-insert-time-format");
-    let weekdays = TextInput::new(&s.insert_weekday_names_field)
-        .label(t(TextKey::SettingsEditorWeekdayNamesLabel))
-        .placeholder(t(TextKey::SettingsEditorWeekdayNamesPlaceholder))
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.insert_weekday_names_field)
-        .on_change(|s: &mut State, _| {
-            let text = s.insert_weekday_names_field.text.clone();
-            s.set_insert_weekday_names(&text);
-        })
-        .build(k)
-        .key("settings-insert-weekday-names");
-    let months = TextInput::new(&s.insert_month_names_field)
-        .label(t(TextKey::SettingsEditorMonthNamesLabel))
-        .placeholder(t(TextKey::SettingsEditorMonthNamesPlaceholder))
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.insert_month_names_field)
-        .on_change(|s: &mut State, _| {
-            let text = s.insert_month_names_field.text.clone();
-            s.set_insert_month_names(&text);
-        })
-        .build(k)
-        .key("settings-insert-month-names");
     let help = |key: TextKey| text(t(key)).font(caption(k)).color(k.c.text_faint).wrap();
     col()
         .key("settings-insert-dates")
         .w_full()
         .gap(s.spaced(10.0))
-        .child(date_format)
+        .child(insert_date_field(
+            k,
+            "settings-insert-date-format",
+            TextKey::SettingsEditorInsertDateFormatLabel,
+            "YYYY-MM-DD",
+            &s.insert_date_format_field,
+            |s| &mut s.insert_date_format_field,
+            State::set_insert_date_format,
+        ))
         .child(help(TextKey::SettingsEditorInsertDateFormatHelp))
-        .child(time_format)
+        .child(insert_date_field(
+            k,
+            "settings-insert-time-format",
+            TextKey::SettingsEditorInsertTimeFormatLabel,
+            "HH:mm",
+            &s.insert_time_format_field,
+            |s| &mut s.insert_time_format_field,
+            State::set_insert_time_format,
+        ))
         .child(help(TextKey::SettingsEditorInsertTimeFormatHelp))
-        .child(weekdays)
+        .child(insert_date_field(
+            k,
+            "settings-insert-weekday-names",
+            TextKey::SettingsEditorWeekdayNamesLabel,
+            t(TextKey::SettingsEditorWeekdayNamesPlaceholder),
+            &s.insert_weekday_names_field,
+            |s| &mut s.insert_weekday_names_field,
+            State::set_insert_weekday_names,
+        ))
         .child(help(TextKey::SettingsEditorWeekdayNamesHelp))
-        .child(months)
+        .child(insert_date_field(
+            k,
+            "settings-insert-month-names",
+            TextKey::SettingsEditorMonthNamesLabel,
+            t(TextKey::SettingsEditorMonthNamesPlaceholder),
+            &s.insert_month_names_field,
+            |s| &mut s.insert_month_names_field,
+            State::set_insert_month_names,
+        ))
         .child(help(TextKey::SettingsEditorMonthNamesHelp))
 }
 
@@ -3057,11 +3077,11 @@ fn settings_tray_section(s: &State, k: &Kit) -> El {
             .w_full()
             .gap(spaced_frame(8.0))
             .child(switch)
-            .child(settings_caption(k, "settings-tray-status", &status))
+            .child(settings_caption(k, Some("settings-tray-status"), &status))
             .child(close)
             .child(settings_caption(
                 k,
-                "settings-close-to-tray-status",
+                Some("settings-close-to-tray-status"),
                 close_status,
             )),
     )
@@ -3117,7 +3137,7 @@ fn settings_startup_section(s: &State, k: &Kit) -> El {
     {
         panel = panel.child(login).child(settings_caption(
             k,
-            "settings-auto-start-status",
+            Some("settings-auto-start-status"),
             &login_status,
         ));
     }
@@ -3128,7 +3148,7 @@ fn settings_startup_section(s: &State, k: &Kit) -> El {
         None,
         panel.child(shortcut).child(settings_caption(
             k,
-            "settings-show-shortcut-status",
+            Some("settings-show-shortcut-status"),
             &shortcut_status,
         )),
     )
@@ -3160,17 +3180,24 @@ fn settings_updates_section(s: &State, k: &Kit) -> El {
             .w_full()
             .gap(spaced_frame(8.0))
             .child(switch)
-            .child(settings_caption(k, "settings-check-updates-status", status)),
+            .child(settings_caption(
+                k,
+                Some("settings-check-updates-status"),
+                status,
+            )),
     )
 }
 
-/// A muted caption under a switch.
-fn settings_caption(k: &Kit, key: &'static str, line: &str) -> El {
-    text(line.to_owned())
-        .key(key)
+/// A muted caption, optionally keyed, under a control or above a field.
+fn settings_caption(k: &Kit, key: Option<&str>, line: &str) -> El {
+    let caption = text(line.to_owned())
         .font(caption(k))
         .color(k.c.text_muted)
-        .wrap()
+        .wrap();
+    match key {
+        Some(key) => caption.key(key),
+        None => caption,
+    }
 }
 
 /// Graph tab: how the knowledge graph looks and moves.
@@ -3536,17 +3563,12 @@ fn web_sync_section(s: &State, k: &Kit) -> El {
 }
 
 fn vault_prompt_row(s: &State, k: &Kit) -> El {
-    let touch = s.touch_chrome();
-    let mut path_input = text_input(&s.vault_field, k.ty.ui_compact)
-        .key("vault-path")
+    let path_input = TextInput::new(&s.vault_field)
         .label(t(TextKey::SettingsVaultsPathLabel))
-        .single_line()
-        .w_full()
-        .color(k.c.text_base)
-        .caret(k.c.text_accent, k.selection())
-        .placeholder("~/notes", k.c.text_faint)
+        .placeholder("~/notes")
+        .width(None)
         .on_edit(|s: &mut State| &mut s.vault_field)
-        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+        .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
             if e.key == Key::Escape {
                 // Esc closes the Settings page even while the field
                 // owns typing.
@@ -3556,21 +3578,19 @@ fn vault_prompt_row(s: &State, k: &Kit) -> El {
             }
             crate::shortcut(s, e, tx)
         })
-        .on_submit(|s: &mut State, _| s.submit_vault_path());
-    if touch {
-        path_input = path_input.h(48.0).align_y(Align::Center);
-    }
+        .on_submit(|s: &mut State, _| s.submit_vault_path())
+        .build(k)
+        .key("vault-path")
+        .label(t(TextKey::SettingsVaultsPathLabel));
     col()
         .key("vault-prompt")
         .w_full()
         .gap(spaced_frame(4.0))
-        .px(spaced_frame(10.0))
-        .py(spaced_frame(8.0))
-        .radius(k.radius.md)
-        // Inset well inside the card, so the field reads as the card's input
-        // rather than a second card.
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_muted)
+        .child(settings_caption(
+            k,
+            Some("vault-path-label"),
+            t(TextKey::SettingsVaultsPathLabel),
+        ))
         .child(path_input)
         .child(
             text(t(TextKey::SettingsVaultsPathHint))
