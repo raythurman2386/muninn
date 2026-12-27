@@ -989,6 +989,16 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewCompletions => "Completions",
         Key::PreviewAttachments => "ATTACHMENTS",
         Key::PreviewAttachmentsNote => "Files stay outside the note index",
+        Key::PreviewPropertiesTitle => "PROPERTIES",
+        Key::PreviewPropertiesRawTitle => "RAW YAML",
+        Key::PreviewPropertiesToggle => "Toggle properties",
+        Key::SettingsPropertiesVisibilityTitle => "Note properties in Read mode",
+        Key::SettingsPropertiesVisibilityCaption => {
+            "Show leading frontmatter as a read-only section above the body. Note files are never modified."
+        }
+        Key::SettingsPropertiesVisible => "Properties",
+        Key::SettingsPropertiesHidden => "Hidden",
+        Key::SettingsPropertiesRaw => "Raw YAML",
         Key::PreviewOpen => "Open",
         Key::PreviewOpenBoard => "Open board",
         Key::PreviewMissingFile => "missing file",

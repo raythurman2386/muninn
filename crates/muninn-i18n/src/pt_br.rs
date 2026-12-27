@@ -1081,6 +1081,16 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewCompletions => "Autocompletar",
         Key::PreviewAttachments => "ANEXOS",
         Key::PreviewAttachmentsNote => "Os arquivos ficam fora do índice de notas",
+        Key::PreviewPropertiesTitle => "PROPRIEDADES",
+        Key::PreviewPropertiesRawTitle => "YAML BRUTO",
+        Key::PreviewPropertiesToggle => "Mostrar ou ocultar propriedades",
+        Key::SettingsPropertiesVisibilityTitle => "Propriedades da nota no modo Leitura",
+        Key::SettingsPropertiesVisibilityCaption => {
+            "Mostra o cabeçalho YAML como uma seção somente leitura acima do corpo. Os arquivos nunca são modificados."
+        }
+        Key::SettingsPropertiesVisible => "Propriedades",
+        Key::SettingsPropertiesHidden => "Oculto",
+        Key::SettingsPropertiesRaw => "YAML bruto",
         Key::PreviewOpen => "Abrir",
         Key::PreviewOpenBoard => "Abrir quadro",
         Key::PreviewMissingFile => "arquivo ausente",

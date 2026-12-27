@@ -1,9 +1,10 @@
 //! The window's chrome: vault sidebar, note title bar, editor, Markdown preview and links rail.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use rune::{
-    Align, Color, Cursor, Cx, Drag, El, Icon, Key, KeyEvent, LineCap, LinkPaint, LiveRegion,
+    Align, Color, Cursor, Cx, Drag, El, Icon, Image, Key, KeyEvent, LineCap, LinkPaint, LiveRegion,
     ScrollSpec, Shadow, Shape, Span, TextStyle, Transition, Tx, canvas, col, el, icon, row, spacer,
     text, text_input,
 };
@@ -13,14 +14,14 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons as ic;
 
-use muninn_core::{KanbanView, Vault, block_anchors, headings};
+use muninn_core::{Frontmatter, FrontmatterValue, KanbanView, Vault, block_anchors, headings};
 use muninn_i18n::{
     Key as TextKey, Lang, active_vault_label, autosave_help, broken_links, deleted, files_skipped,
-    focus_exit_help, focus_help, link_impact, more_edits, new_folder_in, new_note_in, note_links,
-    note_links_in_folder, note_tag_filter_summary, palette_kanban_folder, recovered_copies,
-    recovered_for, referrers, results, scan_ms, scan_progress, shortcut_failed, shortcut_on,
-    show_with_chord, sidebar_summary, status_counts, t, targets, theme_label, trash_empty,
-    trash_summary, version, welcome_vault_created,
+    filter_by_tag, focus_exit_help, focus_help, link_impact, more_edits, new_folder_in,
+    new_note_in, note_links, note_links_in_folder, note_tag_filter_summary, palette_kanban_folder,
+    recovered_copies, recovered_for, referrers, results, scan_ms, scan_progress, shortcut_failed,
+    shortcut_on, show_with_chord, sidebar_summary, status_counts, t, targets, theme_label,
+    trash_empty, trash_summary, version, welcome_vault_created,
 };
 // native: copy used only by the tray/login/update surfaces gated below.
 #[cfg(feature = "native")]
@@ -28,7 +29,7 @@ use muninn_i18n::{login_item_error, tray_error, update_available};
 
 use crate::accent::AccentChoice;
 use crate::saf_vaults::SafVaultState;
-use crate::settings::SafVault;
+use crate::settings::{PropertiesVisibility, SafVault};
 use crate::{
     BurnSpace, DeleteConfirm, Density, GraphEffectIntensity, GraphEffects, LanguageChoice,
     LockPromptKind, MenuTarget, Mode, PaletteItem, ReduceMotion, SettingsTab, State, ThemeMode,
@@ -2487,6 +2488,13 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
         .child(settings_section(
             s,
             k,
+            t(TextKey::SettingsPropertiesVisibilityTitle),
+            Some(t(TextKey::SettingsPropertiesVisibilityCaption)),
+            settings_properties_visibility(s, k),
+        ))
+        .child(settings_section(
+            s,
+            k,
             t(TextKey::SettingsEditorAutosaveTitle),
             Some(t(TextKey::SettingsEditorAutosaveCaption)),
             stepper,
@@ -2506,6 +2514,24 @@ fn settings_editor_tab(s: &State, k: &Kit) -> El {
             insert_dates_section(s, k),
         ))
         .child(settings_ocr_section(s, k))
+}
+
+/// Settings › Editor: how Read mode presents frontmatter (#561).
+fn settings_properties_visibility(s: &State, k: &Kit) -> El {
+    let labels: Vec<&str> = PropertiesVisibility::ALL
+        .iter()
+        .map(|mode| mode.label())
+        .collect();
+    SegmentedControl::new(&labels, Some(s.properties_visibility().index()))
+        .label(t(TextKey::SettingsPropertiesVisibilityTitle))
+        .fit()
+        .on_pick(|s: &mut State, index, _: &mut Tx| {
+            if let Some(visibility) = PropertiesVisibility::ALL.get(index) {
+                s.set_properties_visibility(*visibility);
+            }
+        })
+        .build(k)
+        .key("settings-properties-visibility")
 }
 
 /// Native OCR controls. The browser build never draws this section.
@@ -7698,6 +7724,21 @@ pub(crate) fn complete_list(
     list
 }
 
+/// The Read body's rewritten Markdown source and ready pictures (#556, #561).
+///
+/// Frontmatter is parsed from the original note and dropped before tag and
+/// image rewriting, so YAML never becomes Markdown body text and `Markdown::new`,
+/// `heading_keys` and `State::goto_heading` all share one body offset space.
+pub(crate) fn reader_preview_source(s: &State, id: usize) -> (String, HashMap<String, Image>) {
+    let front = Frontmatter::parse(&s.editor.text);
+    let body = s.editor.text.get(front.body_start()..).unwrap_or("");
+    // A byte-order mark is a boundary, not part of the first word; mirror the
+    // scanner in `Vault::preview_note`.
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
+    let rewritten = s.vault.preview_note(body, id);
+    s.prepare_preview_images(&rewritten, id)
+}
+
 fn preview(s: &State, k: &Kit) -> El {
     let Some(id) = s.selected else {
         return no_note(k);
@@ -7705,10 +7746,10 @@ fn preview(s: &State, k: &Kit) -> El {
     if s.editor.text.trim().is_empty() {
         return empty_page(k, t(TextKey::PreviewEmptyNote));
     }
-    // #294: tags become `tag:` links in Read; `goto_heading` computes its
-    // block keys from this same rewritten source (EDT-04).
-    let rewritten = s.vault.preview_note(&s.editor.text, id);
-    let (source, pictures) = s.prepare_preview_images(&rewritten, id);
+    let front = Frontmatter::parse(&s.editor.text);
+    // #294: body tags become `tag:` links in Read; #556: frontmatter is split
+    // off first, and `goto_heading` computes its keys from this same source.
+    let (source, pictures) = reader_preview_source(s, id);
     // EDT-04: top-level heading blocks get stable keys so a deep link can
     // scroll one into view. Offsets are computed against the preview source
     // (link rewriting changes byte lengths), matching `Markdown::block_keys`.
@@ -7773,10 +7814,464 @@ fn preview(s: &State, k: &Kit) -> El {
                     .max_w(744.0)
                     .px(s.spaced(if s.compact() { 16.0 } else { 52.0 }))
                     .py(s.spaced(36.0))
+                    .child(properties_block(s, &front, id, k))
                     .child(body)
                     .child(attachment_strip(s, id, k)),
             ),
         )
+}
+
+/// One read-only property row, from the original frontmatter in file order.
+struct PropertyRow {
+    key: String,
+    /// Every original line belonging to this entry, in order. Kept so an
+    /// unsupported shape can fall back to the complete original text.
+    raw_lines: Vec<String>,
+    value: PropertyValue,
+}
+
+/// A parsed flat value, or original YAML lines for shapes the flat parser
+/// cannot represent (nested maps, flow maps, block scalars).
+enum PropertyValue {
+    /// An empty scalar (`owner: ""`, or `key:` with no value): a blank row.
+    Empty,
+    Text(String),
+    List(Vec<String>),
+    Raw(String),
+}
+
+/// Original frontmatter lines between the `---` delimiters, without the
+/// delimiters. Mirrors `Frontmatter::parse`'s boundary rules so a thematic
+/// break (`---` with no `key: value` line) stays ordinary body text.
+fn raw_frontmatter_lines(source: &str) -> Option<Vec<&str>> {
+    let start = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let lines: Vec<&str> = source.get(start..)?.lines().collect();
+    if lines.first()?.trim_end() != "---" {
+        return None;
+    }
+    let close = lines[1..]
+        .iter()
+        .position(|line| matches!(line.trim_end(), "---" | "..."))?
+        + 1;
+    let inner = &lines[1..close];
+    let has_key = inner.iter().any(|line| {
+        let trimmed = line.trim();
+        !line.starts_with(' ')
+            && !line.starts_with('\t')
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with('-')
+            && line.find(':').is_some_and(|colon| {
+                line.as_bytes().get(colon + 1) != Some(&b':')
+                    && !line[..colon].trim().is_empty()
+                    && !line[..colon].trim().contains(char::is_whitespace)
+            })
+    });
+    has_key.then(|| inner.to_vec())
+}
+
+/// Append an original continuation line to `row`, switching to raw text when
+/// the flat parser cannot represent the shape. Every original line is kept, so
+/// a later fallback includes list items and block-scalar content too.
+fn raw_continuation(row: &mut PropertyRow, line: &str) {
+    row.raw_lines.push(line.to_owned());
+    let keep_list = matches!(&row.value, PropertyValue::List(_))
+        && line.trim_start().starts_with('-')
+        && !row.raw_lines[0].contains('[');
+    if !keep_list {
+        row.value = PropertyValue::Raw(row.raw_lines.join("\n"));
+    }
+}
+
+/// Build the Properties rows from the original frontmatter, using
+/// `Frontmatter::parse` for every flat value and falling back to the original
+/// lines for anything the flat parser ignored (#561).
+fn property_rows(source: &str, front: &Frontmatter) -> Vec<PropertyRow> {
+    let Some(lines) = raw_frontmatter_lines(source) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<PropertyRow> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in lines {
+        let trimmed = line.trim();
+        let in_raw = rows
+            .last()
+            .is_some_and(|row| matches!(row.value, PropertyValue::Raw(_)));
+        // Inside a raw block scalar, blank and `#` lines are value content;
+        // standalone comments between entries stay ignored.
+        if !in_raw && (trimmed.is_empty() || trimmed.starts_with('#')) {
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        let key_colon = (!indented && !trimmed.starts_with('-'))
+            .then(|| line.find(':'))
+            .flatten()
+            .filter(|&colon| {
+                line.as_bytes().get(colon + 1) != Some(&b':')
+                    && !line[..colon].trim().is_empty()
+                    && !line[..colon].trim().contains(char::is_whitespace)
+            });
+        let Some(colon) = key_colon else {
+            if let Some(last) = rows.last_mut() {
+                raw_continuation(last, line);
+            }
+            continue;
+        };
+        let key = line[..colon].trim().to_owned();
+        let raw_value = line[colon + 1..].trim();
+        // Flow maps, block scalars, anchors and tags are not flat values:
+        // show their original text instead of a misleading partial parse.
+        let unsupported = raw_value.starts_with(['{', '|', '>', '&', '*', '!', '@']);
+        let value = if unsupported || !seen.insert(key.clone()) {
+            PropertyValue::Raw(line.to_owned())
+        } else {
+            match front.get(&key) {
+                Some(FrontmatterValue::List(items)) => PropertyValue::List(items.clone()),
+                Some(FrontmatterValue::Text(text)) if text.is_empty() => PropertyValue::Empty,
+                Some(FrontmatterValue::Text(text)) => PropertyValue::Text(text.clone()),
+                None => PropertyValue::Raw(line.to_owned()),
+            }
+        };
+        rows.push(PropertyRow {
+            raw_lines: vec![line.to_owned()],
+            key,
+            value,
+        });
+    }
+    rows
+}
+
+/// Split a `tags`/`tag` scalar or list item into tag names (without `#`).
+fn split_tag_values(value: &str) -> Vec<String> {
+    value
+        .trim()
+        .trim_start_matches('#')
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|item| !item.is_empty())
+        .map(|item| item.trim_start_matches('#').to_owned())
+        .collect()
+}
+
+/// Resolve an inline `[[target|alias#heading]]` from a property value using
+/// the same `note:` / `missing:` destinations as `Vault::preview`.
+fn property_link_dest(s: &State, current: usize, inner: &str) -> (String, String) {
+    let (left, alias) = match inner.split_once('|') {
+        Some((left, alias)) => (left, Some(alias.trim()).filter(|a| !a.is_empty())),
+        None => (inner, None),
+    };
+    let (target, heading) = match left.split_once('#') {
+        Some((target, heading)) => (
+            target.trim(),
+            Some(heading.trim()).filter(|h| !h.is_empty()),
+        ),
+        None => (left.trim(), None),
+    };
+    let target = target
+        .strip_suffix(".md")
+        .or_else(|| target.strip_suffix(".MD"))
+        .unwrap_or(target);
+    let resolved = if target.is_empty() {
+        Some(current)
+    } else {
+        s.vault.resolve(target)
+    };
+    let dest = match resolved {
+        Some(id) => match heading {
+            Some(heading) => format!("note:{}#{heading}", s.vault.notes[id].stem()),
+            None => format!("note:{}", s.vault.notes[id].stem()),
+        },
+        None => format!("missing:{target}"),
+    };
+    let label = alias
+        .map(str::to_owned)
+        .or_else(|| heading.map(str::to_owned))
+        .unwrap_or_else(|| target.to_owned());
+    (dest, label)
+}
+
+/// A scalar property value as plain runs and clickable wikilink chips.
+fn property_text_parts(s: &State, k: &Kit, id: usize, row: usize, value: &str) -> Vec<El> {
+    let mut parts = Vec::new();
+    let mut last = 0;
+    let mut index = 0;
+    while let Some(open) = value[last..].find("[[") {
+        let start = last + open;
+        let Some(close) = value[start + 2..].find("]]") else {
+            break;
+        };
+        let end = start + 2 + close + 2;
+        if start > last {
+            parts.push(
+                text(value[last..start].to_owned())
+                    .key(format!("property-text-{row}-{index}"))
+                    .font(k.ty.ui_compact)
+                    .color(k.c.text_base)
+                    .wrap_anywhere(),
+            );
+            index += 1;
+        }
+        let (dest, label) = property_link_dest(s, id, &value[start + 2..end - 2]);
+        parts.push(
+            rune::row()
+                .key(format!("property-link-{row}-{index}"))
+                .min_w(0.0)
+                .shrink()
+                .radius(4.0)
+                .hover(k.c.hover)
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.text_accent)
+                .press_on_return()
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_link(&dest, tx))
+                .child(
+                    text(label)
+                        .font(k.ty.ui_compact)
+                        .color(k.c.text_accent)
+                        .wrap_anywhere(),
+                ),
+        );
+        index += 1;
+        last = end;
+    }
+    if last < value.len() {
+        parts.push(
+            text(value[last..].to_owned())
+                .key(format!("property-text-{row}-{index}"))
+                .font(k.ty.ui_compact)
+                .color(k.c.text_base)
+                .wrap_anywhere(),
+        );
+    }
+    if parts.is_empty() {
+        parts.push(
+            text("")
+                .key(format!("property-text-{row}-0"))
+                .font(k.ty.ui_compact)
+                .color(k.c.text_base),
+        );
+    }
+    parts
+}
+
+/// A `tag:` chip for a properties tag entry: clicking opens the tag filter,
+/// exactly like a `#tag` link in the Markdown body (#294, #561).
+fn property_tag_chip(s: &State, k: &Kit, row: usize, index: usize, tag: &str) -> El {
+    let dest = format!("tag:{tag}");
+    let label = filter_by_tag(tag);
+    rune::row()
+        .key(format!("properties-tag-{row}-{index}"))
+        .min_h(20.0)
+        .min_w(0.0)
+        .shrink()
+        .px(s.spaced(7.0))
+        .py(s.spaced(2.0))
+        .radius(4.0)
+        .center_y()
+        .fill(k.alpha(k.c.text_accent, 0.10))
+        .hover(k.c.hover)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.open_link(&dest, tx))
+        .child(
+            text(format!("#{tag}"))
+                .font(caption(k))
+                .color(k.c.text_accent)
+                .wrap_anywhere(),
+        )
+}
+
+/// Every tag name in a `tags`/`tag` value, scalar or list, in file order.
+fn property_tag_values(value: &PropertyValue) -> Vec<String> {
+    match value {
+        PropertyValue::Text(text) => split_tag_values(text),
+        PropertyValue::List(items) => items
+            .iter()
+            .flat_map(|item| split_tag_values(item))
+            .collect(),
+        PropertyValue::Empty | PropertyValue::Raw(_) => Vec::new(),
+    }
+}
+
+/// One non-tag list item as a chip, with any wikilinks still clickable.
+fn property_item_chip(s: &State, k: &Kit, id: usize, index: usize, n: usize, item: &str) -> El {
+    let mut chip = row()
+        .key(format!("property-item-{index}-{n}"))
+        .min_h(20.0)
+        .min_w(0.0)
+        .shrink()
+        .px(s.spaced(7.0))
+        .py(s.spaced(2.0))
+        .gap(s.spaced(4.0))
+        .radius(4.0)
+        .center_y()
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_muted);
+    for part in property_text_parts(s, k, id, index * 64 + n, item) {
+        chip = chip.child(part);
+    }
+    chip
+}
+
+fn property_value(s: &State, k: &Kit, id: usize, index: usize, property: &PropertyRow) -> El {
+    let is_tag = matches!(property.key.to_ascii_lowercase().as_str(), "tags" | "tag");
+    let mut cell = row()
+        .key(format!("property-value-{index}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(s.spaced(6.0))
+        .items_start()
+        .flex_wrap();
+    match &property.value {
+        // An empty value is a present blank row, not a dropped key.
+        PropertyValue::Empty => {}
+        PropertyValue::Raw(raw) => {
+            cell = cell.child(
+                text(raw.to_owned())
+                    .key(format!("property-raw-{index}"))
+                    .font(k.ty.mono)
+                    .color(k.c.text_muted)
+                    .wrap_anywhere(),
+            );
+        }
+        _ if is_tag => {
+            for (n, tag) in property_tag_values(&property.value).into_iter().enumerate() {
+                cell = cell.child(property_tag_chip(s, k, index, n, &tag));
+            }
+        }
+        PropertyValue::Text(value) => {
+            for part in property_text_parts(s, k, id, index, value) {
+                cell = cell.child(part);
+            }
+        }
+        PropertyValue::List(items) => {
+            for (n, item) in items.iter().enumerate() {
+                cell = cell.child(property_item_chip(s, k, id, index, n, item));
+            }
+        }
+    }
+    cell
+}
+
+fn property_row(s: &State, k: &Kit, id: usize, index: usize, property: &PropertyRow) -> El {
+    let key_width = if s.compact() { 104.0 } else { 150.0 };
+    row()
+        .key(format!("property-row-{index}"))
+        .w_full()
+        .gap(s.spaced(10.0))
+        .items_start()
+        .py(s.spaced(3.0))
+        .child(
+            text(format!("{}:", property.key))
+                .key(format!("property-key-{index}"))
+                .font(k.ty.ui_compact)
+                .color(k.c.text_muted)
+                .w(key_width)
+                .shrink()
+                .wrap_anywhere(),
+        )
+        .child(property_value(s, k, id, index, property))
+}
+
+/// #561: a compact, read-only Properties section above the Markdown body,
+/// built from the original parsed frontmatter. Never writes the note.
+fn properties_block(s: &State, front: &Frontmatter, id: usize, k: &Kit) -> El {
+    let visibility = s.properties_visibility();
+    if visibility == PropertiesVisibility::Hidden {
+        return el();
+    }
+    let raw_lines = match raw_frontmatter_lines(&s.editor.text) {
+        Some(lines) => lines,
+        None => return el(),
+    };
+    let rows = property_rows(&s.editor.text, front);
+    if rows.is_empty() && raw_lines.is_empty() {
+        return el();
+    }
+    let collapsed = s.properties_collapsed;
+    let chevron = if collapsed { "▸" } else { "▾" };
+    let title = if visibility == PropertiesVisibility::RawSource {
+        t(TextKey::PreviewPropertiesRawTitle)
+    } else {
+        t(TextKey::PreviewPropertiesTitle)
+    };
+    let header = row()
+        .key("properties-header")
+        .w_full()
+        .gap(s.spaced(8.0))
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .hover(k.c.hover)
+        .role("button")
+        .expanded(!collapsed)
+        .label(t(TextKey::PreviewPropertiesToggle))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
+        .on_press(|s: &mut State| s.toggle_properties_collapsed())
+        .child(
+            text(chevron)
+                .font(TextStyle::new(10.0, 600.0))
+                .color(k.c.text_faint),
+        )
+        .child(
+            text(title)
+                .font(TextStyle::new(10.0, 650.0).tracking(0.9))
+                .color(k.c.text_muted),
+        )
+        .child(
+            text(
+                if visibility == PropertiesVisibility::RawSource {
+                    raw_lines.len()
+                } else {
+                    rows.len()
+                }
+                .to_string(),
+            )
+            .key("properties-count")
+            .font(caption(k))
+            .color(k.c.text_faint),
+        );
+    let mut section = col()
+        .key("properties")
+        .w_full()
+        .mt(s.spaced(20.0))
+        .mb(s.spaced(24.0))
+        .px(s.spaced(14.0))
+        .py(s.spaced(10.0))
+        .gap(s.spaced(6.0))
+        .radius(8.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_muted)
+        .child(header);
+    if collapsed {
+        return section;
+    }
+    if visibility == PropertiesVisibility::RawSource {
+        for (index, line) in raw_lines.iter().enumerate() {
+            section = section.child(
+                text((*line).to_owned())
+                    .key(format!("properties-raw-{index}"))
+                    .font(k.ty.mono)
+                    .color(k.c.text_muted)
+                    .wrap_anywhere(),
+            );
+        }
+        return section;
+    }
+    for (index, property) in rows.iter().enumerate() {
+        section = section.child(property_row(s, k, id, index, property));
+    }
+    section
 }
 
 /// A wikilink to no note (`Vault::preview_with_attachments` points it at
