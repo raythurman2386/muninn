@@ -407,6 +407,9 @@ fn flow_items(inner: &str) -> Vec<String> {
         match quote {
             Some(mark) => {
                 if c == '\\' && mark == '"' {
+                    // Keep the backslash so `parse_scalar` / `unquote` can
+                    // decode the escape (or preserve an unsupported one).
+                    item.push(c);
                     escaped = true;
                 } else {
                     if c == mark {
@@ -497,7 +500,7 @@ fn push_escape(out: &mut String, chars: &mut std::iter::Peekable<std::str::Chars
         '0' => Some('\0'),
         'a' => Some('\x07'),
         'b' => Some('\x08'),
-        't' => Some('\t'),
+        't' | '\t' => Some('\t'),
         'n' => Some('\n'),
         'v' => Some('\x0b'),
         'f' => Some('\x0c'),
@@ -713,6 +716,22 @@ mod tests {
     }
 
     #[test]
+    fn flow_list_items_keep_escape_backslashes_for_unquote() {
+        let source = "---\ntags: [\"a\\tb\", \"e\\qf\", \"c\\\\d\", \"say \\\"hi\\\"\"]\n---\n";
+        assert_eq!(
+            Frontmatter::parse(source).list("tags"),
+            Some(
+                &[
+                    "a\tb".to_owned(),
+                    "e\\qf".to_owned(),
+                    "c\\d".to_owned(),
+                    "say \"hi\"".to_owned(),
+                ][..]
+            )
+        );
+    }
+
+    #[test]
     fn quoted_scalars_decode_escapes_and_keep_unsupported_ones() {
         let cases = [
             ("title: \"Line\\nBreak\"", "title", "Line\nBreak"),
@@ -738,6 +757,7 @@ mod tests {
                 "\\q \\u12 \\U00110000 \\uD800",
             ),
             ("trailing: \"abc\\\"", "trailing", "abc\\"),
+            ("tab: \"a\\\tb\"", "tab", "a\tb"),
         ];
         for (line, key, expected) in cases {
             assert_eq!(
