@@ -50,11 +50,13 @@ other format guides and day-to-day use.
   unknown top-level keys verbatim; keys are sorted and absent modelled fields get Excalidraw's
   defaults. Those are data-preserving normalisations, not a rewrite of unknown content.
 - **Frontmatter** is read by a deliberately minimal, flat, **read-only** parser
-  (`crates/muninn-core/src/frontmatter.rs`): `key: value`, quoted values, `- item` and `[a, b]`
-  lists, comments and CRLF. Nested YAML is ignored — not rewritten, and no caller writes through
-  this reader. Muninn reads `tags`/`tag` (`crates/muninn-core/src/tags.rs`) and the `kanban-plugin`
-  key; the latter's value is for display only and is never written back
-  (`crates/muninn-core/src/kanban.rs`).
+  (`crates/muninn-core/src/frontmatter.rs`): `key: value` (including keys with an empty value,
+  which stay present as empty text), quoted values with standard double-quoted escapes, `|` / `>`
+  block scalars with optional chomping/indent indicators, `- item` and `[a, b]` lists, comments
+  and CRLF. Nested YAML is ignored — not rewritten, and no caller writes through this reader;
+  unsupported shapes keep their raw text instead of being mangled. Muninn reads `tags`/`tag`
+  (`crates/muninn-core/src/tags.rs`) and the `kanban-plugin` key; the latter's value is for display
+  only and is never written back (`crates/muninn-core/src/kanban.rs`).
 - **Unknown constructs are preserved, not rewritten.** A note's body stays as written; Kanban
   edits splice only the affected lines (`docs/kanban-format.md` §10); board round-trips keep
   unknown JSON (above); and frontmatter has no write path. Rename/move may rewrite *inbound*
