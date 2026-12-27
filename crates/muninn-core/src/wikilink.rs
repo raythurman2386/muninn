@@ -2,6 +2,8 @@
 //!
 //! Links inside inline code and fenced blocks are left alone, as Obsidian leaves them.
 
+use crate::frontmatter::Frontmatter;
+
 /// A `[[target|alias]]` or `[[target#heading]]` occurrence in a note's source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WikiLink {
@@ -184,16 +186,19 @@ pub fn block_offset(source: &str, id: &str) -> Option<usize> {
         .map(|(offset, _)| offset)
 }
 
-/// Every block id outside fenced code, as `(anchor offset, id)`.
+/// Every block id outside fenced code and leading frontmatter, as
+/// `(anchor offset, id)`. Offsets are absolute byte offsets in `source`.
 ///
 /// The anchor is where a link to that id jumps: the line that ends with
 /// ` ^id`, or the content line before a line that is only `^id`.
 #[must_use]
 pub fn block_anchors(source: &str) -> Vec<(usize, String)> {
+    let body_start = Frontmatter::parse(source).body_start();
+    let body = source.get(body_start..).unwrap_or_default();
     let mut outside = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
-    let mut offset = 0;
-    for raw in source.split_inclusive('\n') {
+    let mut offset = body_start;
+    for raw in body.split_inclusive('\n') {
         let line = raw
             .strip_suffix('\n')
             .unwrap_or(raw)
@@ -246,15 +251,17 @@ fn trailing_block_id(trimmed: &str) -> Option<String> {
     valid_block_id(id).then(|| id.to_owned())
 }
 
-/// Every top-level ATX heading in `source` as `(line offset, heading text)`,
-/// skipping fenced code blocks. The text has its leading hashes and any closing
-/// hashes removed; it is not case-folded.
+/// Every top-level ATX heading in `source` as `(absolute line offset, heading
+/// text)`, skipping leading frontmatter and fenced code blocks. The text has
+/// its leading hashes and any closing hashes removed; it is not case-folded.
 #[must_use]
 pub fn headings(source: &str) -> Vec<(usize, String)> {
+    let body_start = Frontmatter::parse(source).body_start();
+    let body = source.get(body_start..).unwrap_or_default();
     let mut out = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
-    let mut offset = 0;
-    for raw in source.split_inclusive('\n') {
+    let mut offset = body_start;
+    for raw in body.split_inclusive('\n') {
         let line = raw
             .strip_suffix('\n')
             .unwrap_or(raw)
@@ -517,5 +524,67 @@ mod completion_tests {
         // A heading fragment still resolves as a heading.
         assert_eq!(jump_offset("# Top\n", "Top"), Some(0));
         assert_eq!(jump_offset("# Top\n", "^missing"), None);
+    }
+}
+
+#[cfg(test)]
+mod frontmatter_tests {
+    use super::*;
+
+    #[test]
+    fn frontmatter_comments_and_block_ids_are_not_indexed() {
+        let source =
+            "---\n# status: draft\ntitle: Example ^meta\n---\n# Real heading\n\nBody ^body-id\n";
+        let heading_at = source.find("# Real heading").unwrap();
+        let block_at = source.find("Body ^body-id").unwrap();
+        assert_eq!(
+            headings(source),
+            vec![(heading_at, "Real heading".to_owned())],
+            "YAML comments are not headings"
+        );
+        assert_eq!(heading_offset(source, "status: draft"), None);
+        assert_eq!(jump_offset(source, "status: draft"), None);
+        assert_eq!(heading_offset(source, "Real heading"), Some(heading_at));
+        assert_eq!(jump_offset(source, "Real heading"), Some(heading_at));
+        assert_eq!(
+            block_anchors(source),
+            vec![(block_at, "body-id".to_owned())],
+            "YAML values are not block anchors"
+        );
+        assert_eq!(block_offset(source, "meta"), None);
+        assert_eq!(jump_offset(source, "^meta"), None);
+        assert_eq!(block_offset(source, "body-id"), Some(block_at));
+        assert_eq!(jump_offset(source, "^body-id"), Some(block_at));
+    }
+
+    #[test]
+    fn body_offsets_after_frontmatter_are_absolute() {
+        let source = "---\ntitle: Example\r\n---\r\n\r\n## Second ^sec\r\n\r\n^alone\r\n";
+        let second = source.find("## Second").unwrap();
+        assert_eq!(headings(source), vec![(second, "Second ^sec".to_owned())]);
+        assert_eq!(heading_offset(source, "Second ^sec"), Some(second));
+        assert_eq!(block_offset(source, "sec"), Some(second));
+        assert_eq!(block_offset(source, "alone"), Some(second));
+        assert_eq!(
+            block_anchors(source),
+            vec![(second, "sec".to_owned()), (second, "alone".to_owned()),]
+        );
+    }
+
+    #[test]
+    fn leading_thematic_break_keeps_the_whole_file_as_body() {
+        let source = "---\nfirst #one\n---\n# Real\n\nline ^one\n";
+        assert_eq!(Frontmatter::parse(source).body_start(), 0);
+        assert_eq!(headings(source).len(), 1);
+        assert_eq!(
+            heading_offset(source, "Real"),
+            Some(source.find("# Real").unwrap())
+        );
+        assert_eq!(headings("---\nfirst #one\n---"), Vec::new());
+        let blocks = "---\nfirst #one\n---\nline ^one\n";
+        assert_eq!(
+            block_anchors(blocks),
+            vec![(blocks.find("line ^one").unwrap(), "one".to_owned())]
+        );
     }
 }
