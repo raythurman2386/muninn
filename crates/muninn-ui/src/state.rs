@@ -54,8 +54,8 @@ use crate::recovery::{RecoveryEntry, RecoverySlot, RecoveryStore, state_home};
 #[cfg(feature = "native")]
 use crate::self_update::{Downloader, SelfUpdateMessage, detect_verifiers, perform};
 use crate::settings::{
-    Density, GraphEffectIntensity, GraphEffects, LanguageChoice, ReduceMotion, Settings, ThemeMode,
-    clamp_note_template, config_home,
+    Density, GraphEffectIntensity, GraphEffects, LanguageChoice, PropertiesVisibility,
+    ReduceMotion, Settings, ThemeMode, clamp_note_template, config_home,
 };
 use crate::watch::{self, VaultSnapshot};
 
@@ -902,6 +902,9 @@ pub struct State {
     pub now: f64,
     /// Collapsed sidebar folders (vault-relative, `""` for the root).
     pub collapsed: HashSet<String>,
+    /// #561: whether the Read properties section is collapsed. Session-only,
+    /// like Focus mode; the note on disk is never touched.
+    pub properties_collapsed: bool,
     /// Open right-click menu, if any.
     pub menu: Option<ContextMenu>,
     /// Board slice 8: whether the notes sidebar shows outside Board (the
@@ -1560,6 +1563,7 @@ impl State {
             dirty_at: None,
             now: 0.0,
             collapsed,
+            properties_collapsed: false,
             menu: None,
             sidebar_open: true,
             sidebar_open_board: false,
@@ -4356,6 +4360,26 @@ impl State {
     pub fn set_density(&mut self, density: Density) {
         self.settings.density = density;
         self.save_settings();
+    }
+
+    /// How Read mode presents frontmatter (Settings › Editor).
+    #[must_use]
+    pub fn properties_visibility(&self) -> PropertiesVisibility {
+        self.settings.properties_visibility
+    }
+
+    /// Set and persist the Read properties visibility (#561).
+    pub fn set_properties_visibility(&mut self, visibility: PropertiesVisibility) {
+        if self.settings.properties_visibility == visibility {
+            return;
+        }
+        self.settings.properties_visibility = visibility;
+        self.save_settings();
+    }
+
+    /// Collapse or expand the Read properties section for this session (#561).
+    pub fn toggle_properties_collapsed(&mut self) {
+        self.properties_collapsed = !self.properties_collapsed;
     }
 
     /// Content spacing at the current density. Comfortable returns `base`
@@ -8424,14 +8448,12 @@ impl State {
         let offset = jump_offset(&self.editor.text, heading);
         match self.mode {
             Mode::Preview => {
-                // The reader shows the preview-rewritten source, whose byte
-                // offsets differ from the note's, so resolve the key against
-                // that source. Block keys are `heading-<preview offset>`.
+                // The reader shows only the body (frontmatter split off before
+                // rewriting), whose byte offsets differ from the note's, so
+                // resolve the key against that same body source. Block keys are
+                // `heading-<preview offset>` (EDT-04, #556).
                 let key = self.selected.and_then(|id| {
-                    // #294: the reader draws `preview_note` (wikilinks *and*
-                    // tags), so heading keys must come from that same source.
-                    let rewritten = self.vault.preview_note(&self.editor.text, id);
-                    let (source, _) = self.prepare_preview_images(&rewritten, id);
+                    let (source, _) = crate::view::reader_preview_source(self, id);
                     jump_offset(&source, heading).map(|offset| format!("heading-{offset}"))
                 });
                 match key {

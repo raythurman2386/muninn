@@ -891,6 +891,71 @@ impl GraphEffectIntensity {
     }
 }
 
+/// How Read mode presents a note's leading YAML frontmatter.
+///
+/// #561: the notes on disk are never rewritten in any mode. `Visible` shows a
+/// collapsible, read-only Properties section above the Markdown body; `Hidden`
+/// omits the section entirely; `RawSource` shows the original frontmatter lines
+/// verbatim in the same section. Serialized as `"visible"` / `"hidden"` /
+/// `"raw"`, defaulting to `"visible"` for files saved before the setting
+/// existed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PropertiesVisibility {
+    /// Show the parsed properties section above the body.
+    #[default]
+    Visible,
+    /// Omit the properties section.
+    Hidden,
+    /// Show the original frontmatter text above the body.
+    RawSource,
+}
+
+impl PropertiesVisibility {
+    /// Every choice in the order the Settings segmented control shows them.
+    pub const ALL: [PropertiesVisibility; 3] = [
+        PropertiesVisibility::Visible,
+        PropertiesVisibility::Hidden,
+        PropertiesVisibility::RawSource,
+    ];
+
+    /// The persisted key for this choice.
+    #[must_use]
+    pub fn as_key(self) -> &'static str {
+        match self {
+            PropertiesVisibility::Visible => "visible",
+            PropertiesVisibility::Hidden => "hidden",
+            PropertiesVisibility::RawSource => "raw",
+        }
+    }
+
+    /// The localized label in Settings.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            PropertiesVisibility::Visible => t(TextKey::SettingsPropertiesVisible),
+            PropertiesVisibility::Hidden => t(TextKey::SettingsPropertiesHidden),
+            PropertiesVisibility::RawSource => t(TextKey::SettingsPropertiesRaw),
+        }
+    }
+
+    /// Position in [`PropertiesVisibility::ALL`], for the segmented control.
+    #[must_use]
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|mode| *mode == self).unwrap_or(0)
+    }
+
+    /// Parse a persisted `properties_visibility` value. Unknown values fall
+    /// back to [`PropertiesVisibility::Visible`], as a missing key does.
+    #[must_use]
+    pub fn from_key(value: Option<&str>) -> PropertiesVisibility {
+        match value {
+            Some("hidden") => PropertiesVisibility::Hidden,
+            Some("raw") => PropertiesVisibility::RawSource,
+            _ => PropertiesVisibility::Visible,
+        }
+    }
+}
+
 /// Preferences shared by every vault.
 ///
 /// `theme` picks the palette source (see [`ThemeMode`]). `collapsed` and the
@@ -983,6 +1048,10 @@ pub struct Settings {
     /// Settings › Appearance › Density. Defaults to [`Density::Comfortable`],
     /// the spacing every file had before the setting existed.
     pub density: Density,
+    /// Settings › Editor › Note properties in Read mode. Defaults to
+    /// [`PropertiesVisibility::Visible`] so frontmatter gets a read-only
+    /// Properties section out of the box (#561).
+    pub properties_visibility: PropertiesVisibility,
     /// Settings › Updates › Check for updates. On by default (the notify-only
     /// release check); `false` makes no network request at all. The settings
     /// toggle that flips it arrives with the banner.
@@ -1042,6 +1111,7 @@ impl Default for Settings {
             graph_effect_intensity: GraphEffectIntensity::Balanced,
             ui_language: LanguageChoice::System,
             density: Density::Comfortable,
+            properties_visibility: PropertiesVisibility::Visible,
             check_for_updates: true,
             recognize_text_in_images: false,
             last_update_check: None,
@@ -1153,6 +1223,7 @@ impl Settings {
             "graph_effect_intensity": self.graph_effect_intensity.as_key(),
             "ui_language": self.ui_language.as_key(),
             "density": self.density.as_key(),
+            "properties_visibility": self.properties_visibility.as_key(),
             "check_for_updates": self.check_for_updates,
             "recognize_text_in_images": self.recognize_text_in_images,
             "last_update_check": self.last_update_check,
@@ -1299,6 +1370,9 @@ impl Settings {
         settings.ui_language =
             LanguageChoice::from_key(value.get("ui_language").and_then(Value::as_str));
         settings.density = Density::from_key(value.get("density").and_then(Value::as_str));
+        settings.properties_visibility = PropertiesVisibility::from_key(
+            value.get("properties_visibility").and_then(Value::as_str),
+        );
         settings.recognize_text_in_images = value
             .get("recognize_text_in_images")
             .and_then(Value::as_bool)
@@ -1560,6 +1634,7 @@ mod tests {
             graph_effect_intensity: GraphEffectIntensity::Intense,
             ui_language: LanguageChoice::Language(Lang::EnUs),
             density: Density::Spacious,
+            properties_visibility: PropertiesVisibility::RawSource,
             check_for_updates: false,
             recognize_text_in_images: false,
             last_update_check: Some(1_700_000_000),

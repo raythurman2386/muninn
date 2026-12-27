@@ -6,8 +6,13 @@ All notable changes to Muninn are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Read mode Properties section:** leading frontmatter now appears above the Markdown body as a collapsible, read-only Properties section in file order, with muted key labels, wrapping values, tag chips and clickable wikilinks. Unsupported YAML shapes fall back to their original text, and Settings › Editor offers a visibility choice (Properties / Hidden / Raw YAML). Note bytes are never modified (#561).
+
 ### Fixed
 
+- **Frontmatter in Read mode:** Read no longer renders leading YAML keys, comments or `---` delimiters as Markdown body text or turns the last YAML line into a setext heading. Heading keys and deep links are computed from the same body-only source (#556).
 - **Frontmatter empty values and scalars:** a present key with no value (`owner:`) now stays in the flat reader as empty text, matching `owner: ""`, so card metadata shows it as blank rather than the missing marker; double-quoted YAML escapes (`\n`, `\t`, `\uXXXX`, etc.) now decode instead of dropping backslashes, and `|` / `>` block scalars (with chomping/indent indicators) read their indented content as multi-line text. Unsupported YAML shapes keep their raw bytes, and the reader stays read-only (#559, #560).
 
 ## [0.22.0] - 2026-12-26

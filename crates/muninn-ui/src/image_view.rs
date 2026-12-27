@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use muninn_core::{Vault, is_inline_image};
+use muninn_core::{Frontmatter, Vault, is_inline_image};
 use muninn_i18n::{Key, t};
 use rune::{Image, ImageCache, ImageLimits};
 
@@ -312,7 +312,8 @@ impl State {
     }
 
     /// Reader source with unresolved images replaced by placeholders, plus the
-    /// pictures that are ready to draw.
+    /// pictures that are ready to draw. Leading frontmatter is metadata and is
+    /// kept verbatim: its image references are never decoded or replaced.
     pub fn prepare_preview_images(
         &self,
         source: &str,
@@ -320,31 +321,47 @@ impl State {
     ) -> (String, HashMap<String, Image>) {
         self.collect_finished_pending();
         let mut pictures = HashMap::new();
-        let refs = image_refs(source);
+        let body_start = self.preview_body_start(source, current);
+        let body = source.get(body_start..).unwrap_or_default();
+        let refs = image_refs(body);
         if refs.is_empty() {
             return (source.to_owned(), pictures);
         }
         let mut out = String::with_capacity(source.len());
-        let mut last = 0;
+        out.push_str(&source[..body_start]);
+        let mut last = body_start;
         for image in refs {
-            out.push_str(&source[last..image.start]);
+            let start = body_start + image.start;
+            let end = body_start + image.end;
+            out.push_str(&source[last..start]);
             let name = file_name(&image.src, &image.alt);
             match self.load_preview_image(current, &image.src) {
                 Load::Ready(picture) => {
                     pictures.insert(image.src.clone(), picture);
-                    out.push_str(&source[image.start..image.end]);
+                    out.push_str(&source[start..end]);
                 }
                 Load::Pending => {
-                    out.push_str(&source[image.start..image.end]);
+                    out.push_str(&source[start..end]);
                 }
                 Load::Missing => out.push_str(&image_placeholder(&name, false)),
                 Load::Broken => out.push_str(&image_placeholder(&name, true)),
-                Load::Skip => out.push_str(&source[image.start..image.end]),
+                Load::Skip => out.push_str(&source[start..end]),
             }
-            last = image.end;
+            last = end;
         }
         out.push_str(&source[last..]);
         (out, pictures)
+    }
+
+    /// Body boundary of rewritten reader source. When `source` is the editor's
+    /// text after `Vault::preview_note`, use the boundary from the original
+    /// text: reparsing the rewritten Markdown can mistake a generated
+    /// `](<attachment:...)` destination for a YAML `key: value` line.
+    fn preview_body_start(&self, source: &str, current: usize) -> usize {
+        if source == self.vault.preview_note(&self.editor.text, current) {
+            return Frontmatter::parse(&self.editor.text).body_start();
+        }
+        Frontmatter::parse(source).body_start()
     }
 
     /// Drop decoded and failed images. A vault switch or reload reuses note
@@ -472,6 +489,7 @@ enum Load {
 mod tests {
     use muninn_core::testing::TempVault;
 
+    use super::image_refs;
     use crate::State;
 
     #[test]
@@ -489,6 +507,41 @@ mod tests {
         assert!(state.image_failed.borrow().is_empty());
         assert!(state.image_ready.borrow().is_empty());
         assert!(state.image_pending.borrow().is_empty());
+    }
+
+    #[test]
+    fn frontmatter_image_references_are_never_decoded() {
+        let source = "---\ncover: \"![[pic.png]]\"\n---\n\nBody.\n";
+        let vault = TempVault::new(&[("Home.md", source)]);
+        std::fs::write(vault.path().join("pic.png"), b"not an image").expect("pic");
+        let home = vault.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let state = State::with_state_home(vault.path().to_path_buf(), home);
+        let id = state.vault.resolve("Home").expect("Home");
+        let rewritten = state.vault.preview_note(&state.vault.note(id).source, id);
+        let (out, pictures) = state.prepare_preview_images(&rewritten, id);
+        assert_eq!(out, source);
+        assert!(pictures.is_empty());
+        assert!(state.image_pending.borrow().is_empty());
+        assert!(state.image_failed.borrow().is_empty());
+        assert!(state.image_ready.borrow().is_empty());
+    }
+
+    #[test]
+    fn rewritten_thematic_break_keeps_its_body_boundary() {
+        let source = "---\n![[body.png]]\n---\n";
+        let vault = TempVault::new(&[("Home.md", source)]);
+        let home = vault.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = State::with_state_home(vault.path().to_path_buf(), home);
+        let id = state.vault.resolve("Home").expect("Home");
+        state.editor = rune::TextEdit::new(source);
+        let rewritten = state.vault.preview_note(&state.editor.text, id);
+        let body_start = state.preview_body_start(&rewritten, id);
+        assert_eq!(body_start, 0, "a thematic break is not frontmatter");
+        let refs = image_refs(&rewritten[body_start..]);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].src, "attachment:body.png");
     }
 }
 
