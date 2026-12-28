@@ -80,14 +80,22 @@
     next();
   }
 
-  function heroBase() { return '/assets/video/' + theme() + '-hero-tour'; }
-  function posterSrc() { return '/assets/img/' + theme() + '/preview-1600.webp'; }
+  function heroBase() { return '/assets/media/loops/' + theme() + '/loop-graph-960'; }
+
+  // The hero still is one <img>; swap it to the active theme's poster.
+  var heroStill = hero && hero.querySelector('img.hero-still[data-src-dark]');
+  function syncHeroStill() {
+    if (!heroStill) return;
+    var t = theme();
+    var src = heroStill.getAttribute('data-src-' + t);
+    if (heroStill.getAttribute('src') !== src) heroStill.setAttribute('src', src);
+    heroStill.setAttribute('alt', heroStill.getAttribute('data-alt-' + t));
+  }
 
   function applyHeroSources() {
     var base = heroBase();
     if (video.getAttribute('data-hero-base') === base) return;
     video.setAttribute('data-hero-base', base);
-    video.setAttribute('poster', posterSrc());
     video.removeAttribute('src');
     while (video.firstChild) video.removeChild(video.firstChild);
     var webm = document.createElement('source');
@@ -108,15 +116,17 @@
     if (!video) {
       video = document.createElement('video');
       video.muted = true; video.defaultMuted = true;
-      video.loop = true; video.playsInline = true; video.autoplay = true;
+      video.loop = true; video.playsInline = true;
       video.setAttribute('muted', ''); video.setAttribute('playsinline', '');
-      video.setAttribute('preload', 'auto');
-      video.setAttribute('aria-label', 'Muninn tour: Read a note, search, glide the graph, then open Board and Kanban.');
+      // No autoplay attribute and preload none: nothing downloads until play() runs, once the demo is in view.
+      video.setAttribute('preload', 'none');
+      video.setAttribute('width', '960'); video.setAttribute('height', '600');
+      video.setAttribute('aria-label', 'Muninn graph tour: glide the global graph, select a note, and open its local graph.');
       hero.appendChild(video);
       if (pauseBtn) pauseBtn.hidden = false;
     }
     applyHeroSources();
-    if (!userPaused) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
+    if (!userPaused && heroInView) { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
     syncPause();
   }
 
@@ -130,7 +140,7 @@
     var paused = userPaused;
     pauseBtn.textContent = paused ? 'Play' : 'Pause';
     pauseBtn.setAttribute('aria-pressed', String(paused));
-    pauseBtn.setAttribute('aria-label', paused ? 'Play the tour video' : 'Pause the tour video');
+    pauseBtn.setAttribute('aria-label', paused ? 'Play the graph video' : 'Pause the graph video');
   }
 
   function loopIndex(widths) {
@@ -241,6 +251,7 @@
       root.setAttribute('data-theme', next);
       try { localStorage.setItem(KEY, next); } catch (e) {}
       syncToggle();
+      syncHeroStill();
       if (video) mountVideo();
       refreshLoops();
     });
@@ -261,13 +272,21 @@
     var saved = null; try { saved = localStorage.getItem(KEY); } catch (e) {}
     if (saved) return;
     root.setAttribute('data-theme', scheme.matches ? 'light' : 'dark');
-    syncToggle(); if (video) mountVideo(); refreshLoops();
+    syncToggle(); syncHeroStill(); if (video) mountVideo(); refreshLoops();
   };
   if (scheme.addEventListener) scheme.addEventListener('change', onScheme);
   if (reduce.addEventListener) reduce.addEventListener('change', function () {
-    if (hero) mountVideo();
+    if (hero) syncHeroPlayback();
     refreshLoops();
   });
+
+  // Start the hero loop only once the demo is on screen; pause it when it scrolls away.
+  var heroInView = false;
+  function syncHeroPlayback() {
+    if (!hero) return;
+    if (!heroInView) { if (video) video.pause(); return; }
+    mountVideo();
+  }
 
   // Phone menu is a native <details>; this only closes it once the choice is
   // made (link, Escape, outside click, or growing past the breakpoint).
@@ -294,5 +313,15 @@
   }
 
   syncToggle();
-  if (hero) mountVideo();
+  if (hero) {
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(function (entries) {
+        heroInView = entries[entries.length - 1].isIntersecting;
+        syncHeroPlayback();
+      }).observe(hero);
+    } else {
+      heroInView = true;
+      mountVideo();
+    }
+  }
 })();

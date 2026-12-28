@@ -135,8 +135,14 @@ h1 .soft { color: var(--text-muted); }
 .frame { margin: 0; }
 .frame > img, .frame > picture, .frame .media { border-radius: var(--r-xl); box-shadow: var(--shot-shadow); overflow: hidden; background: var(--bg-base); }
 .frame > picture { display: block; }
-.hero-media { margin-top: clamp(40px, 5vw, 64px); }
+.hero-media { margin-top: clamp(28px, 3.5vw, 44px); }
 .media { position: relative; aspect-ratio: 2360 / 1560; }
+.hero-media .media { aspect-ratio: 960 / 600; }
+.hero-media noscript picture { display: block; width: 100%; height: 100%; }
+.hero-still:not([src]) { display: none; }
+.hero-actions .cta { margin-top: 28px; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 24px; }
+.hero-browser { color: var(--text-base); font: 500 15px/1.4 var(--font-sans); }
+.hero-actions .btn-primary { padding: 0 24px; }
 .media img, .media video { width: 100%; height: 100%; object-fit: cover; }
 .media video { position: absolute; inset: 0; opacity: 0; }
 /* main.js adds .is-live after a frame reads back with real contrast; until then the still shows. */
@@ -249,7 +255,9 @@ h1 .soft { color: var(--text-muted); }
   .dl { width: 100%; height: 48px; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px; }
   .dl-state { line-height: 1; }
   .btn-primary { width: 100%; justify-content: center; }
-  .hero-media { margin-top: 32px; }
+  .hero-media { margin-top: 24px; }
+  .hero-actions .cta { margin-top: 20px; flex-direction: column; align-items: stretch; gap: 14px; }
+  .hero-browser { text-align: center; }
   .dl-note { margin: 16px 0 0; }
   .motion-toggle { height: 44px; padding: 0 14px; }
   .pillars, .features { padding: 40px 0 48px; }
