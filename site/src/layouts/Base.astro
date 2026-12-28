@@ -17,6 +17,7 @@ interface Props {
   ogImage?: string;
   ogImageAlt?: string;
   noindex?: boolean;
+  preloadHero?: boolean;
 }
 
 export const SITE_ORIGIN = 'https://muninn.ravenwoodsoftware.dev';
@@ -35,6 +36,7 @@ const {
   ogImage = DEFAULT_OG_IMAGE,
   ogImageAlt = 'Muninn logo and the words “Muninn — a local-first Markdown vault with a knowledge graph.”',
   noindex = false,
+  preloadHero = false,
 } = Astro.props;
 
 const rawPath = canonicalPath ?? Astro.url.pathname;
@@ -88,6 +90,20 @@ const ogImageAbs = ogImage.startsWith('http') ? ogImage : `${SITE_ORIGIN}${ogIma
       document.documentElement.setAttribute('data-theme', t);
     })();
   </script>
+  {preloadHero && (
+    <script is:inline>
+      (function () {
+        var t = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+        var link = document.createElement('link');
+        link.rel = 'preload';
+        link.as = 'image';
+        link.type = 'image/webp';
+        link.setAttribute('fetchpriority', 'high');
+        link.href = '/assets/media/loops/' + t + '/loop-graph-960-poster.webp';
+        document.head.appendChild(link);
+      })();
+    </script>
+  )}
   <script is:inline defer src="https://umami-app.ravenwoodsoftware.dev/script.js" data-website-id="e9a78bed-e335-420a-8b40-99e4d9f45e2f"></script>
   <script>
     import '../scripts/main.js';

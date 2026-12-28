@@ -9,7 +9,7 @@ import { OG } from '../lib/og';
 
 const stillSizes = '(max-width: 899px) calc(100vw - 32px), 360px';
 ---
-<Base ogImage={OG.home.image} ogImageAlt={OG.home.alt}>
+<Base preloadHero ogImage={OG.home.image} ogImageAlt={OG.home.alt}>
   <a class="skip" href="#main">Skip to content</a>
   <Header home />
 
@@ -17,34 +17,47 @@ const stillSizes = '(max-width: 899px) calc(100vw - 32px), 360px';
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="wrap hero-copy">
         <p class="eyebrow">Local-first notes</p>
-        <h1 id="hero-title">Your notes are files.<br><span class="soft">Muninn remembers the links.</span></h1>
-        <p class="lede">A Markdown vault with <code>[[wikilinks]]</code> and a knowledge graph. Every note is a plain <code>.md</code> file in a folder you choose, so you can read, move, diff, and version-control it with the tools you already use.</p>
-
-        <div class="cta" id="download">
-          <ul class="downloads" aria-describedby="dl-note">
-            <li><a class="dl" href="/download/" aria-label="Download for Linux, x86_64 .deb or tar.gz"><span class="dl-os">Linux</span><span class="dl-state">x86_64</span></a></li>
-            <li><a class="dl" href="/download/" aria-label="Download for macOS, Apple Silicon only"><span class="dl-os">macOS</span><span class="dl-state">Apple Silicon</span></a></li>
-            <li><a class="dl" href="https://apps.microsoft.com/detail/9N74QH5Q77TR" aria-label="Get Muninn Notes for Windows from the Microsoft Store"><span class="dl-os">Windows</span><span class="dl-state">Microsoft Store</span></a></li>
-            <li><a class="dl" href="https://muninn-demo.ravenwoodsoftware.dev" aria-label="Try the Muninn web demo in your browser, pre-1.0 preview"><span class="dl-os">Try in your browser</span><span class="dl-state">Preview</span></a></li>
-          </ul>
-          <a class="dl-source" href="https://github.com/raythurman2386/muninn"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.66 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg> View source on GitHub</a>
-        </div>
-        <p class="dl-note" id="dl-note">Downloads come from the latest <a href="https://github.com/raythurman2386/muninn/releases/latest"><span class="nowrap">GitHub Release</span></a>: Linux x86_64 and ARM64 (<code>.deb</code>, <code>.tar.gz</code>, <code>AppImage</code>), macOS Apple Silicon (<code>.tar.gz</code>) and Windows x86_64 (<code>.zip</code>); the Windows tile above installs the signed Store build. On anything else, <a href="https://github.com/raythurman2386/muninn#quick-start">build it from source</a>.</p>
-        <p class="dl-note dl-subnote">The web demo is a pre-1.0 preview on a separate origin: use it without installing, or install it as an app; your vault stays in your browser (OPFS).</p>
+        <h1 id="hero-title">Your notes, as plain files, linked together.</h1>
+        <p class="lede">Muninn is a free, open-source desktop app for Markdown notes. Connect notes with links, explore them in a graph, and keep everything in a folder you own.</p>
       </div>
 
       <div class="wrap wrap-wide">
         <figure class="hero-media frame">
           <div class="media" data-hero>
-            <!-- Still first; main.js swaps in the loop only when motion is allowed. -->
-            <img class="hero-still only-dark" src="/assets/img/dark/preview-1600.webp" width="1600" height="1058" alt="Muninn in Read mode: the note “Launch Checklist” open in the middle, the note list on the left, and outgoing links and backlinks on the right.">
-            <img class="hero-still only-light" src="/assets/img/light/preview-1600.webp" width="1600" height="1058" alt="Muninn in Read mode, light theme: the note “Launch Checklist” with its note list, outgoing links, and backlinks." loading="lazy">
+            <!-- Still first; main.js adds the graph loop only when motion is allowed and the demo is in view. -->
+            <!-- One still, picked for the active theme (saved choice, else system) so the hidden theme is never downloaded. -->
+            <img class="hero-still" width="960" height="600" decoding="async" fetchpriority="high"
+              data-src-dark="/assets/media/loops/dark/loop-graph-960-poster.webp"
+              data-src-light="/assets/media/loops/light/loop-graph-960-poster.webp"
+              data-alt-dark="The opening frame of the graph loop: Muninn’s global knowledge graph of the Tidepool vault."
+              data-alt-light="The opening frame of the graph loop, light theme: Muninn’s global knowledge graph of the Tidepool vault.">
+            <script is:inline>
+              (function () {
+                var img = document.currentScript.previousElementSibling;
+                var t = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+                img.alt = img.getAttribute('data-alt-' + t);
+                img.src = img.getAttribute('data-src-' + t);
+              })();
+            </script>
+            <noscript>
+              <picture>
+                <source media="(prefers-color-scheme: light)" srcset="/assets/media/loops/light/loop-graph-960-poster.webp">
+                <img class="hero-still" src="/assets/media/loops/dark/loop-graph-960-poster.webp" width="960" height="600" alt="The opening frame of the graph loop: Muninn’s global knowledge graph of the Tidepool vault.">
+              </picture>
+            </noscript>
           </div>
           <figcaption>
-            <span>Read a note, search, glide the graph, then open Board and Kanban.</span>
+            <span>Glide across the global graph, select a note, and open its local graph.</span>
             <button class="motion-toggle" type="button" hidden aria-pressed="false">Pause</button>
           </figcaption>
         </figure>
+      </div>
+
+      <div class="wrap hero-actions">
+        <div class="cta">
+          <a class="btn btn-primary" href="/download/">Download</a>
+          <a class="hero-browser" href="https://muninn-demo.ravenwoodsoftware.dev">Try it in your browser</a>
+        </div>
       </div>
     </section>
 
