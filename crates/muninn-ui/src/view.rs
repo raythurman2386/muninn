@@ -8010,6 +8010,8 @@ fn property_text_parts(s: &State, k: &Kit, id: usize, row: usize, value: &str) -
                     .key(format!("property-text-{row}-{index}"))
                     .font(k.ty.ui_compact)
                     .color(k.c.text_base)
+                    .min_w(0.0)
+                    .shrink()
                     .wrap_anywhere(),
             );
             index += 1;
@@ -8033,6 +8035,8 @@ fn property_text_parts(s: &State, k: &Kit, id: usize, row: usize, value: &str) -
                     text(label)
                         .font(k.ty.ui_compact)
                         .color(k.c.text_accent)
+                        .min_w(0.0)
+                        .shrink()
                         .wrap_anywhere(),
                 ),
         );
@@ -8045,6 +8049,8 @@ fn property_text_parts(s: &State, k: &Kit, id: usize, row: usize, value: &str) -
                 .key(format!("property-text-{row}-{index}"))
                 .font(k.ty.ui_compact)
                 .color(k.c.text_base)
+                .min_w(0.0)
+                .shrink()
                 .wrap_anywhere(),
         );
     }
@@ -8086,6 +8092,8 @@ fn property_tag_chip(s: &State, k: &Kit, row: usize, index: usize, tag: &str) ->
             text(format!("#{tag}"))
                 .font(caption(k))
                 .color(k.c.text_accent)
+                .min_w(0.0)
+                .shrink()
                 .wrap_anywhere(),
         )
 }
@@ -8140,6 +8148,8 @@ fn property_value(s: &State, k: &Kit, id: usize, index: usize, property: &Proper
                     .key(format!("property-raw-{index}"))
                     .font(k.ty.mono)
                     .color(k.c.text_muted)
+                    .min_w(0.0)
+                    .shrink()
                     .wrap_anywhere(),
             );
         }
@@ -8263,6 +8273,7 @@ fn properties_block(s: &State, front: &Frontmatter, id: usize, k: &Kit) -> El {
                     .key(format!("properties-raw-{index}"))
                     .font(k.ty.mono)
                     .color(k.c.text_muted)
+                    .w_full()
                     .wrap_anywhere(),
             );
         }
