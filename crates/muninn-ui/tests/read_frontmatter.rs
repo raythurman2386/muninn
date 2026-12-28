@@ -336,3 +336,176 @@ fn settings_editor_exposes_properties_visibility() {
     frame(&mut rt);
     assert!(rt.find("properties").is_some());
 }
+
+const LONG_SOURCE: &str =
+    "Research synthesis (anomalyco/blood v0.0.19; updated for 0.0.22 project round)";
+
+const LONG_VALUES_NOTE: &str = "\
+---
+source: \"Research synthesis (anomalyco/blood v0.0.19; updated for 0.0.22 project round)\"
+mixed: \"Research synthesis (anomalyco/blood v0.0.19; updated for 0.0.22 project round) [[Target Note]] and trailing research synthesis (anomalyco/blood v0.0.19; updated for 0.0.22 project round)\"
+link: \"[[Target Note|Research synthesis (anomalyco/blood v0.0.19; updated for 0.0.22 project round)]]\"
+tags: [\"research-synthesis-anomalyco-blood-v0-0-19-updated-for-0-0-22-project-round\"]
+items:
+  - \"Research synthesis (anomalyco/blood v0.0.19; updated for 0.0.22 project round)\"
+raw_map: {description: \"Research synthesis (anomalyco/blood v0.0.19; updated for 0.0.22 project round)\"}
+---
+# Blood
+
+Body text.
+";
+
+fn assert_within_x(inner: [f32; 4], outer: [f32; 4], label: &str) {
+    let inner_right = inner[0] + inner[2];
+    let outer_right = outer[0] + outer[2];
+    assert!(
+        inner[0] >= outer[0] - 0.5 && inner_right <= outer_right + 0.5,
+        "{label} overflows horizontally: inner={inner:?} (right={inner_right:.1}) outer={outer:?} (right={outer_right:.1})"
+    );
+}
+
+/// #566: long frontmatter property values wrap within the Properties panel and
+/// value cell at both desktop and compact (Android-like) widths.
+#[test]
+fn long_property_values_wrap_within_panel_at_desktop_and_compact_widths() {
+    let tmp = TempVault::new(&[
+        ("Blood.md", LONG_VALUES_NOTE),
+        ("Target Note.md", "# Target Note\n"),
+    ]);
+    for (label, width, height) in [("desktop", 1180.0, 900.0), ("compact", 390.0, 844.0)] {
+        let mut rt = runtime(&tmp, "Blood");
+        rt.viewport = (width, height);
+        rt.update(|_, _| {});
+        frame(&mut rt);
+        rt.update(|_, _| {});
+        frame(&mut rt);
+        assert_eq!(
+            rt.state.compact(),
+            label == "compact",
+            "{label} compact mode mismatch"
+        );
+        let panel = element(&rt, "properties");
+
+        // 0: plain scalar value (Blood.md example)
+        let source_cell = element(&rt, "property-value-0");
+        let source_text = element(&rt, "property-text-0-0");
+        assert_eq!(source_text.text.as_deref(), Some(LONG_SOURCE));
+        assert_within_x(
+            source_cell.rect,
+            panel.rect,
+            &format!("{label} source cell"),
+        );
+        assert_within_x(
+            source_text.rect,
+            source_cell.rect,
+            &format!("{label} source text"),
+        );
+        assert!(
+            source_text.rect[3] > 24.0,
+            "{label} source text stayed on a single line: rect={:?} cell={:?}",
+            source_text.rect,
+            source_cell.rect
+        );
+
+        // 1: plain text before and after a wikilink
+        let mixed_cell = element(&rt, "property-value-1");
+        let mixed_before = element(&rt, "property-text-1-0");
+        let mixed_link = element(&rt, "property-link-1-1");
+        let mixed_after = element(&rt, "property-text-1-2");
+        assert_within_x(mixed_cell.rect, panel.rect, &format!("{label} mixed cell"));
+        assert_within_x(
+            mixed_before.rect,
+            mixed_cell.rect,
+            &format!("{label} mixed before"),
+        );
+        assert_within_x(
+            mixed_link.rect,
+            mixed_cell.rect,
+            &format!("{label} mixed link"),
+        );
+        assert_within_x(
+            mixed_after.rect,
+            mixed_cell.rect,
+            &format!("{label} mixed after"),
+        );
+        assert!(
+            mixed_before.rect[3] > 24.0 && mixed_after.rect[3] > 24.0,
+            "{label} mixed runs did not wrap: before={:?} after={:?}",
+            mixed_before.rect,
+            mixed_after.rect
+        );
+
+        // 2: long wikilink chip
+        let link_cell = element(&rt, "property-value-2");
+        let link_chip = element(&rt, "property-link-2-0");
+        assert_within_x(
+            link_chip.rect,
+            link_cell.rect,
+            &format!("{label} link chip"),
+        );
+        assert_within_x(
+            link_chip.rect,
+            panel.rect,
+            &format!("{label} link chip panel"),
+        );
+
+        // 3: long tag chip
+        let tag_cell = element(&rt, "property-value-3");
+        let tag_chip = element(&rt, "properties-tag-3-0");
+        assert_within_x(tag_chip.rect, tag_cell.rect, &format!("{label} tag chip"));
+        assert_within_x(
+            tag_chip.rect,
+            panel.rect,
+            &format!("{label} tag chip panel"),
+        );
+
+        // 4: long list item chip
+        let item_cell = element(&rt, "property-value-4");
+        let item_chip = element(&rt, "property-item-4-0");
+        assert_within_x(
+            item_chip.rect,
+            item_cell.rect,
+            &format!("{label} item chip"),
+        );
+        assert_within_x(
+            item_chip.rect,
+            panel.rect,
+            &format!("{label} item chip panel"),
+        );
+
+        // 5: long raw value fallback
+        let raw_cell = element(&rt, "property-value-5");
+        let raw_text = element(&rt, "property-raw-5");
+        assert_within_x(raw_text.rect, raw_cell.rect, &format!("{label} raw text"));
+        assert_within_x(
+            raw_text.rect,
+            panel.rect,
+            &format!("{label} raw text panel"),
+        );
+        assert!(
+            raw_text.rect[3] > 24.0,
+            "{label} raw text stayed on a single line: rect={:?} cell={:?}",
+            raw_text.rect,
+            raw_cell.rect
+        );
+    }
+
+    // RawSource mode also keeps long lines inside the Properties panel.
+    for (label, width, height) in [("desktop", 1180.0, 900.0), ("compact", 390.0, 844.0)] {
+        let mut rt = runtime(&tmp, "Blood");
+        rt.viewport = (width, height);
+        rt.update(|_, _| {});
+        frame(&mut rt);
+        rt.update(|_, _| {});
+        frame(&mut rt);
+        rt.update(|s, _| s.set_properties_visibility(PropertiesVisibility::RawSource));
+        frame(&mut rt);
+        let panel = element(&rt, "properties");
+        let raw_line = element(&rt, "properties-raw-0");
+        assert_within_x(
+            raw_line.rect,
+            panel.rect,
+            &format!("{label} raw-source line 0"),
+        );
+    }
+}
