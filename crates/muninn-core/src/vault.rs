@@ -2074,11 +2074,12 @@ fn normalise_target(target: &str) -> String {
     if let Some(at) = target.find('#') {
         target.truncate(at);
     }
-    while let Some(rest) = target.strip_prefix("./") {
-        target = rest.to_owned();
+    let mut slice = target.as_str();
+    while let Some(rest) = slice.strip_prefix("./").or_else(|| slice.strip_prefix('/')) {
+        slice = rest;
     }
-    while let Some(rest) = target.strip_prefix('/') {
-        target = rest.to_owned();
+    if slice.len() != target.len() {
+        target = slice.to_owned();
     }
     while target.ends_with('/') && target.len() > 1 {
         target.pop();
@@ -4493,5 +4494,35 @@ mod memory_store_tests {
         assert!(store.is_dir(Path::new("/mem-prune/.muninn-trash/2")));
         assert!(store.is_file(&Path::new("/mem-prune").join(&rel)));
         assert_eq!(v.notes.len(), 0, "live notes are never pruned");
+    }
+
+    #[test]
+    fn normalise_target_strips_interleaved_dot_slash_and_leading_slashes() {
+        assert_eq!(normalise_target(""), "");
+        assert_eq!(normalise_target("."), ".");
+        assert_eq!(normalise_target("./"), "");
+        assert_eq!(normalise_target("/"), "");
+        assert_eq!(normalise_target("//a"), "a");
+        assert_eq!(normalise_target("././a"), "a");
+        assert_eq!(normalise_target("/./a"), "a");
+        assert_eq!(normalise_target("/././a"), "a");
+        assert_eq!(normalise_target("a/./b"), "a/./b");
+        assert_eq!(normalise_target("  ./sub/Note.md#Head "), "sub/Note");
+        assert_eq!(normalise_target("/./Sub/Note.MD#Head"), "Sub/Note");
+        assert_eq!(normalise_target(r"\.\a.md"), "a");
+        assert_eq!(normalise_target("folder/"), "folder");
+    }
+
+    #[test]
+    fn vault_resolves_leading_slash_dot_slash_wikilink() {
+        let store = Arc::new(MemoryStore::new("/mem-dotslash"));
+        store.put_file("Home.md", b"# Home\n\nSee [[/./a]].\n");
+        store.put_file("a.md", b"# A\n");
+        let v = Vault::open(store as Arc<dyn VaultStore>).expect("memory vault");
+        let home = v.resolve("Home").expect("Home");
+        let a = v.resolve("/./a").expect("/./a resolves to a");
+        assert_eq!(v.note(a).rel, "a.md");
+        assert!(v.note(home).links.contains(&a));
+        assert!(v.broken.is_empty());
     }
 }
