@@ -13,6 +13,15 @@
 
 use crate::key::Key;
 
+/// Pick the macOS or other-platform wording without adding branches to [`text`].
+fn pick(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 /// The German text for `key`.
 ///
 /// Private: callers go through [`crate::t`] or [`crate::t_in`], which pick the
@@ -151,11 +160,11 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Neuer Tresor",
         Key::SettingsVaultsAndroidTitle => "Tresorspeicher unter Android",
         Key::SettingsVaultsAndroidBody => {
-            "Ihre Tresore gehören zu Muninn und bleiben privat. Sie sind keine Ordner in der Dateien-App und werden beim Deinstallieren der App gelöscht. Verwenden Sie „Tresor exportieren“ in der Befehlspalette, um den geöffneten Tresor in eine Datei Ihrer Wahl zu kopieren, und „Tresor importieren“, um sie später wiederherzustellen."
+            "Ihre Tresore gehören zu Muninn und bleiben privat. Sie sind keine Ordner in der Dateien-App und werden beim Deinstallieren der App gelöscht. Verwenden Sie „Tresor exportieren“ in den Einstellungen oder der Befehlspalette, um den geöffneten Tresor in eine Datei Ihrer Wahl zu kopieren, und „Tresor importieren“, um sie später wiederherzustellen."
         }
         Key::SettingsVaultsWebTitle => "Tresorspeicher in diesem Browser",
         Key::SettingsVaultsWebBody => {
-            "Ihr Tresor liegt im privaten Speicher dieses Browsers für diese Website. Er ist kein Ordner in Ihrem Betriebssystem. Exportieren in den Einstellungen erstellt eine dauerhafte Kopie."
+            "Ihr Tresor liegt im privaten Speicher dieses Browsers für diese Website. Er ist kein Ordner in Ihrem Betriebssystem. Tresor exportieren erstellt eine dauerhafte Kopie."
         }
         Key::SettingsVaultsWebName => "Browser-Tresor",
         Key::SettingsVaultsPrivateTitle => "Tresore auf diesem Telefon",
@@ -639,9 +648,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Wählen Sie oben eine Tafel oder erstellen Sie eine neue. Tafeln sind Excalidraw-Dateien in Ihrem Tresor."
         }
         Key::BoardPageEmptyCanvas => "Auf dieser Tafel ist noch nichts gezeichnet",
-        Key::BoardPageHint => {
-            "Klicken/Ziehen auswählen · Entf löschen · ⌘Z rückgängig · R D O A L P zeichnen · H verschieben · ⌘L Notiz verknüpfen · ⌘S speichern · 0 einpassen"
-        }
+        Key::BoardPageHint => pick(
+            "Klicken/Ziehen auswählen · Entf löschen · ⌘Z rückgängig · R D O A L P zeichnen · H verschieben · ⌘L Notiz verknüpfen · ⌘S speichern · 0 einpassen",
+            "Klicken/Ziehen auswählen · Entf löschen · Ctrl+Z rückgängig · R D O A L P zeichnen · H verschieben · Ctrl+L Notiz verknüpfen · Ctrl+S speichern · 0 einpassen",
+        ),
         Key::BoardPageHintCompact => {
             "Werkzeug zum Zeichnen wählen · Ziehen zum Auswählen oder Bewegen · Hand verschiebt die Ansicht · Doppeltippen zum Einpassen"
         }
@@ -674,7 +684,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardToolText => "Text",
         Key::BoardToolTextHelp => "Text platzieren, dann tippen (T)",
         Key::BoardLinkTitle => "Notiz verknüpfen",
-        Key::BoardLinkHelp => "Ausgewählte Elemente mit einer Notiz verknüpfen (⌘L)",
+        Key::BoardLinkHelp => pick(
+            "Ausgewählte Elemente mit einer Notiz verknüpfen (⌘L)",
+            "Ausgewählte Elemente mit einer Notiz verknüpfen (Ctrl+L)",
+        ),
         Key::BoardLinkName => "Notizname oder -pfad",
         Key::BoardLinkHint => "ein Name oder Tresorpfad · leer hebt die Verknüpfung auf",
         Key::BoardRenameName => "Tafelname",
@@ -766,13 +779,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::KanbanPageOpenMarkdown => "Als Markdown öffnen",
         Key::KanbanPageResolveConflict => "Konflikt beheben",
         Key::KanbanPageEmptyTitle => "Kein Kanban geöffnet",
-        Key::KanbanPageEmptyDetail => {
-            if cfg!(target_os = "macos") {
-                "Wählen Sie eine Kanban-Notiz und drücken Sie dann ⌘5, um sie als Tafel anzuzeigen."
-            } else {
-                "Wählen Sie eine Kanban-Notiz und drücken Sie dann Ctrl+5, um sie als Tafel anzuzeigen."
-            }
-        }
+        Key::KanbanPageEmptyDetail => pick(
+            "Wählen Sie eine Kanban-Notiz und drücken Sie dann ⌘5, um sie als Tafel anzuzeigen.",
+            "Wählen Sie eine Kanban-Notiz und drücken Sie dann Ctrl+5, um sie als Tafel anzuzeigen.",
+        ),
         Key::KanbanPageInvalidTitle => "Diese Notiz kann nicht als Kanban angezeigt werden",
         Key::KanbanPageInvalidDetail => {
             "Ihre Einstellungszeile ist unvollständig oder kein gültiges JSON. Die Datei bleibt unverändert."
@@ -931,9 +941,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Ein Notizpfad, dessen Text am Anfang der neuen Notiz steht; leer verwendet die App-Notizvorlage."
         }
         Key::KanbanSettingKanbanAutosaveLabel => "Kanban-Änderungen automatisch speichern",
-        Key::KanbanSettingKanbanAutosaveHelp => {
-            "Speichert ungespeicherte Kanban-Änderungen, sobald sie ruhen. Aus überlässt das Speichern ⌘S."
-        }
+        Key::KanbanSettingKanbanAutosaveHelp => pick(
+            "Speichert ungespeicherte Kanban-Änderungen, sobald sie ruhen. Aus überlässt das Speichern ⌘S.",
+            "Speichert ungespeicherte Kanban-Änderungen, sobald sie ruhen. Aus überlässt das Speichern Ctrl+S.",
+        ),
         Key::StatusSaving => "Wird gespeichert…",
         Key::StatusSaved => "Gespeichert",
         Key::StatusAutosaveOn => "Automatisches Speichern ein",
@@ -1059,7 +1070,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SidebarBoards => "TAFELN",
         Key::SidebarTheVaultRoot => "das Stammverzeichnis",
         Key::SettingsTitle => "Einstellungen",
-        Key::TopbarSettingsHelp => "Einstellungen (Ctrl+,)",
+        Key::TopbarSettingsHelp => pick("Einstellungen (⌘,)", "Einstellungen (Ctrl+,)"),
         Key::TopbarHideSidebar => "Seitenleiste ausblenden",
         Key::TopbarShowSidebar => "Seitenleiste anzeigen",
         Key::SettingsChangesSave => "Änderungen werden automatisch gespeichert.",
@@ -1109,7 +1120,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewPropertiesToggle => "Eigenschaften ein- oder ausblenden",
         Key::SettingsPropertiesVisibilityTitle => "Notizeigenschaften im Lesemodus",
         Key::SettingsPropertiesVisibilityCaption => {
-            "Zeigt den YAML-Kopf als schreibgeschützten Abschnitt über dem Text. Notizdateien werden nie verändert."
+            "Zeigt den YAML-Kopf über dem Text. Flache Eigenschaften lassen sich ausdrücklich bearbeiten; unbekanntes YAML bleibt erhalten."
         }
         Key::SettingsPropertiesVisible => "Eigenschaften",
         Key::SettingsPropertiesHidden => "Ausgeblendet",
@@ -1131,12 +1142,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::StartupScanning => "Ihr Tresor wird gescannt",
         Key::StartupScanCancelled => "Scan abgebrochen",
         Key::StartupCouldNotOpen => "Tresor konnte nicht geöffnet werden",
-        Key::StartupRetryHint => {
-            "„Erneut versuchen“ scannt den Tresor erneut, oder wählen Sie in den Einstellungen (Ctrl+,) einen anderen Ordner."
-        }
-        Key::StartupPickFolderHint => {
-            "Wählen Sie in den Einstellungen (Ctrl+,) einen anderen Ordner oder übergeben Sie --vault / setzen Sie MUNINN_VAULT."
-        }
+        Key::StartupRetryHint => pick(
+            "„Erneut versuchen“ scannt den Tresor erneut, oder wählen Sie in den Einstellungen (⌘,) einen anderen Ordner.",
+            "„Erneut versuchen“ scannt den Tresor erneut, oder wählen Sie in den Einstellungen (Ctrl+,) einen anderen Ordner.",
+        ),
+        Key::StartupPickFolderHint => pick(
+            "Wählen Sie in den Einstellungen (⌘,) einen anderen Ordner oder übergeben Sie --vault / setzen Sie MUNINN_VAULT.",
+            "Wählen Sie in den Einstellungen (Ctrl+,) einen anderen Ordner oder übergeben Sie --vault / setzen Sie MUNINN_VAULT.",
+        ),
         Key::ModeWrite => "Schreiben",
         Key::ModeRead => "Lesen",
         Key::ModeGraph => "Graph",
@@ -1415,5 +1428,167 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Speichern oder klären Sie die aktuelle Notiz, bevor Sie importieren"
         }
         Key::SearchOpenImageResult => "Bildfund öffnen",
+        Key::TrashEmptyConfirm => {
+            "Alles im Papierkorb endgültig löschen? Dies kann nicht rückgängig gemacht werden."
+        }
+        Key::SettingsVaultsBackupTitle => "Tresorsicherung",
+        Key::SettingsVaultsBackupCaption => {
+            "Speichern Sie eine Kopie dieses Tresors oder stellen Sie eine wieder her. Importe werden abgelehnt, solange die geöffnete Notiz ungespeicherte Änderungen hat."
+        }
+        Key::PaletteActionOpenDailyNote => "Heutige Notiz öffnen",
+        Key::PaletteActionNewFromTemplate => "Neue Notiz aus Vorlage…",
+        Key::PaletteActionTogglePin => "Notiz anheften oder lösen",
+        Key::PaletteActionToggleSidebar => "Seitenleiste umschalten",
+        Key::PaletteActionOpenHelp => "Hilfe öffnen",
+        Key::PaletteActionOpenSettingsVaults => "Registerkarte Tresore öffnen",
+        Key::PaletteActionOpenSettingsEditor => "Registerkarte Editor öffnen",
+        Key::PaletteActionOpenSettingsAppearance => "Registerkarte Darstellung öffnen",
+        Key::PaletteActionCopyNoteAsMarkdown => "Notiz als Markdown kopieren",
+        Key::PaletteHintDaily => "Täglich",
+        Key::PaletteHintTemplates => "Vorlagen",
+        Key::PaletteHintPin => "Favoriten",
+        Key::PaletteHintAppearance => "Darstellung",
+        Key::PaletteHintEditor => "Bearbeiten",
+        Key::PaletteHintCopy => "Kopieren",
+        Key::PaletteHintSidebar => "Seitenleiste",
+        Key::PaletteKeywordsOpenDailyNote => "heute täglich journal öffnen",
+        Key::PaletteKeywordsNewFromTemplate => "vorlage neue notiz erstellen aus",
+        Key::PaletteKeywordsTogglePin => "anheften lösen favorit lesezeichen",
+        Key::PaletteKeywordsToggleSidebar => "seitenleiste anzeigen ausblenden liste notizen",
+        Key::PaletteKeywordsOpenHelp => "hilfe tastenkurzbefehle tasten",
+        Key::PaletteKeywordsOpenSettingsVaults => "tresore ordner wechseln optionen einstellungen",
+        Key::PaletteKeywordsOpenSettingsEditor => {
+            "editor vorlage automatisch speichern optionen einstellungen"
+        }
+        Key::PaletteKeywordsOpenSettingsAppearance => {
+            "darstellung thema sprache dichte optionen einstellungen"
+        }
+        Key::PaletteKeywordsCopyNoteAsMarkdown => "kopieren notiz markdown zwischenablage",
+        Key::PaletteSectionTemplates => "Vorlagen",
+        Key::TemplatePickerTitle => "Vorlage einfügen",
+        Key::TemplatePickerEmpty => "Keine Vorlagen in diesem Ordner",
+        Key::StatusNoteCopied => "Notiz als Markdown kopiert",
+        Key::StatusReadingTime => "Min. Lesezeit",
+        Key::SidebarPinned => "ANGEHEFTET",
+        Key::MenuPinNote => "Notiz anheften",
+        Key::MenuUnpinNote => "Notiz lösen",
+        Key::PaletteActionExportNoteMarkdown => "Notiz als Markdown exportieren…",
+        Key::PaletteActionExportNoteHtml => "Notiz als HTML exportieren…",
+        Key::PaletteKeywordsExportNoteMarkdown => {
+            "exportieren notiz markdown speichern datei herunterladen"
+        }
+        Key::PaletteKeywordsExportNoteHtml => "exportieren notiz html webseite speichern datei",
+        Key::PaletteHintExportMarkdown => "Markdown-Datei",
+        Key::PaletteHintExportHtml => "HTML-Datei",
+        Key::ExportDialogTitleMarkdown => "Notiz als Markdown exportieren",
+        Key::ExportDialogTitleHtml => "Notiz als HTML exportieren",
+        Key::ExportFilterMarkdown => "Markdown-Dateien",
+        Key::ExportFilterHtml => "HTML-Seiten",
+        Key::ExportFallbackTitle => "Ohne Titel",
+        Key::StatusNoteExportedMarkdown => "Notiz als Markdown exportiert",
+        Key::StatusNoteExportedHtml => "Notiz als HTML exportiert",
+        Key::ErrorExportNote => "Die Notiz konnte nicht exportiert werden.",
+        Key::ErrorExportLocked => {
+            "Entsperren Sie die Notiz vor dem Export; gesperrte Notizen bleiben verschlüsselt."
+        }
+        Key::ErrorExportNoNote => {
+            "Öffnen Sie eine Notiz in Schreiben oder Lesen, um sie zu exportieren."
+        }
+        Key::ErrorSaveNoteBeforeExport => {
+            "Speichern oder klären Sie die aktuelle Notiz, bevor Sie exportieren"
+        }
+        Key::PaletteActionOpenTrash => "Papierkorb öffnen",
+        Key::PaletteKeywordsOpenTrash => {
+            "papierkorb gelöschte wiederherstellen wiederherstellung notizen entfernt"
+        }
+        Key::TrashSubtitle => "Gelöschte Notizen wiederherstellen oder endgültig entfernen.",
+        Key::TrashEmptyHint => {
+            "Gelöschte Notizen erscheinen hier, bis Sie sie wiederherstellen oder den Papierkorb leeren."
+        }
+        Key::TrashRestore => "Wiederherstellen",
+        Key::TrashRestoreAll => "Alle wiederherstellen",
+        Key::TrashDeletedLabel => "Gelöscht",
+        Key::StatusTrashRestored => "Notiz aus dem Papierkorb wiederhergestellt",
+        Key::StatusTrashRestoredAll => "Alle Dateien aus dem Papierkorb wiederhergestellt",
+        Key::ErrorSaveNoteBeforeTrashRestore => {
+            "Speichern oder klären Sie die aktuelle Notiz, bevor Sie aus dem Papierkorb wiederherstellen"
+        }
+        Key::PreviewOutline => "GLIEDERUNG",
+        Key::PreviewOutlineToggle => "Gliederung ein- oder ausblenden",
+        Key::PropertiesEditButton => "Bearbeiten",
+        Key::PropertiesTitle => "Eigenschaften bearbeiten",
+        Key::PropertiesKey => "Eigenschaftsschlüssel",
+        Key::PropertiesValue => "Eigenschaftswert",
+        Key::PropertiesRemove => "Entfernen",
+        Key::PropertiesRestore => "Wiederherstellen",
+        Key::PropertiesRemoved => "Wird entfernt",
+        Key::PropertiesAdd => "Eigenschaft hinzufügen",
+        Key::PropertiesEmpty => "Noch keine Eigenschaften. Fügen Sie unten eine hinzu.",
+        Key::PropertiesUnsupportedReadOnly => {
+            "Nicht unterstützte YAML-Formen bleiben schreibgeschützt und werden unverändert erhalten."
+        }
+        Key::PropertiesErrorNoNote => {
+            "Öffnen Sie eine Notiz in Schreiben oder Lesen, um ihre Eigenschaften zu bearbeiten."
+        }
+        Key::PropertiesErrorLocked => {
+            "Eigenschaften einer gesperrten Notiz können nicht bearbeitet werden."
+        }
+        Key::PropertiesErrorInvalidKey => {
+            "Eigenschaftsschlüssel dürfen nicht leer sein und keine Leerzeichen, Doppelpunkte oder YAML-Indikatoren enthalten."
+        }
+        Key::PropertiesErrorDuplicateKey => {
+            "Dieser Eigenschaftsschlüssel wird bereits mehrfach verwendet."
+        }
+        Key::PropertiesErrorUnsupportedShape => {
+            "Diese Eigenschaft hat eine verschachtelte oder nicht unterstützte YAML-Form und kann nicht bearbeitet werden."
+        }
+        Key::PropertiesErrorConflict => {
+            "Die Notiz wurde auf dem Datenträger geändert. Klären Sie den Konflikt vor dem Speichern der Eigenschaften."
+        }
+        Key::PropertiesErrorSync => {
+            "Warten Sie, bis der Synchronisierungslauf beendet ist, bevor Sie Eigenschaften speichern."
+        }
+        Key::PropertiesErrorSaveFailed => "Die Notiz konnte nicht gespeichert werden.",
+        Key::PaletteActionEditProperties => "Eigenschaften bearbeiten",
+        Key::PaletteHintEditProperties => "Eigenschaften",
+        Key::PaletteKeywordsEditProperties => {
+            "eigenschaften frontmatter metadaten felder yaml bearbeiten"
+        }
+        Key::HistoryTitle => "Versionsverlauf",
+        Key::HistorySubtitle => {
+            "Gespeicherte Versionen liegen außerhalb des Tresors. Beim Wiederherstellen wird die gewählte Version zurückgeschrieben und die aktuelle vorher als Schnappschuss gesichert."
+        }
+        Key::HistoryEmpty => "Noch keine gespeicherten Versionen für diese Notiz",
+        Key::HistoryEmptyHint => {
+            "Eine Version wird gespeichert, bevor eine Notiz überschrieben, wiederhergestellt oder gelöscht wird."
+        }
+        Key::HistoryRefresh => "Aktualisieren",
+        Key::HistoryRestore => "Wiederherstellen",
+        Key::HistoryLockedHint => {
+            "Gesperrte Notizen speichern nur verschlüsselte Hüllen. Das Wiederherstellen einer gesperrten Notiz wird hier abgelehnt."
+        }
+        Key::HistoryUnavailable => {
+            "Der Versionsverlauf ist nicht verfügbar, weil kein Zustandsspeicher registriert ist"
+        }
+        Key::HistoryNoNote => "Öffnen Sie eine Notiz, um ihren Versionsverlauf zu sehen",
+        Key::HistoryRestoreLocked => {
+            "Gesperrte Notizen können hier nicht aus dem Versionsverlauf wiederhergestellt werden"
+        }
+        Key::HistoryRestoreMissing => "Diese gespeicherte Version ist nicht mehr verfügbar",
+        Key::HistoryRestoreInvalid => "Diese gespeicherte Version ist keine gültige Textnotiz",
+        Key::HistoryRestoreConflict => {
+            "Die Notiz wurde auf dem Datenträger geändert, bevor sie wiederhergestellt werden konnte"
+        }
+        Key::HistoryRestoreFailed => "Diese Version konnte nicht wiederhergestellt werden",
+        Key::HistoryRestored => "Notiz aus dem Versionsverlauf wiederhergestellt",
+        Key::ErrorSaveNoteBeforeHistoryRestore => {
+            "Speichern oder klären Sie die aktuelle Notiz, bevor Sie eine gespeicherte Version wiederherstellen"
+        }
+        Key::MenuVersionHistory => "Versionsverlauf",
+        Key::PaletteActionOpenHistory => "Versionsverlauf öffnen",
+        Key::PaletteHintHistory => "Verlauf",
+        Key::PaletteKeywordsHistory => {
+            "verlauf versionen schnappschüsse wiederherstellen frühere revisionen rückgängig"
+        }
     }
 }

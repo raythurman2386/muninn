@@ -1,0 +1,298 @@
+//! Native [`StateHome`] for the local version history (competitive R3).
+//!
+//! The desktop has no OPFS mirror: its state home is the XDG state directory.
+//! [`NativeStateHome`] exposes the small slice of that directory that
+//! [`HistoryStore`](muninn_core::HistoryStore) needs, with the same key
+//! spelling the browser's registered state home uses (`muninn/...`). The
+//! native root is `<state home>/muninn`, and every key must be a safe relative
+//! path below it: no absolute paths, no `..`, no backslashes or control
+//! characters. Traversal is therefore impossible even if a future caller
+//! passes a key built from note data.
+//!
+//! `put` writes a hidden temp file beside the target, fsyncs it and renames it
+//! into place, matching the vault's atomic write contract. `remove` is
+//! idempotent and `list` returns matching keys sorted, ignoring symlinks and
+//! malformed names.
+
+use std::fs::{self, File};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use muninn_core::StateHome;
+
+/// Prefix every state-home key shares; native paths are joined below
+/// `<state home>/muninn`.
+const APP_PREFIX: &str = "muninn/";
+
+/// Distinguishes temp files written by the same process.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The native state home rooted at `<state home>/muninn`.
+#[derive(Clone, Debug)]
+pub(crate) struct NativeStateHome {
+    root: PathBuf,
+}
+
+impl NativeStateHome {
+    /// Build a state home over `<state_home>/muninn`.
+    pub(crate) fn new(state_home: &Path) -> Self {
+        Self {
+            root: state_home.join("muninn"),
+        }
+    }
+
+    fn path_for(&self, key: &str) -> io::Result<PathBuf> {
+        validate_key(key)?;
+        let rest = key.strip_prefix(APP_PREFIX).ok_or_else(invalid)?;
+        if rest.is_empty() {
+            return Err(invalid());
+        }
+        let mut path = self.root.clone();
+        for segment in rest.split('/') {
+            path.push(segment);
+        }
+        Ok(path)
+    }
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "state home key must be a safe relative muninn/ path",
+    )
+}
+
+fn safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~'))
+}
+
+fn validate_key(key: &str) -> io::Result<()> {
+    if key.is_empty() || key.starts_with('/') || key.contains('\\') || key.contains('\0') {
+        return Err(invalid());
+    }
+    if !key.split('/').all(safe_segment) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn validate_prefix(prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    if prefix.starts_with('/') || prefix.contains('\\') || prefix.contains('\0') {
+        return false;
+    }
+    let trimmed = prefix.strip_suffix('/').unwrap_or(prefix);
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.split('/').all(safe_segment)
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    fs::remove_file(path).or_else(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn atomic_put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("history");
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.tmp-{}-{counter}", std::process::id()));
+    let result = (|| {
+        let mut file = File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn collect_files(dir: &Path, root: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            collect_files(&path, root, out);
+        } else if kind.is_file() {
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let mut key = String::from(APP_PREFIX);
+            let mut first = true;
+            let mut valid = true;
+            for component in rel.components() {
+                let std::path::Component::Normal(part) = component else {
+                    valid = false;
+                    break;
+                };
+                let Some(part) = part.to_str() else {
+                    valid = false;
+                    break;
+                };
+                if !safe_segment(part) {
+                    valid = false;
+                    break;
+                }
+                if !first {
+                    key.push('/');
+                }
+                key.push_str(part);
+                first = false;
+            }
+            if valid && !first {
+                out.push(key);
+            }
+        }
+    }
+}
+
+impl StateHome for NativeStateHome {
+    fn get(&self, key: &str) -> Option<Vec<u8>> {
+        let path = self.path_for(key).ok()?;
+        fs::read(path).ok()
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.path_for(key)?;
+        atomic_put(&path, bytes)
+    }
+
+    fn remove(&self, key: &str) -> io::Result<()> {
+        remove_if_present(&self.path_for(key)?)
+    }
+
+    fn list(&self, prefix: &str) -> Vec<String> {
+        if !validate_prefix(prefix) {
+            return Vec::new();
+        }
+        if !prefix.is_empty() && !prefix.starts_with(APP_PREFIX) && !APP_PREFIX.starts_with(prefix)
+        {
+            return Vec::new();
+        }
+        let mut keys = Vec::new();
+        collect_files(&self.root, &self.root, &mut keys);
+        keys.retain(|key| key.starts_with(prefix));
+        keys.sort();
+        keys
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "muninn-history-home-{tag}-{}-{}",
+            std::process::id(),
+            TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn put_get_list_remove_round_trip_and_sort() {
+        let dir = temp_home("roundtrip");
+        let home = NativeStateHome::new(&dir);
+        let key_b = "muninn/history/aa/62/20-1";
+        let key_a = "muninn/history/aa/61/10-1";
+        home.put(key_b, b"two").unwrap();
+        home.put(key_a, b"one").unwrap();
+        assert_eq!(home.get(key_a).as_deref(), Some(&b"one"[..]));
+        assert_eq!(home.get(key_b).as_deref(), Some(&b"two"[..]));
+        assert_eq!(home.list("muninn/history/"), vec![key_a, key_b]);
+        assert_eq!(home.list("muninn/history/aa/61/"), vec![key_a]);
+        assert!(home.list("muninn/other/").is_empty());
+        assert_eq!(
+            fs::read(dir.join("muninn/history/aa/61/10-1")).unwrap(),
+            b"one"
+        );
+
+        // A put replaces whole bytes; remove is idempotent.
+        home.put(key_a, b"replaced").unwrap();
+        assert_eq!(home.get(key_a).as_deref(), Some(&b"replaced"[..]));
+        home.remove(key_a).unwrap();
+        home.remove(key_a).unwrap();
+        assert_eq!(home.get(key_a), None);
+        assert_eq!(home.list("muninn/history/"), vec![key_b]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsafe_keys_and_prefixes_are_refused_and_never_escape() {
+        let dir = temp_home("keys");
+        let home = NativeStateHome::new(&dir);
+        for key in [
+            "",
+            "/abs",
+            "../escape",
+            "muninn/../escape",
+            "muninn/a//b",
+            "muninn/a/./b",
+            "muninn/a\\b",
+            "muninn/a\0b",
+            "other/key",
+            "muninn/a:b",
+        ] {
+            assert_eq!(
+                home.put(key, b"x").unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{key:?}"
+            );
+            assert_eq!(
+                home.remove(key).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{key:?}"
+            );
+            assert_eq!(home.get(key), None, "{key:?}");
+        }
+        for prefix in ["../", "muninn/../", "muninn/a\\b/", "/abs"] {
+            assert!(home.list(prefix).is_empty(), "{prefix:?}");
+        }
+        assert!(!dir.join("muninn").exists() || fs::read_dir(&dir).unwrap().count() == 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_default_clock_is_unix_seconds() {
+        let dir = temp_home("clock");
+        let home = NativeStateHome::new(&dir);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        assert!(muninn_core::StateHome::now_secs(&home) + 5 >= now);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

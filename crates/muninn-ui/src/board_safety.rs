@@ -37,7 +37,9 @@ use muninn_i18n::{
 
 use crate::board_tools::fingerprint;
 use crate::board_view::{BoardStatus, OpenBoard};
-use crate::doc_sync::{RECOVERY_IDLE, RECOVERY_MAX_AGE, Rest, copy_path, inside_vault, quit_rule};
+use crate::doc_sync::{
+    RECOVERY_IDLE, RECOVERY_MAX_AGE, Rest, inside_vault, path_exists, quit_rule, save_new_copy,
+};
 use crate::state::conflict_stamp;
 use crate::{Mode, State};
 
@@ -149,6 +151,9 @@ impl State {
     /// Keep mine: write the drawing to the board's own path even though the
     /// file changed or was removed. Still refused outside the open vault.
     pub fn board_keep_mine(&mut self) -> bool {
+        if self.sync_is_running() {
+            return false;
+        }
         let root = self.vault.root.clone();
         let store = self.vault.store();
         let Some(open) = &mut self.board_open else {
@@ -189,6 +194,9 @@ impl State {
     /// when its folder is gone) and make that the open board. The original
     /// file, whatever it holds now, is left alone.
     pub fn board_save_copy(&mut self) -> bool {
+        if self.sync_is_running() {
+            return false;
+        }
         let root = self.vault.root.clone();
         let store = self.vault.store();
         let Some(open) = &mut self.board_open else {
@@ -198,20 +206,27 @@ impl State {
             return false;
         }
         let old_rel = open.rel();
-        let copy = copy_path(&root, &open.path, &conflict_stamp());
-        let saved = std::mem::replace(&mut open.path, copy.clone());
-        // `write_board` checks the fingerprint of the target: a new file has
-        // none, so write directly through the vault's store, which is the
-        // native atomic save and OPFS in a browser.
-        let Some(model) = &open.model else {
+        let Some(json) = open.model.as_ref().map(Board::to_json) else {
             return false;
         };
-        let json = model.to_json();
-        if let Err(e) = model.save_to(&*store, &copy) {
-            open.path = saved;
-            open.status = BoardStatus::Failed(kanban_could_not_save_copy(e));
-            return false;
-        }
+        // `write_board` checks the fingerprint of the target: a new file has
+        // none, so create the copy exclusively through the vault's store,
+        // which is the native atomic save and OPFS in a browser, and never
+        // replaces an existing conflict copy.
+        let copy = match save_new_copy(
+            &*store,
+            &root,
+            &open.path,
+            &conflict_stamp(),
+            json.as_bytes(),
+        ) {
+            Ok(copy) => copy,
+            Err(e) => {
+                open.status = BoardStatus::Failed(kanban_could_not_save_copy(e));
+                return false;
+            }
+        };
+        open.path = copy.clone();
         open.disk = Some(fingerprint(&json));
         open.status = BoardStatus::Saved;
         open.conflict = None;
@@ -230,6 +245,9 @@ impl State {
     /// Load theirs (or Discard when the file is gone): drop the unsaved
     /// drawing and its recovery copy for what is on disk.
     pub fn board_discard(&mut self) -> bool {
+        if self.sync_is_running() {
+            return false;
+        }
         let Some(open) = &mut self.board_open else {
             return false;
         };
@@ -239,7 +257,7 @@ impl State {
         let gone = self
             .board_open
             .as_ref()
-            .is_some_and(|open| !open.path.exists());
+            .is_some_and(|open| !path_exists(&open.path));
         if gone {
             self.board_open = None;
             self.board_selected = None;

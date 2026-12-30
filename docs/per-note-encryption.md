@@ -41,10 +41,11 @@ does not get a false sense of security.
   plaintext length to within base64 expansion), modification time, existence
   and the number of locked notes stay visible. Sync sees the same file set as
   before.
-- **Prior copies.** Locking encrypts the current file. Earlier plaintext can
+- **Prior copies.** Locking encrypts the current file and removes Muninn's
+  local version-history snapshots for that note, but earlier plaintext can
   still exist in a vault backup, a version-control history, a sync
   checkpoint, or an immutable provider blob (Drive/Tailscale blobs and GitHub
-  commits are create-only). Muninn does not rewrite history.
+  commits are create-only). Muninn does not rewrite those histories.
 - **Offline guessing.** Someone with the envelope can try passwords offline.
   Argon2id makes each guess expensive; password strength still matters.
 - **Substitution.** Moving a locked envelope over another note's filename

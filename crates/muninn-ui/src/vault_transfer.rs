@@ -19,6 +19,13 @@
 //! unresolved conflict, an import never writes over work the vault has not
 //! persisted, and [`State::finish_vault_import`] re-indexes through the same
 //! `install_store` path the browser boot uses (slice 6a/6b).
+//!
+//! Before writing a picked archive, a host should use
+//! `muninn_transfer::preview_import` / `changed_paths` against the store this
+//! guard returns to confirm additions and overwrites, and may keep
+//! `muninn_transfer::export_zip` of the current vault as a pre-import snapshot.
+//! Default exports omit `.muninn-trash` and preserve locked-note envelopes,
+//! attachments and empty folders.
 
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -88,6 +95,27 @@ impl VaultImportError {
             VaultImportError::Reload => TextKey::WebImportFailed,
         })
     }
+}
+
+/// Safe vault-relative path validation for headless CLI commands that live in
+/// `muninn-app` (which cannot depend on `muninn-transfer` by the layering rule).
+#[must_use]
+pub fn archive_safe_rel(rel: &str) -> Option<String> {
+    muninn_transfer::safe_rel(rel)
+}
+
+/// Export the vault archive bytes for the headless `--export-zip` command.
+pub fn export_archive_bytes(store: &dyn VaultStore) -> Result<Vec<u8>, String> {
+    muninn_transfer::export_zip(store).map_err(|error| error.to_string())
+}
+
+/// Read archive entries for CLI tests and hosts without naming the transfer
+/// crate from a crate outside the allowed dependency edge.
+pub fn read_archive_entries(
+    bytes: &[u8],
+    picked_name: Option<&str>,
+) -> Result<Vec<muninn_transfer::ArchiveEntry>, String> {
+    muninn_transfer::read_archive(bytes, picked_name).map_err(|error| error.to_string())
 }
 
 impl State {

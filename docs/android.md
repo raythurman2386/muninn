@@ -167,7 +167,7 @@ vault first, then export.
 
 The vault lives in app-private storage, so the app is the only thing that can
 read it. The escape hatch is the command palette: **Export vault** writes the
-whole vault to one `.zip` file you choose, and **Import vault** reads that file
+vault to one `.zip` file you choose, and **Import vault** reads that file
 back. Both rows appear only on a host that registered them, which on Android
 means this build; the desktop palette is unchanged.
 
@@ -178,11 +178,14 @@ means this build; the desktop palette is unchanged.
   `FileHandle`; no app-private path is handed to another app, and the app does
   not need read access to your whole storage.
 - **The archive is a stored zip** (method 0, no compression): notes, boards
-  (`.excalidraw`), attachments, dot files and empty folders all leave spelled
-  as they are. It is not zip64, and it holds at most 65,535 members. There is
-  no archive password; a per-note encrypted (locked) note stays as its
-  ciphertext envelope, and every other file is plain text, exactly as it is in
-  the vault.
+  (`.excalidraw`), attachments, other dot files and empty folders all leave
+  spelled as they are. The vault-local `.muninn-trash/` folder is excluded by
+  default so deleted notes do not leak into a backup or a shared archive; the
+  shared codec has an explicit `include_trash` opt-in for other callers, but
+  the app does not expose it. The archive is not zip64, and it holds at most
+  65,535 members. There is no archive password; a per-note encrypted (locked)
+  note stays as its ciphertext envelope, and every other file is plain text,
+  exactly as it is in the vault.
 - **Import merges; it does not delete.** Members are written through the
   vault's atomic store, so files the archive contains are created or replaced
   and files it omits are left alone. A member whose path escapes the vault

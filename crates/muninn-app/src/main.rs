@@ -12,8 +12,9 @@
 //! in `$XDG_CONFIG_HOME/muninn/settings.json`, then falls back to `~/Muninn`.
 //! A missing last vault folder is created empty on first run.
 //!
-//! `--check` and `--list-links` are headless vault inspectors; they return
-//! before any Rune window or GPU context exists. `--trace-autosave` adds every
+//! `--check`, `--list-links`, `--search`, `--new-note` and `--export-zip` are
+//! headless vault commands; they return before any Rune window or GPU context
+//! exists. `--trace-autosave` adds every
 //! autosave tick to `$XDG_STATE_HOME/muninn/session.log` (bare `--trace` is
 //! Rune's own tooling flag and takes a file). `--theme omarchy|system|dark|light`
 //! overrides the persisted theme for this session only (Omarchy is the
@@ -29,12 +30,12 @@
 // platforms are unaffected.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use muninn_core::{Vault, parse_links};
+use muninn_core::{Frontmatter, Vault, block_offset, heading_offset, parse_links};
 use muninn_ui::fonts::{FAMILIES, FONTS};
 use muninn_ui::{
     Mode, NativeAutostart, SHOW_SHORTCUT, Scope, Settings, SettingsTab, ShortcutPort, State,
@@ -42,6 +43,7 @@ use muninn_ui::{
     view,
 };
 use rune::AppSpec;
+use serde_json::{Value, json};
 
 mod fx;
 mod instance;
@@ -113,28 +115,17 @@ fn run_app() {
     // in `extra_args()`. Muninn's session override needs the raw arguments;
     // the app's other flags are there too, so one parse sees all of them.
     let args = raw_args();
-    match cli(&args) {
-        Cli::Check(path) => {
-            let mut out = std::io::stdout().lock();
-            std::process::exit(check_vault(&path, &mut out));
-        }
-        Cli::ListLinks(path) => {
-            let mut out = std::io::stdout().lock();
-            std::process::exit(list_links(&path, &mut out));
-        }
-        Cli::Error(message) => {
-            eprintln!("muninn: {message}\n");
-            print_help(&mut std::io::stderr());
-            std::process::exit(2);
-        }
-        Cli::Run(session_theme) => {
-            *THEME.lock().expect("theme lock") = session_theme;
-        }
+    if let Some(session_theme) = run_cli(&args) {
+        *THEME.lock().expect("theme lock") = session_theme;
     }
     TRACE.store(has_flag(&args, "--trace-autosave"), Ordering::Relaxed);
     let headless = rune::is_headless();
     if !headless {
         recover_previous_update();
+        // Desktop backup/export hooks back Settings › Vaults and the palette's
+        // Export/Import rows. Headless runs never register them, so their
+        // palettes and snapshots stay host-neutral.
+        muninn_ui::desktop_transfer::install();
     }
     // #42: one windowed Muninn per session. Taken before Rune or a GPU
     // context starts, so a second launch exits at once; held until exit.
@@ -279,6 +270,57 @@ fn main() {
         return;
     }
     run_app();
+}
+
+/// Run every headless command (exiting with its status) and return the
+/// session theme for a normal windowed launch.
+fn run_cli(args: &[String]) -> Option<Option<ThemeMode>> {
+    match cli(args) {
+        Cli::Check(path) => {
+            let mut out = std::io::stdout().lock();
+            std::process::exit(check_vault(&path, &mut out));
+        }
+        Cli::CheckJson(path) => {
+            let mut out = std::io::stdout().lock();
+            std::process::exit(check_vault_json(&path, &mut out));
+        }
+        Cli::ListLinks(path) => {
+            let mut out = std::io::stdout().lock();
+            std::process::exit(list_links(&path, &mut out));
+        }
+        Cli::ListLinksJson(path) => {
+            let mut out = std::io::stdout().lock();
+            std::process::exit(list_links_json(&path, &mut out));
+        }
+        Cli::Search { vault, query, json } => {
+            let mut out = std::io::stdout().lock();
+            let code = if json {
+                search_vault_json(&vault, &query, &mut out)
+            } else {
+                search_vault(&vault, &query, &mut out)
+            };
+            std::process::exit(code);
+        }
+        Cli::NewNote {
+            vault,
+            rel,
+            content,
+            json,
+        } => {
+            let mut out = std::io::stdout().lock();
+            std::process::exit(new_note(&vault, &rel, &content, json, &mut out));
+        }
+        Cli::ExportZip { vault, out } => {
+            let mut stdout = std::io::stdout().lock();
+            std::process::exit(export_zip(&vault, &out, &mut stdout));
+        }
+        Cli::Error(message) => {
+            eprintln!("muninn: {message}\n");
+            print_help(&mut std::io::stderr());
+            std::process::exit(2);
+        }
+        Cli::Run(session_theme) => Some(session_theme),
+    }
 }
 
 /// Become the running app, or hand this launch to the one already running
@@ -480,7 +522,15 @@ fn poll(s: &mut State, t: f64, tx: &mut rune::Tx) -> bool {
     // Proof / test hooks. Debug builds only — must not ship in a release AppImage.
     #[cfg(debug_assertions)]
     maybe_inject_and_dump(s);
-    poll_ui(s, t, tx)
+    let changed = poll_ui(s, t, tx);
+    // Ask for the next poll *before* draining, as the Android host does: a
+    // worker that finishes between the drain and this check still gets a wake
+    // and its status line is painted.
+    if muninn_ui::desktop_transfer::busy() {
+        tx.wake_after(muninn_ui::desktop_transfer::POLL);
+    }
+    let drained = muninn_ui::desktop_transfer::drain(s);
+    changed || drained
 }
 
 /// A window error with no visible window is a startup failure; a visible
@@ -552,38 +602,150 @@ fn init() -> State {
 enum Cli {
     Run(Option<ThemeMode>),
     Check(PathBuf),
+    CheckJson(PathBuf),
     ListLinks(PathBuf),
+    ListLinksJson(PathBuf),
+    Search {
+        vault: PathBuf,
+        query: String,
+        json: bool,
+    },
+    NewNote {
+        vault: PathBuf,
+        rel: String,
+        content: NoteContent,
+        json: bool,
+    },
+    ExportZip {
+        vault: PathBuf,
+        out: PathBuf,
+    },
     Error(String),
 }
 
+/// Where `--new-note` gets its body from.
+enum NoteContent {
+    /// The app's default new-note body: a `# Title` heading.
+    Default,
+    /// Exact text from `--content`.
+    Text(String),
+    /// UTF-8 bytes read from `--body-file`.
+    File(PathBuf),
+}
+
 fn cli(args: &[String]) -> Cli {
-    let theme = match flag_value(args, "--theme") {
+    let theme = match parse_theme(args) {
+        Ok(theme) => theme,
         Err(message) => return Cli::Error(message),
-        Ok(None) => None,
-        Ok(Some(path)) => match path.to_str() {
-            Some("omarchy") => Some(ThemeMode::Omarchy),
-            Some("system") => Some(ThemeMode::Follow),
-            Some("dark") => Some(ThemeMode::Dark),
-            Some("light") => Some(ThemeMode::Light),
-            other => {
-                return Cli::Error(format!(
-                    "--theme needs one of omarchy|system|dark|light, got {:?}",
-                    other.unwrap_or_default()
-                ));
-            }
-        },
     };
-    match flag_value(args, "--check") {
-        Err(message) => return Cli::Error(message),
-        Ok(Some(path)) => return Cli::Check(path),
+    let json = has_flag(args, "--json");
+    match parse_vault_command(args, json) {
+        Ok(Some(command)) => return command,
         Ok(None) => {}
+        Err(message) => return Cli::Error(message),
     }
-    match flag_value(args, "--list-links") {
-        Err(message) => return Cli::Error(message),
-        Ok(Some(path)) => return Cli::ListLinks(path),
-        Ok(None) => {}
+    if json {
+        return Cli::Error(
+            "--json needs --check or --list-links (or --search / --new-note)".to_owned(),
+        );
     }
     Cli::Run(theme)
+}
+
+fn parse_theme(args: &[String]) -> Result<Option<ThemeMode>, String> {
+    let Some(path) = flag_value(args, "--theme")? else {
+        return Ok(None);
+    };
+    match path.to_str() {
+        Some("omarchy") => Ok(Some(ThemeMode::Omarchy)),
+        Some("system") => Ok(Some(ThemeMode::Follow)),
+        Some("dark") => Ok(Some(ThemeMode::Dark)),
+        Some("light") => Ok(Some(ThemeMode::Light)),
+        other => Err(format!(
+            "--theme needs one of omarchy|system|dark|light, got {:?}",
+            other.unwrap_or_default()
+        )),
+    }
+}
+
+fn parse_vault_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
+    if let Some(command) = parse_inspect_command(args, json)? {
+        return Ok(Some(command));
+    }
+    if let Some(command) = parse_search_command(args, json)? {
+        return Ok(Some(command));
+    }
+    if let Some(command) = parse_new_note_command(args, json)? {
+        return Ok(Some(command));
+    }
+    parse_export_zip_command(args, json)
+}
+
+fn parse_inspect_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
+    if let Some(path) = flag_value_skipping(args, "--check", "--json")? {
+        return Ok(Some(if json {
+            Cli::CheckJson(path)
+        } else {
+            Cli::Check(path)
+        }));
+    }
+    if let Some(path) = flag_value_skipping(args, "--list-links", "--json")? {
+        return Ok(Some(if json {
+            Cli::ListLinksJson(path)
+        } else {
+            Cli::ListLinks(path)
+        }));
+    }
+    Ok(None)
+}
+
+fn parse_search_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
+    let Some(values) = flag_values_skipping(args, "--search", 2, "--json", "<vault> <query>")?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Cli::Search {
+        vault: PathBuf::from(&values[0]),
+        query: values[1].clone(),
+        json,
+    }))
+}
+
+fn parse_new_note_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
+    let Some(values) = flag_values_skipping(args, "--new-note", 2, "--json", "<vault> <rel>")?
+    else {
+        return Ok(None);
+    };
+    let content_flag = flag_string_skipping(args, "--content", "--json")?;
+    let body_file = flag_string_skipping(args, "--body-file", "--json")?.map(PathBuf::from);
+    let content = match (content_flag, body_file) {
+        (Some(_), Some(_)) => {
+            return Err("--content and --body-file are mutually exclusive".to_owned());
+        }
+        (Some(text), None) => NoteContent::Text(text),
+        (None, Some(path)) => NoteContent::File(path),
+        (None, None) => NoteContent::Default,
+    };
+    Ok(Some(Cli::NewNote {
+        vault: PathBuf::from(&values[0]),
+        rel: values[1].clone(),
+        content,
+        json,
+    }))
+}
+
+fn parse_export_zip_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
+    let Some(values) = flag_values_skipping(args, "--export-zip", 2, "--json", "<vault> <out>")?
+    else {
+        return Ok(None);
+    };
+    if json {
+        return Err("--json is not supported by --export-zip".to_owned());
+    }
+    Ok(Some(Cli::ExportZip {
+        vault: PathBuf::from(&values[0]),
+        out: PathBuf::from(&values[1]),
+    }))
 }
 
 /// Every process argument, including the flags Rune parses for itself.
@@ -623,6 +785,115 @@ fn flag_value(args: &[String], flag: &str) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
+/// `--flag PATH` or `--flag=PATH`, allowing `--json` between the flag and its
+/// value (`--check --json PATH`). `Ok(None)` means the flag is absent.
+fn flag_value_skipping(args: &[String], flag: &str, skip: &str) -> Result<Option<PathBuf>, String> {
+    let joined = format!("{flag}=");
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == flag {
+            let mut j = i + 1;
+            while args.get(j).is_some_and(|arg| arg == skip) {
+                j += 1;
+            }
+            return match args.get(j) {
+                Some(value) if !value.starts_with('-') && !value.is_empty() => {
+                    Ok(Some(PathBuf::from(value)))
+                }
+                _ => Err(format!("{flag} needs a value")),
+            };
+        }
+        if let Some(value) = args[i].strip_prefix(&joined) {
+            return if value.is_empty() {
+                Err(format!("{flag} needs a value"))
+            } else {
+                Ok(Some(PathBuf::from(value)))
+            };
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+/// `--flag V1 V2 …` or `--flag=V1 V2`, skipping `skip` (`--json`) between
+/// the flag and its values. `Ok(None)` means the flag is absent.
+fn flag_values_skipping(
+    args: &[String],
+    flag: &str,
+    count: usize,
+    skip: &str,
+    usage: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let joined = format!("{flag}=");
+    let mut i = 0;
+    while i < args.len() {
+        let mut values = Vec::with_capacity(count);
+        let mut j = i + 1;
+        if let Some(value) = args[i].strip_prefix(&joined) {
+            if value.is_empty() {
+                return Err(format!("{flag} needs {usage}"));
+            }
+            values.push(value.to_owned());
+        } else if args[i] == flag {
+            // Values start at i + 1.
+        } else {
+            i += 1;
+            continue;
+        }
+        while j < args.len() && values.len() < count {
+            let arg = &args[j];
+            if arg == skip {
+                j += 1;
+                continue;
+            }
+            if is_option_token(arg) {
+                break;
+            }
+            values.push(arg.clone());
+            j += 1;
+        }
+        if values.len() == count {
+            return Ok(Some(values));
+        }
+        return Err(format!("{flag} needs {usage}"));
+    }
+    Ok(None)
+}
+
+/// One string value for `--flag VALUE` / `--flag=VALUE`, skipping `--json`
+/// between flag and value. Values may start with a single `-` (a search
+/// negation or a Markdown list bullet), but a long option is a missing value.
+fn flag_string_skipping(args: &[String], flag: &str, skip: &str) -> Result<Option<String>, String> {
+    let joined = format!("{flag}=");
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(value) = args[i].strip_prefix(&joined) {
+            if value.is_empty() {
+                return Err(format!("{flag} needs a value"));
+            }
+            return Ok(Some(value.to_owned()));
+        }
+        if args[i] == flag {
+            let mut j = i + 1;
+            while args.get(j).is_some_and(|arg| arg == skip) {
+                j += 1;
+            }
+            return match args.get(j) {
+                Some(value) if !value.is_empty() && !is_option_token(value) => {
+                    Ok(Some(value.clone()))
+                }
+                _ => Err(format!("{flag} needs a value")),
+            };
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+fn is_option_token(arg: &str) -> bool {
+    arg.starts_with("--") || arg == "-h" || arg == "-V"
+}
+
 fn print_help(out: &mut impl std::io::Write) {
     let _ = writeln!(
         out,
@@ -630,8 +901,11 @@ fn print_help(out: &mut impl std::io::Write) {
          \n\
          Usage:\n  \
          muninn [--vault PATH] [--trace-autosave] [--theme omarchy|system|dark|light] [--new-instance]\n  \
-         muninn --check <vault>\n  \
-         muninn --list-links <vault>\n  \
+         muninn --check <vault> [--json]\n  \
+         muninn --list-links <vault> [--json]\n  \
+         muninn --search <vault> <query> [--json]\n  \
+         muninn --new-note <vault> <rel> [--content <text> | --body-file <path>] [--json]\n  \
+         muninn --export-zip <vault> <out>\n  \
          muninn --help\n  \
          muninn --version\n\
          \n\
@@ -640,11 +914,48 @@ fn print_help(out: &mut impl std::io::Write) {
          --theme MODE     Session theme override: omarchy (default), system, dark, light\n  \
          --trace-autosave Log every autosave tick to the session log\n  \
          --new-instance   Start a separate app even when Muninn is already running\n  \
-         --check          Headless: exit 0 if clean, 1 for broken links/duplicates, 2 if unreadable\n  \
+         --json           Versioned JSON output for --check, --list-links, --search or --new-note\n  \
+         --check          Headless: exit 0 if clean, 1 for broken links/fragments/duplicates, 2 if unreadable\n  \
          --list-links     Headless: one `referrer -> target` line per wikilink, sorted\n  \
+         --search         Headless: search notes (title/body/operators); text or versioned JSON hits\n  \
+         --new-note       Headless: create a note in an existing vault; never overwrites an existing file\n  \
+         --content TEXT   Note body for --new-note (default: a `# Title` heading)\n  \
+         --body-file PATH Read note body for --new-note from a UTF-8 file\n  \
+         --export-zip     Headless: write a stored-zip backup of an existing vault (omits .muninn-trash)\n  \
          -V, --version    Print `muninn <version>` and exit",
         env!("CARGO_PKG_VERSION"),
     );
+}
+
+/// Version of the `--json` report objects. Bump only with an additive schema
+/// change documented in `docs/compatibility.md`.
+const INSPECT_JSON_SCHEMA_VERSION: u32 = 1;
+const FOLDER_DEPTH_LIMIT: usize = 12;
+
+/// One broken wikilink occurrence in the JSON report.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BrokenLinkRow {
+    referrer: String,
+    line: usize,
+    target: String,
+    kind: &'static str,
+}
+
+/// One broken heading or block fragment occurrence in the JSON report.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BrokenFragmentRow {
+    referrer: String,
+    line: usize,
+    target: String,
+    fragment: String,
+    kind: &'static str,
+}
+
+/// One duplicate-title group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DuplicateRow {
+    title: String,
+    notes: Vec<String>,
 }
 
 /// X-03: headless vault health check. The vault must already exist: `--check`
@@ -675,47 +986,118 @@ fn check_vault(root: &Path, out: &mut impl std::io::Write) -> i32 {
         }
     }
 
-    let mut titles: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    for note in &vault.notes {
-        let entry = titles
-            .entry(note.title.to_lowercase())
-            .or_insert_with(|| (note.title.clone(), 0));
-        entry.1 += 1;
-    }
-    let duplicates: Vec<(String, usize)> = titles
-        .into_values()
-        .filter(|(_, count)| *count > 1)
-        .collect();
+    let duplicates = duplicate_titles(&vault);
     let _ = writeln!(out, "duplicates: {}", duplicates.len());
-    for (title, count) in &duplicates {
-        let _ = writeln!(out, "  {title} ({count} notes)");
-    }
-
-    let _ = writeln!(out, "skipped: {}", vault.skipped_count());
-    let deepest = vault
-        .dirs
-        .iter()
-        .map(|dir| {
-            if dir.is_empty() {
-                0
-            } else {
-                dir.split('/').count()
-            }
-        })
-        .max()
-        .unwrap_or(0);
-    if deepest >= 12 {
+    for duplicate in &duplicates {
         let _ = writeln!(
             out,
-            "warning: folders nest {deepest} levels deep; the scan stops below 12"
+            "  {} ({} notes)",
+            duplicate.title,
+            duplicate.notes.len()
         );
     }
 
-    if broken.is_empty() && duplicates.is_empty() {
+    let _ = writeln!(out, "skipped: {}", vault.skipped_count());
+    let fragments = broken_fragment_rows(&vault);
+    if !fragments.is_empty() {
+        let _ = writeln!(out, "broken fragments: {}", fragments.len());
+        for fragment in &fragments {
+            let _ = writeln!(
+                out,
+                "  {} -> {}#{}",
+                fragment.referrer, fragment.target, fragment.fragment
+            );
+        }
+    }
+    let (_, warning) = folder_depth_warning(&vault);
+    if let Some(warning) = warning {
+        let _ = writeln!(out, "warning: {warning}");
+    }
+
+    if broken.is_empty() && duplicates.is_empty() && fragments.is_empty() {
         0
     } else {
         1
     }
+}
+
+/// Versioned JSON report for `--check [--json]`.
+fn check_vault_json(root: &Path, out: &mut impl std::io::Write) -> i32 {
+    if !root.is_dir() {
+        return write_json_error(
+            out,
+            "check",
+            format!("{} is not a readable vault folder", root.display()),
+        );
+    }
+    let vault = match Vault::load(root) {
+        Ok(vault) => vault,
+        Err(error) => {
+            return write_json_error(
+                out,
+                "check",
+                format!("could not read {}: {error}", root.display()),
+            );
+        }
+    };
+    let broken_links = broken_link_rows(&vault);
+    let broken_fragments = broken_fragment_rows(&vault);
+    let duplicates = duplicate_titles(&vault);
+    let skipped_entries = skipped_note_entries(&vault);
+    let (deepest, warning) = folder_depth_warning(&vault);
+    let warnings: Vec<String> = warning.into_iter().collect();
+    let failed = !broken_links.is_empty() || !broken_fragments.is_empty() || !duplicates.is_empty();
+
+    let broken_links_json: Vec<Value> = broken_links
+        .iter()
+        .map(|row| {
+            json!({
+                "referrer": row.referrer.as_str(),
+                "target": row.target.as_str(),
+                "line": row.line,
+                "kind": row.kind,
+            })
+        })
+        .collect();
+    let broken_fragments_json: Vec<Value> = broken_fragments
+        .iter()
+        .map(|row| {
+            json!({
+                "referrer": row.referrer.as_str(),
+                "target": row.target.as_str(),
+                "fragment": row.fragment.as_str(),
+                "line": row.line,
+                "kind": row.kind,
+            })
+        })
+        .collect();
+    let duplicates_json: Vec<Value> = duplicates
+        .iter()
+        .map(|row| {
+            json!({
+                "title": row.title.as_str(),
+                "count": row.notes.len(),
+                "notes": &row.notes,
+            })
+        })
+        .collect();
+    let report = json!({
+        "schema_version": INSPECT_JSON_SCHEMA_VERSION,
+        "command": "check",
+        "notes": vault.notes.len(),
+        "skipped": vault.skipped_count(),
+        "skipped_entries": &skipped_entries,
+        "broken_links": broken_links_json,
+        "broken_fragments": broken_fragments_json,
+        "duplicates": duplicates_json,
+        "folder_depth": {
+            "deepest": deepest,
+            "limit": FOLDER_DEPTH_LIMIT,
+        },
+        "warnings": warnings,
+    });
+    write_json(out, &report);
+    if failed { 1 } else { 0 }
 }
 
 /// X-03: every wikilink as `referrer -> target`, sorted. Resolved links use
@@ -757,6 +1139,481 @@ fn list_links(root: &Path, out: &mut impl std::io::Write) -> i32 {
         let _ = writeln!(out, "{line}");
     }
     0
+}
+
+/// Versioned JSON link ledger for `--list-links [--json]`.
+fn list_links_json(root: &Path, out: &mut impl std::io::Write) -> i32 {
+    if !root.is_dir() {
+        return write_json_error(
+            out,
+            "list-links",
+            format!("{} is not a readable vault folder", root.display()),
+        );
+    }
+    let vault = match Vault::load(root) {
+        Ok(vault) => vault,
+        Err(error) => {
+            return write_json_error(
+                out,
+                "list-links",
+                format!("could not read {}: {error}", root.display()),
+            );
+        }
+    };
+    let mut links: BTreeMap<(String, String, bool), usize> = BTreeMap::new();
+    for note in &vault.notes {
+        let Some(source) = note.readable_source() else {
+            continue;
+        };
+        let body_start = Frontmatter::parse(source).body_start();
+        for link in parse_links(source) {
+            // `parse_links` already skips fenced blocks and inline code;
+            // frontmatter is metadata, not note body, so skip it too.
+            if link.start < body_start {
+                continue;
+            }
+            let (target, resolved) = if link.target.is_empty() {
+                (note.rel.clone(), true)
+            } else if let Some(id) = vault.resolve(&link.target) {
+                (vault.notes[id].rel.clone(), true)
+            } else {
+                (link.target.clone(), false)
+            };
+            links
+                .entry((note.rel.clone(), target, resolved))
+                .or_insert_with(|| line_number(source, link.start));
+        }
+    }
+    let skipped_entries = skipped_note_entries(&vault);
+    let links_json: Vec<Value> = links
+        .into_iter()
+        .map(|((referrer, target, resolved), line)| {
+            json!({
+                "referrer": referrer,
+                "target": target,
+                "resolved": resolved,
+                "line": line,
+            })
+        })
+        .collect();
+    let report = json!({
+        "schema_version": INSPECT_JSON_SCHEMA_VERSION,
+        "command": "list-links",
+        "notes": vault.notes.len(),
+        "skipped": vault.skipped_count(),
+        "skipped_entries": &skipped_entries,
+        "links": links_json,
+    });
+    write_json(out, &report);
+    0
+}
+
+/// Load an existing vault for a headless command. Unlike the app, these
+/// commands never create a missing folder.
+fn load_existing_vault(root: &Path) -> Result<Vault, String> {
+    if !root.is_dir() {
+        return Err(format!("{} is not a readable vault folder", root.display()));
+    }
+    Vault::load(root).map_err(|error| format!("could not read {}: {error}", root.display()))
+}
+
+/// Collapse a snippet to one whitespace-separated line for text output.
+fn one_line_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Headless search over an existing vault using the search v2 query language.
+/// Text output is one deterministic line per hit: `rel<TAB>title<TAB>score`,
+/// plus a fourth `<TAB>snippet` field when the hit has a body snippet.
+fn search_vault(root: &Path, query: &str, out: &mut impl std::io::Write) -> i32 {
+    let vault = match load_existing_vault(root) {
+        Ok(vault) => vault,
+        Err(message) => {
+            let _ = writeln!(out, "error: {message}");
+            return 2;
+        }
+    };
+    for hit in vault.search_v2(query) {
+        let snippet = one_line_text(&hit.snippet);
+        if snippet.is_empty() {
+            let _ = writeln!(out, "{}\t{}\t{}", hit.rel, hit.title, hit.score);
+        } else {
+            let _ = writeln!(out, "{}\t{}\t{}\t{snippet}", hit.rel, hit.title, hit.score);
+        }
+    }
+    0
+}
+
+/// Versioned JSON search report for `--search [--json]`.
+fn search_vault_json(root: &Path, query: &str, out: &mut impl std::io::Write) -> i32 {
+    let vault = match load_existing_vault(root) {
+        Ok(vault) => vault,
+        Err(message) => return write_json_error(out, "search", message),
+    };
+    let results: Vec<Value> = vault
+        .search_v2(query)
+        .into_iter()
+        .map(|hit| {
+            json!({
+                "id": hit.id,
+                "rel": hit.rel,
+                "title": hit.title,
+                "score": hit.score,
+                "snippet": hit.snippet,
+                "line": hit.line,
+            })
+        })
+        .collect();
+    let report = json!({
+        "schema_version": INSPECT_JSON_SCHEMA_VERSION,
+        "command": "search",
+        "query": query,
+        "results": results,
+    });
+    write_json(out, &report);
+    0
+}
+
+/// Split a requested `--new-note` path into the core folder and title, and the
+/// canonical vault-relative `.md` path. Backslashes, `.` segments and a
+/// missing `.md` are handled here; absolute paths, `..`, hidden components and
+/// non-portable names are refused before anything is written.
+fn note_path_parts(rel: &str) -> Result<(String, String, String), String> {
+    let Some(safe) = muninn_ui::vault_transfer::archive_safe_rel(rel) else {
+        return Err(format!(
+            "invalid note path {rel:?}: must be relative to the vault and stay inside it"
+        ));
+    };
+    let mut parts: Vec<&str> = safe.split('/').collect();
+    let filename = parts.pop().expect("safe_rel returns a non-empty path");
+    if parts.iter().any(|part| part.starts_with('.')) || filename.starts_with('.') {
+        return Err(format!(
+            "invalid note path {rel:?}: hidden path components are not vault notes"
+        ));
+    }
+    for part in parts.iter().copied().chain(std::iter::once(filename)) {
+        if let Some(error) = muninn_core::portable::component_error(part) {
+            return Err(format!("invalid note path component {part:?}: {error:?}"));
+        }
+    }
+    let title_raw = if filename.to_ascii_lowercase().ends_with(".md") {
+        &filename[..filename.len() - 3]
+    } else {
+        filename
+    };
+    if title_raw.is_empty() {
+        return Err(format!("invalid note path {rel:?}: empty note title"));
+    }
+    let title = muninn_core::portable::sanitise_component(title_raw);
+    if title.is_empty() {
+        return Err(format!("invalid note path {rel:?}: empty note title"));
+    }
+    let folder = parts.join("/");
+    let normalized_rel = if folder.is_empty() {
+        format!("{title}.md")
+    } else {
+        format!("{folder}/{title}.md")
+    };
+    Ok((folder, title, normalized_rel))
+}
+
+/// Headless note creation through the core's exclusive `create_new` path.
+/// A missing vault is an error (never created), an existing note is never
+/// overwritten (core chooses `Title 2.md`), and the output reports the actual
+/// vault-relative path so a deduplicated create is visible.
+fn new_note(
+    root: &Path,
+    rel: &str,
+    content: &NoteContent,
+    json: bool,
+    out: &mut impl std::io::Write,
+) -> i32 {
+    let vault = match load_existing_vault(root) {
+        Ok(vault) => vault,
+        Err(message) => return write_command_error(out, "new-note", json, message),
+    };
+    let (folder, title, normalized_rel) = match note_path_parts(rel) {
+        Ok(parts) => parts,
+        Err(message) => return write_command_error(out, "new-note", json, message),
+    };
+    let body = match content {
+        NoteContent::Default => format!("# {title}\n\n"),
+        NoteContent::Text(text) => text.clone(),
+        NoteContent::File(path) => match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => {
+                return write_command_error(
+                    out,
+                    "new-note",
+                    json,
+                    format!("could not read {}: {error}", path.display()),
+                );
+            }
+        },
+    };
+    let path = match vault.create_note_with_body_in(&title, &folder, &body) {
+        Ok(path) => path,
+        Err(error) => {
+            return write_command_error(
+                out,
+                "new-note",
+                json,
+                format!("could not create {normalized_rel}: {error}"),
+            );
+        }
+    };
+    let actual_rel =
+        muninn_core::rel_path(&path, &vault.root).unwrap_or_else(|| muninn_core::slash_path(&path));
+    let deduplicated = actual_rel != normalized_rel;
+    if json {
+        let report = json!({
+            "schema_version": INSPECT_JSON_SCHEMA_VERSION,
+            "command": "new-note",
+            "rel": actual_rel,
+            "deduplicated": deduplicated,
+        });
+        write_json(out, &report);
+    } else {
+        let _ = writeln!(out, "{actual_rel}");
+    }
+    0
+}
+
+/// Headless backup: read an existing vault and write the shared stored-zip
+/// archive atomically to `out_path` (default export omits `.muninn-trash/`).
+fn export_zip(root: &Path, out_path: &Path, out: &mut impl std::io::Write) -> i32 {
+    let vault = match load_existing_vault(root) {
+        Ok(vault) => vault,
+        Err(message) => {
+            let _ = writeln!(out, "error: {message}");
+            return 2;
+        }
+    };
+    let store = vault.store();
+    let bytes = match muninn_ui::vault_transfer::export_archive_bytes(&*store) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = writeln!(out, "error: vault export failed: {error}");
+            return 2;
+        }
+    };
+    if let Err(error) = muninn_core::atomic_write(out_path, &bytes) {
+        let _ = writeln!(
+            out,
+            "error: could not write {}: {error}",
+            out_path.display()
+        );
+        return 2;
+    }
+    let _ = writeln!(
+        out,
+        "exported {} bytes to {}",
+        bytes.len(),
+        out_path.display()
+    );
+    0
+}
+
+/// Collected duplicate titles, keyed case-insensitively like the text report.
+fn duplicate_titles(vault: &Vault) -> Vec<DuplicateRow> {
+    let mut titles: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    for note in &vault.notes {
+        let entry = titles
+            .entry(note.title.to_lowercase())
+            .or_insert_with(|| (note.title.clone(), Vec::new()));
+        entry.1.push(note.rel.clone());
+    }
+    titles
+        .into_values()
+        .filter_map(|(title, mut notes)| {
+            if notes.len() <= 1 {
+                return None;
+            }
+            notes.sort();
+            Some(DuplicateRow { title, notes })
+        })
+        .collect()
+}
+
+/// Broken wikilink occurrences with 1-based lines and deterministic ordering.
+fn broken_link_rows(vault: &Vault) -> Vec<BrokenLinkRow> {
+    let mut rows = Vec::new();
+    for note in &vault.notes {
+        let Some(source) = note.readable_source() else {
+            continue;
+        };
+        let body_start = Frontmatter::parse(source).body_start();
+        for link in parse_links(source) {
+            if link.start < body_start {
+                continue;
+            }
+            if link.target.is_empty() || vault.resolve(&link.target).is_some() {
+                continue;
+            }
+            if is_attachment_target(&link.target)
+                && vault.attachment_path(&link.target, note.id).is_some()
+            {
+                continue;
+            }
+            rows.push(BrokenLinkRow {
+                referrer: note.rel.clone(),
+                line: line_number(source, link.start),
+                target: link.target.clone(),
+                kind: if is_attachment_target(&link.target) {
+                    "attachment"
+                } else {
+                    "note"
+                },
+            });
+        }
+    }
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
+/// Broken heading/block fragments on links whose target note resolves.
+fn broken_fragment_rows(vault: &Vault) -> Vec<BrokenFragmentRow> {
+    let mut rows = Vec::new();
+    for note in &vault.notes {
+        let Some(source) = note.readable_source() else {
+            continue;
+        };
+        let body_start = Frontmatter::parse(source).body_start();
+        for link in parse_links(source) {
+            if link.start < body_start {
+                continue;
+            }
+            let Some(fragment) = link.heading.as_deref() else {
+                continue;
+            };
+            let target_id = if link.target.is_empty() {
+                Some(note.id)
+            } else {
+                vault.resolve(&link.target)
+            };
+            let Some(target_id) = target_id else {
+                continue;
+            };
+            let target = &vault.notes[target_id];
+            let Some(target_source) = target.readable_source() else {
+                // A locked envelope has no readable headings to verify
+                // against; never report its ciphertext as broken.
+                continue;
+            };
+            let is_block = fragment.trim_start().starts_with('^');
+            let broken = if is_block {
+                block_offset(target_source, fragment).is_none()
+            } else {
+                heading_offset(target_source, fragment).is_none()
+            };
+            if broken {
+                rows.push(BrokenFragmentRow {
+                    referrer: note.rel.clone(),
+                    line: line_number(source, link.start),
+                    target: target.rel.clone(),
+                    fragment: fragment.to_owned(),
+                    kind: if is_block { "block" } else { "heading" },
+                });
+            }
+        }
+    }
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
+/// Vault-relative `.md` files the scan found but could not index, sorted.
+/// `Vault::skipped_count` is the count; `Vault::files` supplies the names.
+fn skipped_note_entries(vault: &Vault) -> Vec<String> {
+    let indexed: BTreeSet<&str> = vault.notes.iter().map(|note| note.rel.as_str()).collect();
+    let mut skipped: Vec<String> = vault
+        .files()
+        .into_iter()
+        .filter(|file| {
+            file.name.to_lowercase().ends_with(".md") && !indexed.contains(file.rel.as_str())
+        })
+        .map(|file| file.rel)
+        .collect();
+    skipped.sort();
+    skipped
+}
+
+/// Deepest folder and the folder-depth warning, matching the text report.
+fn folder_depth_warning(vault: &Vault) -> (usize, Option<String>) {
+    let deepest = vault
+        .dirs
+        .iter()
+        .map(|dir| {
+            if dir.is_empty() {
+                0
+            } else {
+                dir.split('/').count()
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let warning = if deepest >= FOLDER_DEPTH_LIMIT {
+        Some(format!(
+            "folders nest {deepest} levels deep; the scan stops below {FOLDER_DEPTH_LIMIT}"
+        ))
+    } else {
+        None
+    };
+    (deepest, warning)
+}
+
+/// Same attachment-extension rule as `muninn_core` (not exported publicly):
+/// a non-Markdown extension names a board or attachment rather than a note.
+fn is_attachment_target(target: &str) -> bool {
+    let name = target.rsplit(['/', '\\']).next().unwrap_or(target);
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && !extension.is_empty() && !extension.eq_ignore_ascii_case("md")
+}
+
+/// 1-based line number of a byte offset in `source`.
+fn line_number(source: &str, offset: usize) -> usize {
+    let end = offset.min(source.len());
+    source.as_bytes()[..end]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
+}
+
+fn write_json(out: &mut impl std::io::Write, value: &Value) {
+    let Ok(text) = serde_json::to_string_pretty(value) else {
+        return;
+    };
+    let _ = writeln!(out, "{text}");
+}
+
+fn write_json_error(out: &mut impl std::io::Write, command: &str, message: String) -> i32 {
+    let report = json!({
+        "schema_version": INSPECT_JSON_SCHEMA_VERSION,
+        "command": command,
+        "error": message,
+    });
+    write_json(out, &report);
+    2
+}
+
+/// Runtime error output for the new headless commands: versioned JSON to
+/// stdout in `--json` mode, or the existing `error:` line in text mode.
+fn write_command_error(
+    out: &mut impl std::io::Write,
+    command: &str,
+    json: bool,
+    message: String,
+) -> i32 {
+    if json {
+        write_json_error(out, command, message)
+    } else {
+        let _ = writeln!(out, "error: {message}");
+        2
+    }
 }
 
 /// `--vault` wins over `$MUNINN_VAULT`, which wins over the last vault in

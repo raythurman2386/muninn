@@ -11,12 +11,16 @@
 //! Nothing here decides *when* an import may land: the shared UI runs the
 //! ordinary save guard first (a clean vault only) and re-indexes afterwards
 //! through `muninn_ui::vault_transfer`'s callers in each host. This module owns
-//! only the bytes.
+//! only the bytes plus read-only inspection helpers hosts call before writing:
+//! [`preview_import`] / [`changed_paths`] show what an archive would add or
+//! replace, and [`export_zip`] is a ready-made pre-import snapshot of the
+//! current vault.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use muninn_core::{EntryKind, VaultStore};
+use muninn_core::{EntryKind, Vault, VaultStore};
 
 use crate::zip::{self, ZipEntry};
 
@@ -27,6 +31,74 @@ pub struct ArchiveEntry {
     pub rel: String,
     /// The file's bytes; `None` for a directory.
     pub bytes: Option<Vec<u8>>,
+}
+
+/// Options for [`export_zip_with_options`] and [`export_entries_with_options`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportOptions {
+    /// Include the vault-local `.muninn-trash/` folder in the archive.
+    ///
+    /// Defaults to `false`: deleted notes live there and must not leak into a
+    /// backup or a vault shared with someone else. A caller opting in should
+    /// warn the person that the archive will contain deleted notes.
+    pub include_trash: bool,
+}
+
+/// What an import would do to one archive member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportChangeKind {
+    /// The path does not exist in the current vault.
+    Added,
+    /// The path already exists with different bytes or a different kind.
+    Modified,
+}
+
+impl ImportChangeKind {
+    /// Stable lowercase spelling for hosts and diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ImportChangeKind::Added => "added",
+            ImportChangeKind::Modified => "modified",
+        }
+    }
+}
+
+/// One archive member an import would add or change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportChange {
+    /// `/`-separated path below the vault root (without a directory trailing `/`).
+    pub rel: String,
+    /// Whether the import creates or replaces this path.
+    pub kind: ImportChangeKind,
+    /// True for a directory marker, false for a file.
+    pub is_dir: bool,
+}
+
+/// A read-only preview of what [`write_archive`] would change in a store.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportPreview {
+    /// Added or modified members, sorted by path. Unchanged members are omitted.
+    pub changes: Vec<ImportChange>,
+    /// How many archive members already match the store (files and directories).
+    pub unchanged: usize,
+}
+
+impl ImportPreview {
+    /// True when every archive member already matches the current vault.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// The sorted paths of every add or modification in this preview.
+    #[must_use]
+    pub fn changed_paths(&self) -> Vec<&str> {
+        self.changes
+            .iter()
+            .map(|change| change.rel.as_str())
+            .collect()
+    }
 }
 
 /// Why an export or import could not be completed.
@@ -63,32 +135,62 @@ impl std::error::Error for TransferError {
     }
 }
 
-/// Serialize every file and folder the store holds into a stored zip archive.
+/// Serialize every file and folder the store holds into a stored zip archive,
+/// excluding the vault-local `.muninn-trash/` folder.
+///
+/// See [`export_zip_with_options`] for the walk rules and the trash opt-in.
+pub fn export_zip<S>(store: &S) -> Result<Vec<u8>, TransferError>
+where
+    S: VaultStore + ?Sized,
+{
+    export_zip_with_options(store, ExportOptions::default())
+}
+
+/// Serialize the store into a stored zip archive with explicit options.
 ///
 /// The walk is `read_dir` all the way down: notes, boards, attachments, dot
 /// files and empty folders all leave exactly as they are spelled. Entries are
 /// sorted by name at every level so two exports of the same vault are
-/// byte-identical.
+/// byte-identical. Locked notes leave as their `MUNINN-NOTE-LOCK` envelope
+/// bytes; this crate never decrypts them.
+///
+/// The root `.muninn-trash/` folder is excluded by default so deleted notes do
+/// not leak into backups; set [`ExportOptions::include_trash`] only for an
+/// explicit, warned restore archive.
 ///
 /// Symlinks are skipped and the depth is capped, the same rules the vault's own
 /// scan uses ([`muninn_core::Vault::scan_start`]): a link's target can be
 /// outside the vault, so reading through one would put bytes the vault does not
 /// contain into the archive the person then shares.
-pub fn export_zip<S>(store: &S) -> Result<Vec<u8>, TransferError>
+pub fn export_zip_with_options<S>(
+    store: &S,
+    options: ExportOptions,
+) -> Result<Vec<u8>, TransferError>
 where
     S: VaultStore + ?Sized,
 {
-    let entries = export_entries(store)?;
+    let entries = export_entries_with_options(store, options)?;
     zip::write(&entries).map_err(TransferError::Zip)
 }
 
-/// The archive members an export would write, before serializing them.
+/// The archive members a default export would write, before serializing them.
 pub fn export_entries<S>(store: &S) -> Result<Vec<ZipEntry>, TransferError>
 where
     S: VaultStore + ?Sized,
 {
+    export_entries_with_options(store, ExportOptions::default())
+}
+
+/// The archive members an export would write with explicit options.
+pub fn export_entries_with_options<S>(
+    store: &S,
+    options: ExportOptions,
+) -> Result<Vec<ZipEntry>, TransferError>
+where
+    S: VaultStore + ?Sized,
+{
     let mut out = Vec::new();
-    walk(store, store.root(), "", 0, &mut out)?;
+    walk(store, store.root(), "", 0, options, &mut out)?;
     Ok(out)
 }
 
@@ -100,6 +202,7 @@ fn walk<S>(
     dir: &Path,
     rel: &str,
     depth: usize,
+    options: ExportOptions,
     out: &mut Vec<ZipEntry>,
 ) -> Result<(), TransferError>
 where
@@ -124,6 +227,11 @@ where
             continue;
         }
         let name = entry.name.to_string_lossy();
+        // Only the vault-local trash directly under the root is special;
+        // a user's nested folder with the same name stays an ordinary folder.
+        if rel.is_empty() && !options.include_trash && name.as_ref() == Vault::TRASH_DIR {
+            continue;
+        }
         let child_rel = if rel.is_empty() {
             name.into_owned()
         } else {
@@ -132,7 +240,7 @@ where
         match entry.kind {
             EntryKind::Dir => {
                 out.push(ZipEntry::dir(child_rel.clone()));
-                walk(store, &entry.path, &child_rel, depth + 1, out)?;
+                walk(store, &entry.path, &child_rel, depth + 1, options, out)?;
             }
             EntryKind::File => {
                 let bytes = store
@@ -229,6 +337,86 @@ pub fn write_archive(
     Ok(files)
 }
 
+/// Inspect what [`write_archive`] would add or modify, without writing.
+///
+/// Every member path is validated with [`safe_rel`] first, so a preview fails
+/// with [`TransferError::UnsafePath`] for the same archive [`write_archive`]
+/// would refuse. The result is sorted by vault-relative path and includes both
+/// files and directory markers; duplicate members collapse to the last entry
+/// for a path, matching the final state a sequential write would leave.
+pub fn preview_import(
+    store: &dyn VaultStore,
+    entries: &[ArchiveEntry],
+) -> Result<ImportPreview, TransferError> {
+    let mut members: BTreeMap<String, Option<&[u8]>> = BTreeMap::new();
+    for entry in entries {
+        let rel =
+            safe_rel(&entry.rel).ok_or_else(|| TransferError::UnsafePath(entry.rel.clone()))?;
+        members.insert(rel, entry.bytes.as_deref());
+    }
+    let root = store.root().to_path_buf();
+    let mut preview = ImportPreview::default();
+    for (rel, bytes) in members {
+        let path = root.join(&rel);
+        match bytes {
+            None => {
+                if store.is_dir(&path) {
+                    preview.unchanged += 1;
+                } else {
+                    let kind = if store.exists(&path) {
+                        ImportChangeKind::Modified
+                    } else {
+                        ImportChangeKind::Added
+                    };
+                    preview.changes.push(ImportChange {
+                        rel,
+                        kind,
+                        is_dir: true,
+                    });
+                }
+            }
+            Some(bytes) => {
+                if store.is_file(&path) {
+                    let existing = store.read_bytes(&path).map_err(|error| TransferError::Io {
+                        rel: rel.clone(),
+                        error,
+                    })?;
+                    if existing == bytes {
+                        preview.unchanged += 1;
+                        continue;
+                    }
+                }
+                let kind = if store.exists(&path) {
+                    ImportChangeKind::Modified
+                } else {
+                    ImportChangeKind::Added
+                };
+                preview.changes.push(ImportChange {
+                    rel,
+                    kind,
+                    is_dir: false,
+                });
+            }
+        }
+    }
+    Ok(preview)
+}
+
+/// The sorted paths [`write_archive`] would add or modify, without writing.
+///
+/// Convenience wrapper around [`preview_import`] for a host that only needs
+/// the changed paths to confirm or report before importing.
+pub fn changed_paths(
+    store: &dyn VaultStore,
+    entries: &[ArchiveEntry],
+) -> Result<Vec<String>, TransferError> {
+    Ok(preview_import(store, entries)?
+        .changes
+        .into_iter()
+        .map(|change| change.rel)
+        .collect())
+}
+
 /// A vault-relative spelling for an archive member, or `None` when it could
 /// escape the root.
 ///
@@ -316,6 +504,220 @@ mod tests {
             .find(|entry| entry.name == "assets/pic.png")
             .expect("the attachment");
         assert_eq!(pic.bytes, PIC, "attachment bytes are exported exactly");
+    }
+
+    /// A recognizable locked-note envelope; export/import must carry the bytes
+    /// unchanged and never try to decrypt them.
+    const LOCKED: &str = "MUNINN-NOTE-LOCK v2\n\
+        kdf=argon2id;m=19456;t=2;p=1;salt=AAAAAAAAAAAAAAAAAAAAAA\n\
+        aead=aes-256-gcm;nonce=AAAAAAAAAAAAAAAA\n\
+        note=Sm91cm5hbA\n\
+        rev=1\n\
+        \n\
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n";
+
+    #[test]
+    fn default_export_omits_the_root_trash_folder_unless_opted_in() {
+        let store = seeded();
+        store.put_file(".muninn-trash/1700000000/Old.md", b"# Deleted\n");
+        store.put_file(".muninn-trash/1700000000/Plan.md", b"# Old plan\n");
+        store.put_file(".hidden/kept.json", b"{}");
+
+        let entries = export_entries(&store).expect("export");
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with(".muninn-trash")),
+            "deleted notes stay out of a default backup: {names:?}"
+        );
+        assert!(
+            names.contains(&".hidden/kept.json"),
+            "other dot files still leave with the vault: {names:?}"
+        );
+
+        let archive = export_zip(&store).expect("export");
+        assert!(
+            !archive
+                .windows(b".muninn-trash".len())
+                .any(|window| window == b".muninn-trash"),
+            "the archive bytes do not even carry the trash path"
+        );
+
+        let opted_in = export_entries_with_options(
+            &store,
+            ExportOptions {
+                include_trash: true,
+            },
+        )
+        .expect("explicit opt-in");
+        let opt_in_names: Vec<&str> = opted_in.iter().map(|entry| entry.name.as_str()).collect();
+        assert!(opt_in_names.contains(&".muninn-trash/"));
+        assert!(opt_in_names.contains(&".muninn-trash/1700000000/Old.md"));
+        let old = opted_in
+            .iter()
+            .find(|entry| entry.name == ".muninn-trash/1700000000/Old.md")
+            .expect("trashed note with explicit opt-in");
+        assert_eq!(old.bytes, b"# Deleted\n".as_slice());
+    }
+
+    #[test]
+    fn export_round_trip_keeps_locked_envelopes_attachments_and_empty_folders() {
+        let source = seeded();
+        source.put_file("Journal.md", LOCKED.as_bytes());
+        source.put_file(".muninn-trash/1700000000/Deleted.md", b"# Deleted\n");
+
+        let archive = export_zip(&source).expect("export");
+        let entries = read_archive(&archive, Some("muninn-vault.zip")).expect("read");
+        assert!(
+            entries
+                .iter()
+                .all(|entry| !entry.rel.starts_with(".muninn-trash")),
+            "importing a default export cannot restore hidden trash"
+        );
+        let journal = entries
+            .iter()
+            .find(|entry| entry.rel == "Journal.md")
+            .expect("locked note");
+        assert_eq!(
+            journal.bytes.as_deref(),
+            Some(LOCKED.as_bytes()),
+            "locked notes stay byte-identical envelopes"
+        );
+
+        let target = Arc::new(MemoryStore::new(ROOT));
+        let files = write_archive(&*target, &entries).expect("import");
+        assert_eq!(files, 5, "four original files plus the locked note");
+        assert!(!target.exists(&Path::new(ROOT).join(".muninn-trash")));
+        assert_eq!(
+            target.read_bytes("Journal.md").expect("locked note landed"),
+            LOCKED.as_bytes()
+        );
+        assert!(
+            target.is_dir(&Path::new(ROOT).join("empty")),
+            "the empty folder survives"
+        );
+
+        let vault = Vault::open(target).expect("imported vault");
+        let journal = vault.resolve("Journal").expect("Journal resolves");
+        assert!(vault.note(journal).is_locked());
+        assert_eq!(vault.note(journal).source, LOCKED);
+        assert!(!vault.root.join(".muninn-trash").exists());
+
+        let first = export_entries(&source).expect("export again");
+        let second = export_entries(&source).expect("and again");
+        assert_eq!(first, second, "default export stays deterministic");
+        assert!(
+            first
+                .iter()
+                .all(|entry| !entry.name.starts_with(".muninn-trash")),
+            "repeated exports still omit trash"
+        );
+    }
+
+    #[test]
+    fn preview_lists_added_and_modified_members_without_writing() {
+        let store = MemoryStore::new(ROOT);
+        store.put_file("Same.md", b"same");
+        store.put_file("Changed.md", b"old");
+        store
+            .create_dir_all(&Path::new(ROOT).join("Existing"))
+            .expect("existing folder");
+        let entries = [
+            ArchiveEntry {
+                rel: "Same.md".to_owned(),
+                bytes: Some(b"same".to_vec()),
+            },
+            ArchiveEntry {
+                rel: "Changed.md".to_owned(),
+                bytes: Some(b"new".to_vec()),
+            },
+            ArchiveEntry {
+                rel: "Added.md".to_owned(),
+                bytes: Some(b"added".to_vec()),
+            },
+            ArchiveEntry {
+                rel: "Existing/".to_owned(),
+                bytes: None,
+            },
+            ArchiveEntry {
+                rel: "NewFolder".to_owned(),
+                bytes: None,
+            },
+        ];
+
+        let preview = preview_import(&store, &entries).expect("preview");
+        assert_eq!(preview.unchanged, 2, "Same.md and Existing/");
+        assert_eq!(
+            preview.changes,
+            [
+                ImportChange {
+                    rel: "Added.md".to_owned(),
+                    kind: ImportChangeKind::Added,
+                    is_dir: false,
+                },
+                ImportChange {
+                    rel: "Changed.md".to_owned(),
+                    kind: ImportChangeKind::Modified,
+                    is_dir: false,
+                },
+                ImportChange {
+                    rel: "NewFolder".to_owned(),
+                    kind: ImportChangeKind::Added,
+                    is_dir: true,
+                },
+            ]
+        );
+        assert_eq!(
+            preview.changed_paths(),
+            ["Added.md", "Changed.md", "NewFolder"]
+        );
+        assert_eq!(
+            changed_paths(&store, &entries).expect("changed paths"),
+            ["Added.md", "Changed.md", "NewFolder"]
+        );
+        assert_eq!(ImportChangeKind::Added.as_str(), "added");
+        assert_eq!(ImportChangeKind::Modified.as_str(), "modified");
+        assert!(!preview.is_empty());
+
+        // Preview is a dry run: nothing was written or replaced.
+        assert_eq!(store.read_bytes("Changed.md").unwrap(), b"old".as_slice());
+        assert!(!store.exists(&Path::new(ROOT).join("Added.md")));
+        assert!(!store.is_dir(&Path::new(ROOT).join("NewFolder")));
+
+        let empty = preview_import(
+            &store,
+            &[ArchiveEntry {
+                rel: "Same.md".to_owned(),
+                bytes: Some(b"same".to_vec()),
+            }],
+        )
+        .expect("unchanged preview");
+        assert!(empty.is_empty());
+        assert_eq!(empty.unchanged, 1);
+        assert_eq!(
+            changed_paths(&store, &[]).expect("empty"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn preview_refuses_an_unsafe_member_before_writing() {
+        let store = MemoryStore::new(ROOT);
+        store.put_file("Good.md", b"good");
+        let entries = [
+            ArchiveEntry {
+                rel: "Good.md".to_owned(),
+                bytes: Some(b"new".to_vec()),
+            },
+            ArchiveEntry {
+                rel: "../escape.md".to_owned(),
+                bytes: Some(b"escape".to_vec()),
+            },
+        ];
+        assert!(matches!(
+            preview_import(&store, &entries),
+            Err(TransferError::UnsafePath(_))
+        ));
+        assert_eq!(store.read_bytes("Good.md").unwrap(), b"good".as_slice());
     }
 
     #[test]

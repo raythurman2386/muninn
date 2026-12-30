@@ -514,3 +514,45 @@ fn reloading_a_changed_note_does_not_resurrect_the_old_history() {
     s.editor.undo();
     assert_eq!(s.editor.text, changed);
 }
+
+/// H-04/C-01: a rescan that adds an earlier-sorting note shifts every
+/// positional id; the open note must stay bound to its path and its save must
+/// land on that file, never on the note that inherited the old id.
+#[test]
+fn rescan_rebinds_the_open_note_by_path_after_an_external_add() {
+    let tmp = nav_vault();
+    let mut s =
+        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let beta = s.vault.resolve("Beta").expect("Beta");
+    let beta_path = s.vault.notes[beta].path.clone();
+    s.open_note(beta);
+    s.editor.replace_text("Beta edited before rescan.\n");
+    assert!(s.dirty());
+
+    std::fs::write(tmp.path().join("AAA.md"), "# AAA\n").expect("external add");
+    s.open_vault_index();
+    s.rescan_vault_index();
+
+    let selected = s.selected.expect("a note stays selected");
+    assert_ne!(selected, beta, "the earlier note shifted Beta's id");
+    assert_eq!(s.vault.notes[selected].rel, "Beta.md");
+    assert_eq!(s.vault.notes[selected].path, beta_path);
+    assert_eq!(s.editor.text, "Beta edited before rescan.\n");
+    assert_eq!(
+        std::fs::read_to_string(&beta_path).expect("Beta"),
+        "Beta edited before rescan.\n",
+        "the flush before the rescan saved Beta"
+    );
+
+    s.editor.replace_text("Second edit on Beta.\n");
+    assert!(s.save_now());
+    assert_eq!(
+        std::fs::read_to_string(&beta_path).expect("Beta"),
+        "Second edit on Beta.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("AAA.md")).expect("AAA"),
+        "# AAA\n",
+        "the earlier-sorting note is untouched"
+    );
+}

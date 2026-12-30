@@ -4,12 +4,13 @@
 //! reports back through an `mpsc` channel, drained in [`crate::poll`]. The
 //! convert step is pure, so a parser panic costs that import, never the
 //! window. Writing happens on the UI thread after a successful conversion:
-//! the note, its images and the source document land in the current folder,
-//! each through the vault's atomic writer, and a failure removes what this
-//! import already wrote so the vault is left as it was.
+//! the note, its images and the source document land in the current folder
+//! through the vault's store (exclusive creates, so nothing existing is
+//! overwritten), and a failure removes what this import already wrote so the
+//! vault is left as it was.
 
 use std::collections::HashSet;
-use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use muninn_core::atomic_write;
+use muninn_core::VaultStore;
 use muninn_i18n::{
     Key as TextKey, could_not_create_note, could_not_import_into, import_body_too_large,
     import_document_notice, import_encrypted, import_failed, import_io, import_malformed,
@@ -371,12 +372,14 @@ impl State {
             self.error = Some(t(TextKey::ErrorSaveNoteBeforeImport).to_owned());
             return;
         }
+        let store = self.vault.store();
+        let root = self.vault.root.clone();
         let dir = if folder.is_empty() {
-            self.vault.root.clone()
+            root.clone()
         } else {
-            self.vault.root.join(folder)
+            root.join(folder)
         };
-        if let Err(error) = fs::create_dir_all(&dir) {
+        if let Err(error) = prepare_import_dir(store.as_ref(), &root, &dir) {
             self.notice = None;
             self.error = Some(could_not_import_into(dir.display(), error));
             return;
@@ -388,10 +391,10 @@ impl State {
         let mut reserved = HashSet::new();
         let mut assets = Vec::with_capacity(converted.assets.len());
         for asset in converted.assets {
-            let written = unique_name(&dir, &asset.file_name, &mut reserved);
+            let written = unique_name(store.as_ref(), &dir, &asset.file_name, &mut reserved);
             assets.push((written, asset.bytes));
         }
-        let source_name = unique_name(&dir, &converted.source_name, &mut reserved);
+        let source_name = unique_name(store.as_ref(), &dir, &converted.source_name, &mut reserved);
 
         let title = document_title(&converted.markdown, name);
         let mut body = converted.markdown.trim_end().to_owned();
@@ -414,7 +417,7 @@ impl State {
         let mut write_failed = None;
         for (written, bytes) in &assets {
             let path = dir.join(written);
-            match atomic_write(&path, bytes) {
+            match store.create_new(&path, bytes) {
                 Ok(()) => written_files.push(path),
                 Err(error) => {
                     write_failed = Some(error);
@@ -424,7 +427,7 @@ impl State {
         }
         if write_failed.is_none() {
             let path = dir.join(&source_name);
-            match atomic_write(&path, source_bytes) {
+            match store.create_new(&path, source_bytes) {
                 Ok(()) => written_files.push(path),
                 Err(error) => write_failed = Some(error),
             }
@@ -433,9 +436,9 @@ impl State {
             // Undo this import's writes: the note and every asset that already
             // landed. A failure before the source copy means the vault is as
             // it was.
-            let _ = fs::remove_file(&note_path);
+            let _ = store.remove_file(&note_path);
             for path in &written_files {
-                let _ = fs::remove_file(path);
+                let _ = store.remove_file(path);
             }
             self.notice = None;
             self.error = Some(could_not_import_into(dir.display(), error));
@@ -546,10 +549,39 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// `<stem>.<ext>` or `<stem> 2.<ext>`, skipping names already on disk or
+/// The vault root itself, or a path contained in it through real folders and
+/// existing symlinks only (delegating the canonical check to `doc_sync`).
+fn allowed_import_dir(root: &Path, dir: &Path) -> bool {
+    dir == root || crate::doc_sync::inside_vault(root, dir)
+}
+
+/// Create the import folder through the store, refusing a path outside the
+/// vault before and after creation (a symlink could be swapped in between).
+fn prepare_import_dir(store: &dyn VaultStore, root: &Path, dir: &Path) -> io::Result<()> {
+    let check = || -> io::Result<()> {
+        if allowed_import_dir(root, dir) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the import folder is outside the vault",
+            ))
+        }
+    };
+    check()?;
+    store.create_dir_all(dir)?;
+    check()
+}
+
+/// `<stem>.<ext>` or `<stem> 2.<ext>`, skipping names already in the store or
 /// reserved by this import. The comparison is case-insensitive so a vault on
 /// a case-insensitive filesystem never gets two names that collide there.
-fn unique_name(dir: &Path, name: &str, reserved: &mut HashSet<String>) -> String {
+fn unique_name(
+    store: &dyn VaultStore,
+    dir: &Path,
+    name: &str,
+    reserved: &mut HashSet<String>,
+) -> String {
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name, String::new()),
@@ -561,7 +593,11 @@ fn unique_name(dir: &Path, name: &str, reserved: &mut HashSet<String>) -> String
         } else {
             format!("{stem} {n}{extension}")
         };
-        if !dir.join(&candidate).exists() && reserved.insert(candidate.to_lowercase()) {
+        // `symlink_metadata` also counts a symlink entry as taken, so a
+        // dangling link is never chosen and then failed on create.
+        if store.symlink_metadata(&dir.join(&candidate)).is_err()
+            && reserved.insert(candidate.to_lowercase())
+        {
             return candidate;
         }
         n += 1;
@@ -644,14 +680,94 @@ mod tests {
     #[test]
     fn unique_names_never_reuse_an_existing_or_reserved_name() {
         let dir = std::env::temp_dir();
+        let store = muninn_core::FsStore::new(&dir);
         let mut reserved = HashSet::new();
         let stem = format!("muninn-unique-{}", std::process::id());
         let first = format!("{stem}.png");
         let second = format!("{stem} 2.png");
         let third = format!("{stem} 3.png");
-        assert_eq!(unique_name(&dir, &first, &mut reserved), first);
+        assert_eq!(unique_name(&store, &dir, &first, &mut reserved), first);
         reserved.insert(second);
-        assert_eq!(unique_name(&dir, &first, &mut reserved), third);
+        assert_eq!(unique_name(&store, &dir, &first, &mut reserved), third);
+    }
+
+    #[test]
+    fn finish_import_writes_every_file_through_the_vault_store() {
+        let vault = muninn_core::testing::TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = vault.path().join("state");
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = State::with_state_home(vault.path().to_path_buf(), home);
+        let root = PathBuf::from("/muninn-import-logical");
+        let store = Arc::new(muninn_core::MemoryStore::new(&root));
+        store.put_file("Home.md", b"# Home\n");
+        state
+            .install_store(Arc::clone(&store) as Arc<dyn VaultStore>)
+            .expect("logical store installs");
+
+        state.finish_import(
+            "Journal",
+            "report.docx",
+            Converted {
+                markdown: "# Imported Report\n\nBody".to_owned(),
+                assets: vec![muninn_import::AssetFile {
+                    file_name: "report-image-1.png".to_owned(),
+                    bytes: b"PIXELS".to_vec(),
+                }],
+                source_name: "report.docx".to_owned(),
+                skipped_assets: 0,
+            },
+            b"SOURCE",
+        );
+
+        assert!(state.error.is_none(), "{:?}", state.error);
+        let note = root.join("Journal/Imported Report.md");
+        let body = store.read_to_string(&note).expect("note in store");
+        assert!(body.contains("![[report-image-1.png]]"), "{body}");
+        assert!(body.contains("![[report.docx]]"), "{body}");
+        assert_eq!(
+            store
+                .read_bytes("Journal/report-image-1.png")
+                .expect("asset in store"),
+            b"PIXELS"
+        );
+        assert_eq!(
+            store
+                .read_bytes("Journal/report.docx")
+                .expect("source in store"),
+            b"SOURCE"
+        );
+        assert!(
+            state.vault.resolve("Imported Report").is_some(),
+            "the store note is indexed after the import"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finish_import_refuses_a_folder_that_leaves_the_vault_through_a_symlink() {
+        let vault = muninn_core::testing::TempVault::new(&[("Home.md", "# Home\n")]);
+        let outside = muninn_core::testing::TempVault::new(&[]);
+        std::os::unix::fs::symlink(outside.path(), vault.path().join("escape")).expect("symlink");
+        let home =
+            std::env::temp_dir().join(format!("muninn-import-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("state");
+        let mut state = State::with_state_home(vault.path().to_path_buf(), home.clone());
+        state.finish_import(
+            "escape",
+            "report.docx",
+            Converted {
+                markdown: "# Should not land".to_owned(),
+                assets: Vec::new(),
+                source_name: "report.docx".to_owned(),
+                skipped_assets: 0,
+            },
+            b"SOURCE",
+        );
+        assert!(state.error.is_some());
+        assert!(!outside.path().join("Should not land.md").exists());
+        assert!(!outside.path().join("report.docx").exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
     use crate::State;
 

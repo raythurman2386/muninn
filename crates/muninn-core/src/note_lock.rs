@@ -249,6 +249,51 @@ pub fn unlock_session(
     Ok((session, opened.text))
 }
 
+/// Re-seal a locked-note envelope under a new note id after verifying the
+/// password against the old id.
+///
+/// This is for conflict copies and `(remote)` copies: the copied bytes are a
+/// valid envelope that still names the original `note=` id, so opening them
+/// under the copy's new filename fails [`LockError::WrongNote`]. Given the
+/// password and the envelope's original id, this opens the envelope with
+/// [`unlock_session`] and writes it again with [`SessionKey::seal_as`] for
+/// `new_note_id`. The result keeps the session's salt and derived key, draws a
+/// fresh nonce, advances the authenticated revision by one, and contains the
+/// same plaintext body. No plaintext is returned to the caller; the internal
+/// copy is zeroized on drop (best effort).
+///
+/// # Threat model
+///
+/// The caller must already know both the password and the envelope's original
+/// note id (for example from an unlocked session or a password prompt on the
+/// conflict copy). Verification happens before key derivation for a wrong
+/// `old_note_id`, and a wrong password or tampered envelope fails closed with
+/// [`LockError::AuthenticationFailed`]; an attacker without the password gains
+/// nothing, and one who knows the password can already read the note. This
+/// does not change the envelope format or weaken the note-id binding: the old
+/// id no longer opens the returned envelope, and the new id does.
+///
+/// Passing `new_note_id` equal to `old_note_id` is allowed and performs a
+/// normal re-seal (fresh nonce, next revision). An empty `new_note_id` is
+/// refused by [`SessionKey::seal_as`] with [`LockError::EmptyNote`] after the
+/// old envelope has been verified.
+///
+/// # Errors
+///
+/// The same errors as [`unlock`] for the old envelope and password, plus
+/// [`LockError::EmptyNote`] for an empty `new_note_id`, or [`LockError::Crypto`]
+/// if the fresh nonce or encryption cannot be produced.
+pub fn rebind_envelope(
+    envelope: &str,
+    password: &str,
+    old_note_id: &str,
+    new_note_id: &str,
+) -> Result<String, LockError> {
+    let (mut session, text) = unlock_session(envelope, password, old_note_id)?;
+    let text = Zeroizing::new(text);
+    session.seal_as(new_note_id, text.as_str())
+}
+
 /// A derived key for one note, for saving without retaining the password.
 ///
 /// Created by [`unlock_session`]. It holds the note id, the salt the key was
@@ -1040,6 +1085,79 @@ mod tests {
         let broken = envelope.replacen(&format!("note={encoded}"), "note=", 1);
         assert_eq!(
             unlock(&broken, PASSWORD, NOTE_ID),
+            Err(LockError::Malformed)
+        );
+    }
+
+    #[test]
+    fn rebind_envelope_reseals_a_conflict_copy_under_its_new_id() {
+        let first = locked();
+        let copy_id = "Café/秘密 (conflict 20261230-120000)";
+        let rebound = rebind_envelope(&first, PASSWORD, NOTE_ID, copy_id).expect("rebind");
+        let old = parse(&first).expect("old");
+        let new = parse(&rebound).expect("new");
+        assert_eq!(new.note, copy_id);
+        assert_eq!(new.rev, old.rev + 1);
+        assert_eq!(new.salt, old.salt, "the session keeps its salt");
+        assert_ne!(new.nonce, old.nonce, "a rebind draws a fresh nonce");
+        assert_eq!(
+            unlock(&rebound, PASSWORD, copy_id).expect("new note id opens it"),
+            NOTE
+        );
+        assert_eq!(
+            unlock(&rebound, PASSWORD, NOTE_ID),
+            Err(LockError::WrongNote),
+            "the old note id no longer opens the copy"
+        );
+        assert!(!rebound.contains("Trip notes"));
+        assert!(!rebound.contains("gate code"));
+    }
+
+    #[test]
+    fn rebind_envelope_verifies_the_old_note_and_password() {
+        let envelope = locked();
+        assert_eq!(
+            rebind_envelope(&envelope, PASSWORD, "notes/other", "notes/copy"),
+            Err(LockError::WrongNote)
+        );
+        assert_eq!(
+            rebind_envelope(&envelope, "wrong", NOTE_ID, "notes/copy"),
+            Err(LockError::AuthenticationFailed)
+        );
+        assert_eq!(
+            rebind_envelope(&envelope, "", NOTE_ID, "notes/copy"),
+            Err(LockError::EmptyPassword)
+        );
+        assert_eq!(
+            rebind_envelope(&envelope, PASSWORD, NOTE_ID, ""),
+            Err(LockError::EmptyNote)
+        );
+    }
+
+    #[test]
+    fn rebind_envelope_allows_the_same_id_and_rejects_bad_envelopes() {
+        let first = locked();
+        let same = rebind_envelope(&first, PASSWORD, NOTE_ID, NOTE_ID).expect("same id");
+        let old = parse(&first).expect("old");
+        let new = parse(&same).expect("new");
+        assert_eq!(new.note, NOTE_ID);
+        assert_eq!(new.rev, 2);
+        assert_eq!(new.salt, old.salt);
+        assert_ne!(new.nonce, old.nonce);
+        assert_eq!(unlock(&same, PASSWORD, NOTE_ID).expect("unlock"), NOTE);
+
+        assert_eq!(
+            rebind_envelope("# just a note\n", PASSWORD, NOTE_ID, "new"),
+            Err(LockError::NotLocked)
+        );
+        let v1 = first.replacen("v2", "v1", 1);
+        assert_eq!(
+            rebind_envelope(&v1, PASSWORD, NOTE_ID, "new"),
+            Err(LockError::UnsupportedVersion)
+        );
+        let malformed = first.replacen("\n\n", "\n", 1);
+        assert_eq!(
+            rebind_envelope(&malformed, PASSWORD, NOTE_ID, "new"),
             Err(LockError::Malformed)
         );
     }

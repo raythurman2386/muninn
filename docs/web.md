@@ -80,7 +80,8 @@ What stays **native-only, permanently** (the boundary, mostly from #238):
 OPFS, private to the site and this browser profile. Settings › Vaults shows
 that explanation instead of the desktop folder-path field, so there is no
 "Open vault" or "New vault" action to promise a folder the build cannot reach.
-Export and Import in Settings remain the durable copy.
+Settings › Vaults has Export vault and Import vault actions (also in the command
+palette) for the durable copy.
 
 ## Target: feature parity (recorded 27 Nov 2026)
 

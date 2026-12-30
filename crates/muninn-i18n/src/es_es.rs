@@ -12,6 +12,15 @@
 
 use crate::key::Key;
 
+/// Pick the macOS or other-platform wording without adding branches to [`text`].
+fn pick(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 /// The Spanish text for `key`.
 ///
 /// Private: callers go through [`crate::t`] or [`crate::t_in`], which pick the
@@ -152,11 +161,11 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nueva bóveda",
         Key::SettingsVaultsAndroidTitle => "Almacenamiento de la bóveda en Android",
         Key::SettingsVaultsAndroidBody => {
-            "Tus bóvedas pertenecen a Muninn y son privadas. No son carpetas visibles en la aplicación Archivos y se eliminan al desinstalar la aplicación. Usa las acciones de exportar e importar de la paleta de comandos para copiar la bóveda abierta a un archivo que elijas y restaurarla después."
+            "Tus bóvedas pertenecen a Muninn y son privadas. No son carpetas visibles en la aplicación Archivos y se eliminan al desinstalar la aplicación. Usa las acciones de exportar e importar de Ajustes o de la paleta de comandos para copiar la bóveda abierta a un archivo que elijas y restaurarla después."
         }
         Key::SettingsVaultsWebTitle => "Almacenamiento de la bóveda en este navegador",
         Key::SettingsVaultsWebBody => {
-            "Tu bóveda vive en el almacenamiento privado de este navegador para este sitio. No es una carpeta de tu sistema operativo. Exportar en Ajustes crea una copia duradera."
+            "Tu bóveda vive en el almacenamiento privado de este navegador para este sitio. No es una carpeta de tu sistema operativo. Exportar bóveda crea una copia duradera."
         }
         Key::SettingsVaultsWebName => "Bóveda del navegador",
         Key::SettingsVaultsPrivateTitle => "Bóvedas en este teléfono",
@@ -642,9 +651,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Elige un tablero del selector de arriba o crea uno nuevo. Los tableros son archivos Excalidraw en tu bóveda."
         }
         Key::BoardPageEmptyCanvas => "Aún no hay nada dibujado en este tablero",
-        Key::BoardPageHint => {
-            "Clic/arrastrar seleccionar · Del eliminar · ⌘Z deshacer · R D O A L P dibujar · H desplazar · ⌘L vincular nota · ⌘S guardar · 0 ajustar"
-        }
+        Key::BoardPageHint => pick(
+            "Clic/arrastrar seleccionar · Del eliminar · ⌘Z deshacer · R D O A L P dibujar · H desplazar · ⌘L vincular nota · ⌘S guardar · 0 ajustar",
+            "Clic/arrastrar seleccionar · Del eliminar · Ctrl+Z deshacer · R D O A L P dibujar · H desplazar · Ctrl+L vincular nota · Ctrl+S guardar · 0 ajustar",
+        ),
         Key::BoardPageHintCompact => {
             "Elige una herramienta para dibujar · arrastra para seleccionar o mover · mano desplaza la vista · doble toque para ajustar"
         }
@@ -677,7 +687,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardToolText => "Texto",
         Key::BoardToolTextHelp => "Colocar texto y luego escribir (T)",
         Key::BoardLinkTitle => "Vincular nota",
-        Key::BoardLinkHelp => "Vincular los elementos seleccionados a una nota (⌘L)",
+        Key::BoardLinkHelp => pick(
+            "Vincular los elementos seleccionados a una nota (⌘L)",
+            "Vincular los elementos seleccionados a una nota (Ctrl+L)",
+        ),
         Key::BoardLinkName => "Nombre o ruta de la nota",
         Key::BoardLinkHint => "un nombre o una ruta de la bóveda · vacío lo quita",
         Key::BoardRenameName => "Nombre del tablero",
@@ -767,13 +780,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::KanbanPageOpenMarkdown => "Abrir como Markdown",
         Key::KanbanPageResolveConflict => "Resolver conflicto",
         Key::KanbanPageEmptyTitle => "Ningún kanban abierto",
-        Key::KanbanPageEmptyDetail => {
-            if cfg!(target_os = "macos") {
-                "Selecciona una nota de kanban y pulsa ⌘5 para verla como tablero."
-            } else {
-                "Selecciona una nota de kanban y pulsa Ctrl+5 para verla como tablero."
-            }
-        }
+        Key::KanbanPageEmptyDetail => pick(
+            "Selecciona una nota de kanban y pulsa ⌘5 para verla como tablero.",
+            "Selecciona una nota de kanban y pulsa Ctrl+5 para verla como tablero.",
+        ),
         Key::KanbanPageInvalidTitle => "Esta nota no se puede mostrar como kanban",
         Key::KanbanPageInvalidDetail => {
             "Su pie de ajustes está incompleto o no es JSON válido. El archivo se deja tal cual."
@@ -928,9 +938,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Una ruta de nota cuyo texto inicia la nota nueva; si está vacía, se usa la plantilla de nota de la aplicación."
         }
         Key::KanbanSettingKanbanAutosaveLabel => "Guardado automático de los cambios del kanban",
-        Key::KanbanSettingKanbanAutosaveHelp => {
-            "Guarda los cambios del kanban pendientes cuando dejas de editar. Desactivado deja el guardado a ⌘S."
-        }
+        Key::KanbanSettingKanbanAutosaveHelp => pick(
+            "Guarda los cambios del kanban pendientes cuando dejas de editar. Desactivado deja el guardado a ⌘S.",
+            "Guarda los cambios del kanban pendientes cuando dejas de editar. Desactivado deja el guardado a Ctrl+S.",
+        ),
         Key::StatusSaving => "Guardando…",
         Key::StatusSaved => "Guardado",
         Key::StatusAutosaveOn => "Guardado automático activo",
@@ -1050,7 +1061,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SidebarBoards => "TABLEROS",
         Key::SidebarTheVaultRoot => "la raíz de la bóveda",
         Key::SettingsTitle => "Ajustes",
-        Key::TopbarSettingsHelp => "Ajustes (Ctrl+,)",
+        Key::TopbarSettingsHelp => pick("Ajustes (⌘,)", "Ajustes (Ctrl+,)"),
         Key::TopbarHideSidebar => "Ocultar la barra lateral",
         Key::TopbarShowSidebar => "Mostrar la barra lateral",
         Key::SettingsChangesSave => "Los cambios se guardan automáticamente.",
@@ -1098,7 +1109,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewPropertiesToggle => "Mostrar u ocultar propiedades",
         Key::SettingsPropertiesVisibilityTitle => "Propiedades de la nota en modo Lectura",
         Key::SettingsPropertiesVisibilityCaption => {
-            "Muestra el encabezado YAML como una sección de solo lectura sobre el cuerpo. Los archivos nunca se modifican."
+            "Muestra el encabezado YAML sobre el cuerpo. Edita las propiedades planas de forma explícita; el YAML desconocido se conserva."
         }
         Key::SettingsPropertiesVisible => "Propiedades",
         Key::SettingsPropertiesHidden => "Oculto",
@@ -1120,12 +1131,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::StartupScanning => "Escaneando tu bóveda",
         Key::StartupScanCancelled => "Escaneo cancelado",
         Key::StartupCouldNotOpen => "No se pudo abrir la bóveda",
-        Key::StartupRetryHint => {
-            "Reintentar vuelve a escanear la bóveda o elige otra carpeta en Ajustes (⌘,)."
-        }
-        Key::StartupPickFolderHint => {
-            "Elige otra carpeta en Ajustes (⌘,), o pasa --vault / define MUNINN_VAULT."
-        }
+        Key::StartupRetryHint => pick(
+            "Reintentar vuelve a escanear la bóveda o elige otra carpeta en Ajustes (⌘,).",
+            "Reintentar vuelve a escanear la bóveda o elige otra carpeta en Ajustes (Ctrl+,).",
+        ),
+        Key::StartupPickFolderHint => pick(
+            "Elige otra carpeta en Ajustes (⌘,), o pasa --vault / define MUNINN_VAULT.",
+            "Elige otra carpeta en Ajustes (Ctrl+,), o pasa --vault / define MUNINN_VAULT.",
+        ),
         Key::ModeWrite => "Escritura",
         Key::ModeRead => "Lectura",
         Key::ModeGraph => "Gráfico",
@@ -1390,5 +1403,155 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewImageBroken => "Imagen dañada",
         Key::ErrorSaveNoteBeforeImport => "Guarda o resuelve la nota actual antes de importar",
         Key::SearchOpenImageResult => "Abrir resultado de imagen",
+        Key::TrashEmptyConfirm => {
+            "¿Eliminar permanentemente todo el contenido de la papelera? No se puede deshacer."
+        }
+        Key::SettingsVaultsBackupTitle => "Copia de seguridad de la bóveda",
+        Key::SettingsVaultsBackupCaption => {
+            "Guarda una copia de esta bóveda o restaura una. La importación se rechaza si la nota abierta tiene cambios sin guardar."
+        }
+        Key::PaletteActionOpenDailyNote => "Abrir la nota de hoy",
+        Key::PaletteActionNewFromTemplate => "Nueva nota desde plantilla…",
+        Key::PaletteActionTogglePin => "Fijar o desfijar nota",
+        Key::PaletteActionToggleSidebar => "Alternar la barra lateral",
+        Key::PaletteActionOpenHelp => "Abrir la ayuda",
+        Key::PaletteActionOpenSettingsVaults => "Abrir la pestaña Bóvedas",
+        Key::PaletteActionOpenSettingsEditor => "Abrir la pestaña Editor de texto",
+        Key::PaletteActionOpenSettingsAppearance => "Abrir la pestaña Apariencia",
+        Key::PaletteActionCopyNoteAsMarkdown => "Copiar nota como Markdown",
+        Key::PaletteHintDaily => "Diaria",
+        Key::PaletteHintTemplates => "Plantillas",
+        Key::PaletteHintPin => "Favoritos",
+        Key::PaletteHintAppearance => "Apariencia",
+        Key::PaletteHintEditor => "Edición",
+        Key::PaletteHintCopy => "Copiar",
+        Key::PaletteHintSidebar => "Barra lateral",
+        Key::PaletteKeywordsOpenDailyNote => "hoy diaria diario abrir",
+        Key::PaletteKeywordsNewFromTemplate => "plantilla nueva nota crear desde",
+        Key::PaletteKeywordsTogglePin => "fijar desfijar favorito marcador",
+        Key::PaletteKeywordsToggleSidebar => "barra lateral mostrar ocultar alternar lista notas",
+        Key::PaletteKeywordsOpenHelp => "ayuda atajos teclas",
+        Key::PaletteKeywordsOpenSettingsVaults => "bóvedas carpeta cambiar opciones preferencias",
+        Key::PaletteKeywordsOpenSettingsEditor => {
+            "editor plantilla guardado automático opciones preferencias"
+        }
+        Key::PaletteKeywordsOpenSettingsAppearance => {
+            "apariencia tema idioma densidad opciones preferencias"
+        }
+        Key::PaletteKeywordsCopyNoteAsMarkdown => "copiar nota markdown portapapeles",
+        Key::PaletteSectionTemplates => "Plantillas",
+        Key::TemplatePickerTitle => "Insertar plantilla",
+        Key::TemplatePickerEmpty => "No hay plantillas en esta carpeta",
+        Key::StatusNoteCopied => "Nota copiada como Markdown",
+        Key::StatusReadingTime => "min de lectura",
+        Key::SidebarPinned => "FIJADAS",
+        Key::MenuPinNote => "Fijar nota",
+        Key::MenuUnpinNote => "Desfijar nota",
+        Key::PaletteActionExportNoteMarkdown => "Exportar nota como Markdown…",
+        Key::PaletteActionExportNoteHtml => "Exportar nota como HTML…",
+        Key::PaletteKeywordsExportNoteMarkdown => {
+            "exportar nota markdown guardar archivo descargar"
+        }
+        Key::PaletteKeywordsExportNoteHtml => "exportar nota html página web guardar archivo",
+        Key::PaletteHintExportMarkdown => "Archivo Markdown",
+        Key::PaletteHintExportHtml => "Archivo HTML",
+        Key::ExportDialogTitleMarkdown => "Exportar la nota como Markdown",
+        Key::ExportDialogTitleHtml => "Exportar la nota como HTML",
+        Key::ExportFilterMarkdown => "Archivos Markdown",
+        Key::ExportFilterHtml => "Páginas HTML",
+        Key::ExportFallbackTitle => "Sin título",
+        Key::StatusNoteExportedMarkdown => "Nota exportada como Markdown",
+        Key::StatusNoteExportedHtml => "Nota exportada como HTML",
+        Key::ErrorExportNote => "No se pudo exportar la nota.",
+        Key::ErrorExportLocked => {
+            "Desbloquea la nota antes de exportarla; las notas bloqueadas siguen cifradas."
+        }
+        Key::ErrorExportNoNote => "Abre una nota en Escritura o Lectura para exportarla.",
+        Key::ErrorSaveNoteBeforeExport => "Guarda o resuelve la nota actual antes de exportarla",
+        Key::PaletteActionOpenTrash => "Abrir papelera",
+        Key::PaletteKeywordsOpenTrash => "papelera eliminadas restaurar recuperar notas borradas",
+        Key::TrashSubtitle => "Restaura las notas eliminadas o bórralas definitivamente.",
+        Key::TrashEmptyHint => {
+            "Las notas eliminadas aparecen aquí hasta que las restaures o vacíes la papelera."
+        }
+        Key::TrashRestore => "Restaurar",
+        Key::TrashRestoreAll => "Restaurar todo",
+        Key::TrashDeletedLabel => "Eliminada",
+        Key::StatusTrashRestored => "Nota restaurada desde la papelera",
+        Key::StatusTrashRestoredAll => "Todos los archivos de la papelera restaurados",
+        Key::ErrorSaveNoteBeforeTrashRestore => {
+            "Guarda o resuelve la nota actual antes de restaurar desde la papelera"
+        }
+        Key::PreviewOutline => "ESQUEMA",
+        Key::PreviewOutlineToggle => "Mostrar u ocultar esquema",
+        Key::PropertiesEditButton => "Editar",
+        Key::PropertiesTitle => "Editar propiedades",
+        Key::PropertiesKey => "Clave de la propiedad",
+        Key::PropertiesValue => "Valor de la propiedad",
+        Key::PropertiesRemove => "Quitar",
+        Key::PropertiesRestore => "Restaurar",
+        Key::PropertiesRemoved => "Se quitará",
+        Key::PropertiesAdd => "Añadir propiedad",
+        Key::PropertiesEmpty => "Aún no hay propiedades. Añade una abajo.",
+        Key::PropertiesUnsupportedReadOnly => {
+            "Las formas YAML no admitidas se muestran solo para lectura y se conservan tal cual."
+        }
+        Key::PropertiesErrorNoNote => {
+            "Abre una nota en Escritura o Lectura para editar sus propiedades."
+        }
+        Key::PropertiesErrorLocked => "No se pueden editar propiedades en una nota bloqueada.",
+        Key::PropertiesErrorInvalidKey => {
+            "Las claves de propiedad no pueden estar vacías ni contener espacios, dos puntos o indicadores YAML."
+        }
+        Key::PropertiesErrorDuplicateKey => "Esa clave de propiedad ya aparece más de una vez.",
+        Key::PropertiesErrorUnsupportedShape => {
+            "Esta propiedad tiene una forma YAML anidada o no admitida y no se puede editar."
+        }
+        Key::PropertiesErrorConflict => {
+            "La nota cambió en el disco. Resuelve el conflicto antes de guardar propiedades."
+        }
+        Key::PropertiesErrorSync => {
+            "Espera a que termine la sincronización antes de guardar propiedades."
+        }
+        Key::PropertiesErrorSaveFailed => "No se pudo guardar la nota.",
+        Key::PaletteActionEditProperties => "Editar propiedades",
+        Key::PaletteHintEditProperties => "Propiedades",
+        Key::PaletteKeywordsEditProperties => {
+            "propiedades frontmatter metadatos campos yaml editar"
+        }
+        Key::HistoryTitle => "Historial de versiones",
+        Key::HistorySubtitle => {
+            "Las versiones guardadas se conservan fuera de la bóveda. Restaurar escribe de nuevo la versión elegida y antes guarda una instantánea de la actual."
+        }
+        Key::HistoryEmpty => "Aún no hay versiones guardadas de esta nota",
+        Key::HistoryEmptyHint => {
+            "Se guarda una versión antes de sobrescribir, restaurar o eliminar una nota."
+        }
+        Key::HistoryRefresh => "Actualizar",
+        Key::HistoryRestore => "Restaurar",
+        Key::HistoryLockedHint => {
+            "Las notas bloqueadas solo guardan sobres cifrados. Restaurar una nota bloqueada se rechaza aquí."
+        }
+        Key::HistoryUnavailable => {
+            "El historial de versiones no está disponible porque no hay ningún almacén de estado registrado"
+        }
+        Key::HistoryNoNote => "Abre una nota para ver su historial de versiones",
+        Key::HistoryRestoreLocked => {
+            "Las notas bloqueadas no se pueden restaurar desde el historial de versiones aquí"
+        }
+        Key::HistoryRestoreMissing => "Esa versión guardada ya no está disponible",
+        Key::HistoryRestoreInvalid => "Esa versión guardada no es una nota de texto válida",
+        Key::HistoryRestoreConflict => "La nota cambió en el disco antes de poder restaurarla",
+        Key::HistoryRestoreFailed => "No se pudo restaurar esa versión",
+        Key::HistoryRestored => "Nota restaurada desde el historial de versiones",
+        Key::ErrorSaveNoteBeforeHistoryRestore => {
+            "Guarda o resuelve la nota actual antes de restaurar una versión guardada"
+        }
+        Key::MenuVersionHistory => "Historial de versiones",
+        Key::PaletteActionOpenHistory => "Abrir historial de versiones",
+        Key::PaletteHintHistory => "Historial",
+        Key::PaletteKeywordsHistory => {
+            "historial versiones instantáneas restaurar revisiones anteriores deshacer"
+        }
     }
 }

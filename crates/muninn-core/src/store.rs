@@ -223,6 +223,21 @@ pub trait VaultStore: Send + Sync {
     /// Replace `path` with `bytes` atomically.
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
 
+    /// Create `path` with `bytes`, failing with
+    /// [`io::ErrorKind::AlreadyExists`] when anything already names `path`.
+    ///
+    /// Unlike [`write_atomic`](VaultStore::write_atomic), this is an exclusive
+    /// create: a racing writer can never have its file replaced. The native
+    /// and memory stores implement it atomically (a complete file appears or
+    /// nothing does); other stores inherit a best-effort check-then-write
+    /// fallback so adding the method does not force every backend to change.
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.symlink_metadata(path).is_ok() {
+            return Err(already_exists(path));
+        }
+        self.write_atomic(path, bytes)
+    }
+
     /// Move `from` to `to`, replacing an existing file at `to` (POSIX rename).
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
@@ -347,6 +362,69 @@ impl VaultStore for FsStore {
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         atomic_write(path, bytes)
+    }
+
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        // Write the complete bytes into a hidden sibling first, then hard-link
+        // the temp into the final name. `link(2)` is atomic and refuses an
+        // existing destination, so the final name never holds a partial file
+        // and never replaces a racing writer's file. Removing the temp leaves
+        // the new file with one link.
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let name = path
+            .file_name()
+            .map_or_else(|| "note".into(), |n| n.to_string_lossy().into_owned());
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(
+            ".{name}.{}.{}.create.tmp",
+            std::process::id(),
+            counter
+        ));
+        let result = (|| -> io::Result<()> {
+            {
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)?;
+                file.write_all(bytes)?;
+                file.flush()?;
+                file.sync_all()?;
+            }
+            match fs::hard_link(&temp, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&temp);
+                    sync_parent(dir);
+                    Ok(())
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+                Err(_) => {
+                    // Some filesystems (FAT/exFAT, some network shares) have
+                    // no hard links. Fall back to an exclusive create of the
+                    // final name, still refusing to replace anything.
+                    let mut file = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(path)?;
+                    let written = (|| -> io::Result<()> {
+                        file.write_all(bytes)?;
+                        file.flush()?;
+                        file.sync_all()
+                    })();
+                    if written.is_err() {
+                        let _ = fs::remove_file(path);
+                    }
+                    let _ = fs::remove_file(&temp);
+                    written?;
+                    sync_parent(dir);
+                    Ok(())
+                }
+            }
+        })();
+        if result.is_err() {
+            // Best-effort cleanup: report the original error, as atomic_write does.
+            let _ = fs::remove_file(&temp);
+        }
+        result
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -727,6 +805,28 @@ impl VaultStore for MemoryStore {
         let Some(display) = entries.existing_parent_display(&rel) else {
             return Err(not_found(path));
         };
+        entries.files.insert(
+            key,
+            MemoryFile {
+                rel: display,
+                bytes: bytes.to_vec(),
+                stamp,
+            },
+        );
+        Ok(())
+    }
+
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let rel = self.rel_of(path)?;
+        let key = rel.to_lowercase();
+        let mut entries = self.entries();
+        if entries.files.contains_key(&key) || entries.dirs.contains_key(&key) {
+            return Err(already_exists(path));
+        }
+        let Some(display) = entries.existing_parent_display(&rel) else {
+            return Err(not_found(path));
+        };
+        let stamp = self.next_stamp();
         entries.files.insert(
             key,
             MemoryFile {
@@ -1180,6 +1280,31 @@ mod tests {
             .into_iter()
             .map(|entry| entry.name.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn create_new_refuses_to_replace_an_existing_file_in_memory_and_on_disk() {
+        let memory = store();
+        let path = memory.root().join("New.md");
+        memory.create_new(&path, b"first").unwrap();
+        let error = memory.create_new(&path, b"second").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(memory.read_to_string(&path).unwrap(), "first");
+
+        let tmp = crate::testing::TempVault::new(&[]);
+        let disk = FsStore::new(tmp.path().to_path_buf());
+        let disk_path = disk.root().join("New.md");
+        disk.create_new(&disk_path, b"first").unwrap();
+        let error = disk.create_new(&disk_path, b"second").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(disk.read_to_string(&disk_path).unwrap(), "first");
+        let names: Vec<String> = disk
+            .read_dir(disk.root())
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["New.md"], "no create temp left behind: {names:?}");
     }
 
     #[test]

@@ -1548,6 +1548,98 @@ fn a_pull_writes_every_path_that_shares_a_content_hash() {
     assert_eq!(reader.read_bytes("copy-b.md"), Some(b"same bytes".to_vec()));
 }
 
+/// R2: a remote delete applied on another device moves the local file into
+/// `.muninn-trash/<slot>/<path>` instead of removing it. Restoring that trash
+/// copy before the next sync is a local add (pushed again), not silently
+/// deleted a second time.
+#[test]
+fn remote_delete_lands_in_trash_and_a_restore_is_pushed_again() {
+    let server = git_server(Arc::new(Mutex::new(git_store())));
+    let (credentials, binding) = connected(ProviderKind::GitHub);
+    let engine = github_engine(&server, &credentials);
+    let one = TestVault::new("gh-trash-one");
+    let two = TestVault::new("gh-trash-two");
+    std::fs::create_dir_all(one.root.join("notes")).unwrap();
+    std::fs::write(one.root.join("notes/gone.md"), "recover me").unwrap();
+    succeeded(
+        run_sync(
+            &engine,
+            &one.request(ProviderKind::GitHub, &binding, "abcde00000200001"),
+        )
+        .unwrap(),
+    );
+    succeeded(
+        run_sync(
+            &engine,
+            &two.request(ProviderKind::GitHub, &binding, "abcde00000200002"),
+        )
+        .unwrap(),
+    );
+    assert_eq!(two.read("notes/gone.md").as_deref(), Some("recover me"));
+
+    // Device one deletes the note and publishes the deletion.
+    std::fs::remove_file(one.root.join("notes/gone.md")).unwrap();
+    succeeded(
+        run_sync(
+            &engine,
+            &one.request(ProviderKind::GitHub, &binding, "abcde00000200003"),
+        )
+        .unwrap(),
+    );
+
+    // Device two applies the remote deletion by moving the file to trash.
+    succeeded(
+        run_sync(
+            &engine,
+            &two.request(ProviderKind::GitHub, &binding, "abcde00000200004"),
+        )
+        .unwrap(),
+    );
+    assert!(!two.root.join("notes/gone.md").exists());
+    let mut trashed = Vec::new();
+    for slot in std::fs::read_dir(two.root.join(".muninn-trash"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+    {
+        let candidate = slot.join("notes/gone.md");
+        if candidate.is_file() {
+            trashed.push(candidate);
+        }
+    }
+    assert_eq!(trashed.len(), 1, "one recoverable trash copy exists");
+    assert_eq!(
+        std::fs::read_to_string(&trashed[0]).unwrap(),
+        "recover me",
+        "trash keeps the deleted bytes"
+    );
+
+    // The user restores it before the next sync (the layout Vault::restore_note
+    // uses). The next sync pushes it as a local add instead of deleting it.
+    let restored = two.root.join("notes/gone.md");
+    std::fs::create_dir_all(restored.parent().unwrap()).unwrap();
+    std::fs::rename(&trashed[0], &restored).unwrap();
+    succeeded(
+        run_sync(
+            &engine,
+            &two.request(ProviderKind::GitHub, &binding, "abcde00000200005"),
+        )
+        .unwrap(),
+    );
+    assert_eq!(two.read("notes/gone.md").as_deref(), Some("recover me"));
+    succeeded(
+        run_sync(
+            &engine,
+            &one.request(ProviderKind::GitHub, &binding, "abcde00000200006"),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        one.read("notes/gone.md").as_deref(),
+        Some("recover me"),
+        "the restored note converges back to the other device"
+    );
+}
+
 fn github_engine<'a>(
     server: &ScriptedServer,
     credentials: &'a MemoryCredentialStore,

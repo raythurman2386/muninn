@@ -4,6 +4,28 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Machine-readable vault inspection and CLI workflows:** `--json` for `--check` and `--list-links` prints versioned deterministic JSON with broken heading/block fragments, duplicates, skipped entries and warnings; `--search`, `--new-note` and `--export-zip` run headless without a window. Text output and existing exit codes stay compatible.
+- **Search v2:** `Vault::search_v2` and palette/sidebar wiring support quoted phrases, negation, `tag:`, `path:`, `file:`, `in:`, `has:`, `is:` and `prop:` operators, ranked snippets, fuzzy quick-open, diacritic-insensitive matching and locked-note rules.
+- **Daily-use workflow:** daily notes (`Daily/YYYY-MM-DD.md`), file-based templates in `Templates/` with `{{title}}`/`{{date}}`/`{{time}}`/`{{cursor}}` and a picker, favorites/pins, persistent per-vault recents, document outline, accurate word count/reading time, and a larger command palette.
+- **Per-note export and vault backup:** export the open note as Markdown or a self-contained offline HTML document, copy note Markdown, and use desktop Settings/palette Export vault / Import vault through the shared archive codec. Default archive exports omit `.muninn-trash` and include read-only import preview helpers.
+- **Editable Properties:** Read Properties gains an accessible editor for flat frontmatter keys using byte-preserving YAML line splices; nested/unsupported shapes stay read-only and preserved. Locked notes refuse property edits.
+- **Recovery and history:** a real Trash browser lists, restores and confirms emptying trashed files; local version history (outside the vault, keyed per vault) snapshots prior note bytes on overwrite/property edit/conflict resolution and offers a History browser with restore guards; locked notes keep opaque envelopes.
+- **Read and writing fidelity:** note transclusion (`![[Note]]`, heading and block slices with lock/cycle/depth/size guards), Obsidian callout fallback, visible raw-HTML fallback in Read, richer HTML paste (tables, images, tasks, code language, nested lists) and task/blockquote continuation plus Shift+Tab outdent.
+- **Editor and accessibility polish:** Empty-trash and inline confirmations are keyboard/AT accessible, chord labels follow the platform, Settings › Vaults has backup actions, and phone layouts keep 48 dp targets without overflow.
+
+### Fixed
+
+- **Remote-delete recovery in sync:** applying a remote deletion now moves the local file into `.muninn-trash` instead of deleting it permanently, and restoring that file pushes it back on the next sync run.
+- **Exclusive creates and store-backed hosts:** notes, boards, Kanban files, conflict copies and document-import assets now use exclusive `VaultStore::create_new` (including memory, native, browser OPFS and sync-worker stores) so an existing file is never overwritten by a race; document import and board watcher metadata go through the vault store on logical/SAF/web vaults, with containment checks refusing symlink escapes.
+- **Data-safety guards:** dirty or conflicted buffers refuse navigation and vault switches instead of being dropped, trash pruning protects the just-deleted and newest slot so Undo survives an over-budget delete, locked saves update rollback marks, and wikilink handling requires unique path suffixes, preserves escaped aliases, indexes nested heading paths and frontmatter properties, and folds non-ASCII headings correctly.
+- **Store seam and create races:** exclusive `VaultStore::create_new` overrides (native, memory, OPFS, SAF and sync worker), store-backed conflict copies/discard/import/board watcher metadata, and symlink containment for note/board/Kanban creation and recovery restore.
+- **Sync and lock safety:** Board/Kanban dirty state blocks desktop/web/Android sync; autosave, conflict resolution and lock actions are refused while sync runs; locked conflict copies can be rebound with `note_lock::rebind_envelope` (core helper).
+- **Read/Find/paste fixes:** Read-mode Find opens Write instead of a dead bar; raw HTML no longer disappears silently from Read; paste converts tables/images/checkboxes/code fences/nested lists; HTML export escapes unsafe content and refuses unsafe URLs.
+
 ## [0.22.1] - 2026-12-26
 
 ### Added

@@ -17,6 +17,15 @@
 
 use crate::key::Key;
 
+/// Pick the macOS or other-platform wording without adding branches to [`text`].
+fn pick(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 /// The French text for `key`.
 ///
 /// Private: callers go through [`crate::t`] or [`crate::t_in`], which pick the
@@ -159,11 +168,11 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "Nouveau coffre",
         Key::SettingsVaultsAndroidTitle => "Stockage du coffre sur Android",
         Key::SettingsVaultsAndroidBody => {
-            "Vos coffres sont stockés dans l’espace privé de Muninn. Ils n’apparaissent pas comme des dossiers dans l’application Fichiers et ils sont supprimés à la désinstallation. Utilisez « Exporter le coffre » dans la palette de commandes pour copier le coffre ouvert dans un fichier de votre choix, puis « Importer un coffre » pour le restaurer."
+            "Vos coffres sont stockés dans l’espace privé de Muninn. Ils n’apparaissent pas comme des dossiers dans l’application Fichiers et ils sont supprimés à la désinstallation. Utilisez « Exporter le coffre » dans Réglages ou la palette de commandes pour copier le coffre ouvert dans un fichier de votre choix, puis « Importer un coffre » pour le restaurer."
         }
         Key::SettingsVaultsWebTitle => "Stockage du coffre dans ce navigateur",
         Key::SettingsVaultsWebBody => {
-            "Votre coffre réside dans le stockage privé de ce navigateur pour ce site. Ce n’est pas un dossier de votre système d’exploitation. Exporter dans Réglages crée une copie durable."
+            "Votre coffre réside dans le stockage privé de ce navigateur pour ce site. Ce n’est pas un dossier de votre système d’exploitation. Exporter le coffre crée une copie durable."
         }
         Key::SettingsVaultsWebName => "Coffre du navigateur",
         Key::SettingsVaultsPrivateTitle => "Coffres sur ce téléphone",
@@ -651,9 +660,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Choisissez un tableau dans le sélecteur ci-dessus ou créez-en un. Les tableaux sont des fichiers Excalidraw dans votre coffre."
         }
         Key::BoardPageEmptyCanvas => "Rien n’est encore dessiné sur ce tableau",
-        Key::BoardPageHint => {
-            "Clic/glisser sélectionner · Del supprimer · ⌘Z annuler · R D O A L P dessiner · H déplacer · ⌘L lier une note · ⌘S enregistrer · 0 ajuster"
-        }
+        Key::BoardPageHint => pick(
+            "Clic/glisser sélectionner · Del supprimer · ⌘Z annuler · R D O A L P dessiner · H déplacer · ⌘L lier une note · ⌘S enregistrer · 0 ajuster",
+            "Clic/glisser sélectionner · Del supprimer · Ctrl+Z annuler · R D O A L P dessiner · H déplacer · Ctrl+L lier une note · Ctrl+S enregistrer · 0 ajuster",
+        ),
         Key::BoardPageHintCompact => {
             "Choisissez un outil pour dessiner · glissez pour sélectionner ou déplacer · main pour déplacer la vue · double-taper pour ajuster"
         }
@@ -686,7 +696,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardToolText => "Texte",
         Key::BoardToolTextHelp => "Placer du texte, puis saisir (T)",
         Key::BoardLinkTitle => "Lier une note",
-        Key::BoardLinkHelp => "Lier les éléments sélectionnés à une note (⌘L)",
+        Key::BoardLinkHelp => pick(
+            "Lier les éléments sélectionnés à une note (⌘L)",
+            "Lier les éléments sélectionnés à une note (Ctrl+L)",
+        ),
         Key::BoardLinkName => "Nom ou chemin de la note",
         Key::BoardLinkHint => "un nom ou un chemin du coffre · vide retire le lien",
         Key::BoardRenameName => "Nom du tableau",
@@ -778,13 +791,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::KanbanPageOpenMarkdown => "Ouvrir en Markdown",
         Key::KanbanPageResolveConflict => "Résoudre le conflit",
         Key::KanbanPageEmptyTitle => "Aucun kanban ouvert",
-        Key::KanbanPageEmptyDetail => {
-            if cfg!(target_os = "macos") {
-                "Sélectionnez une note kanban, puis appuyez sur ⌘5 pour l’afficher comme tableau."
-            } else {
-                "Sélectionnez une note kanban, puis appuyez sur Ctrl+5 pour l’afficher comme tableau."
-            }
-        }
+        Key::KanbanPageEmptyDetail => pick(
+            "Sélectionnez une note kanban, puis appuyez sur ⌘5 pour l’afficher comme tableau.",
+            "Sélectionnez une note kanban, puis appuyez sur Ctrl+5 pour l’afficher comme tableau.",
+        ),
         Key::KanbanPageInvalidTitle => "Cette note ne peut pas être affichée comme kanban",
         Key::KanbanPageInvalidDetail => {
             "Son pied de réglages est incomplet ou n’est pas un JSON valide. Le fichier reste inchangé."
@@ -943,9 +953,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Chemin d’une note dont le texte sert d’amorce à la nouvelle note\u{a0}; vide reprend le modèle de note de l’application."
         }
         Key::KanbanSettingKanbanAutosaveLabel => "Sauvegarde automatique du kanban",
-        Key::KanbanSettingKanbanAutosaveHelp => {
-            "Enregistre les modifications du kanban dès qu’elles sont au repos. Désactivé, l’enregistrement reste à ⌘S."
-        }
+        Key::KanbanSettingKanbanAutosaveHelp => pick(
+            "Enregistre les modifications du kanban dès qu’elles sont au repos. Désactivé, l’enregistrement reste à ⌘S.",
+            "Enregistre les modifications du kanban dès qu’elles sont au repos. Désactivé, l’enregistrement reste à Ctrl+S.",
+        ),
         Key::StatusSaving => "Enregistrement…",
         Key::StatusSaved => "Enregistré",
         Key::StatusAutosaveOn => "Sauvegarde automatique activée",
@@ -1069,7 +1080,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SidebarBoards => "TABLEAUX",
         Key::SidebarTheVaultRoot => "la racine du coffre",
         Key::SettingsTitle => "Paramètres",
-        Key::TopbarSettingsHelp => "Paramètres (Ctrl+,)",
+        Key::TopbarSettingsHelp => pick("Paramètres (⌘,)", "Paramètres (Ctrl+,)"),
         Key::TopbarHideSidebar => "Masquer la barre latérale",
         Key::TopbarShowSidebar => "Afficher la barre latérale",
         Key::SettingsChangesSave => "Les modifications sont enregistrées automatiquement.",
@@ -1117,7 +1128,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewPropertiesToggle => "Afficher ou masquer les propriétés",
         Key::SettingsPropertiesVisibilityTitle => "Propriétés de la note en mode Lecture",
         Key::SettingsPropertiesVisibilityCaption => {
-            "Affiche l’en-tête YAML dans une section en lecture seule au-dessus du corps. Les fichiers ne sont jamais modifiés."
+            "Affiche l’en-tête YAML au-dessus du corps. Modifiez explicitement les propriétés plates ; le YAML inconnu est conservé."
         }
         Key::SettingsPropertiesVisible => "Propriétés",
         Key::SettingsPropertiesHidden => "Masqué",
@@ -1139,12 +1150,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::StartupScanning => "Analyse de votre coffre",
         Key::StartupScanCancelled => "Analyse annulée",
         Key::StartupCouldNotOpen => "Impossible d’ouvrir le coffre",
-        Key::StartupRetryHint => {
-            "Réessayer relance l’analyse du coffre, ou choisissez un autre dossier dans Paramètres (⌘,)."
-        }
-        Key::StartupPickFolderHint => {
-            "Choisissez un autre dossier dans Paramètres (⌘,), ou passez --vault / définissez MUNINN_VAULT."
-        }
+        Key::StartupRetryHint => pick(
+            "Réessayer relance l’analyse du coffre, ou choisissez un autre dossier dans Paramètres (⌘,).",
+            "Réessayer relance l’analyse du coffre, ou choisissez un autre dossier dans Paramètres (Ctrl+,).",
+        ),
+        Key::StartupPickFolderHint => pick(
+            "Choisissez un autre dossier dans Paramètres (⌘,), ou passez --vault / définissez MUNINN_VAULT.",
+            "Choisissez un autre dossier dans Paramètres (Ctrl+,), ou passez --vault / définissez MUNINN_VAULT.",
+        ),
         Key::ModeWrite => "Écriture",
         Key::ModeRead => "Lecture",
         Key::ModeGraph => "Graphique",
@@ -1426,5 +1439,161 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Enregistrez ou résolvez la note actuelle avant d’importer"
         }
         Key::SearchOpenImageResult => "Ouvrir le résultat d’image",
+        Key::TrashEmptyConfirm => {
+            "Supprimer définitivement tout le contenu de la corbeille\u{a0}? Cette action est irréversible."
+        }
+        Key::SettingsVaultsBackupTitle => "Sauvegarde du coffre",
+        Key::SettingsVaultsBackupCaption => {
+            "Enregistrez une copie de ce coffre ou restaurez-en une. L’importation est refusée si la note ouverte contient des modifications non enregistrées."
+        }
+        Key::PaletteActionOpenDailyNote => "Ouvrir la note du jour",
+        Key::PaletteActionNewFromTemplate => "Nouvelle note depuis un modèle…",
+        Key::PaletteActionTogglePin => "Épingler ou désépingler la note",
+        Key::PaletteActionToggleSidebar => "Afficher ou masquer la barre latérale",
+        Key::PaletteActionOpenHelp => "Ouvrir l’aide",
+        Key::PaletteActionOpenSettingsVaults => "Ouvrir l’onglet Coffres",
+        Key::PaletteActionOpenSettingsEditor => "Ouvrir l’onglet Éditeur",
+        Key::PaletteActionOpenSettingsAppearance => "Ouvrir l’onglet Apparence",
+        Key::PaletteActionCopyNoteAsMarkdown => "Copier la note en Markdown",
+        Key::PaletteHintDaily => "Quotidienne",
+        Key::PaletteHintTemplates => "Modèles",
+        Key::PaletteHintPin => "Favoris",
+        Key::PaletteHintAppearance => "Apparence",
+        Key::PaletteHintEditor => "Éditeur",
+        Key::PaletteHintCopy => "Copier",
+        Key::PaletteHintSidebar => "Barre latérale",
+        Key::PaletteKeywordsOpenDailyNote => "aujourd’hui quotidienne journal ouvrir",
+        Key::PaletteKeywordsNewFromTemplate => "modèle nouvelle note créer depuis",
+        Key::PaletteKeywordsTogglePin => "épingler désépingler favori marque-page",
+        Key::PaletteKeywordsToggleSidebar => "barre latérale afficher masquer liste notes",
+        Key::PaletteKeywordsOpenHelp => "aide raccourcis touches",
+        Key::PaletteKeywordsOpenSettingsVaults => "coffres dossier changer options préférences",
+        Key::PaletteKeywordsOpenSettingsEditor => {
+            "éditeur modèle sauvegarde automatique options préférences"
+        }
+        Key::PaletteKeywordsOpenSettingsAppearance => {
+            "apparence thème langue densité options préférences"
+        }
+        Key::PaletteKeywordsCopyNoteAsMarkdown => "copier note markdown presse-papiers",
+        Key::PaletteSectionTemplates => "Modèles",
+        Key::TemplatePickerTitle => "Insérer un modèle",
+        Key::TemplatePickerEmpty => "Aucun modèle dans ce dossier",
+        Key::StatusNoteCopied => "Note copiée en Markdown",
+        Key::StatusReadingTime => "min de lecture",
+        Key::SidebarPinned => "ÉPINGLÉES",
+        Key::MenuPinNote => "Épingler la note",
+        Key::MenuUnpinNote => "Désépingler la note",
+        Key::PaletteActionExportNoteMarkdown => "Exporter la note en Markdown…",
+        Key::PaletteActionExportNoteHtml => "Exporter la note en HTML…",
+        Key::PaletteKeywordsExportNoteMarkdown => {
+            "exporter note markdown enregistrer fichier télécharger"
+        }
+        Key::PaletteKeywordsExportNoteHtml => "exporter note html page web enregistrer fichier",
+        Key::PaletteHintExportMarkdown => "Fichier Markdown",
+        Key::PaletteHintExportHtml => "Fichier HTML",
+        Key::ExportDialogTitleMarkdown => "Exporter la note en Markdown",
+        Key::ExportDialogTitleHtml => "Exporter la note en HTML",
+        Key::ExportFilterMarkdown => "Fichiers Markdown",
+        Key::ExportFilterHtml => "Pages HTML",
+        Key::ExportFallbackTitle => "Sans titre",
+        Key::StatusNoteExportedMarkdown => "Note exportée en Markdown",
+        Key::StatusNoteExportedHtml => "Note exportée en HTML",
+        Key::ErrorExportNote => "La note n’a pas pu être exportée.",
+        Key::ErrorExportLocked => {
+            "Déverrouillez la note avant de l’exporter\u{a0}; les notes verrouillées restent chiffrées."
+        }
+        Key::ErrorExportNoNote => "Ouvrez une note en Écriture ou en Lecture pour l’exporter.",
+        Key::ErrorSaveNoteBeforeExport => {
+            "Enregistrez ou résolvez la note actuelle avant de l’exporter"
+        }
+        Key::PaletteActionOpenTrash => "Ouvrir la corbeille",
+        Key::PaletteKeywordsOpenTrash => "corbeille supprimées restaurer récupérer notes effacées",
+        Key::TrashSubtitle => "Restaurez les notes supprimées ou supprimez-les définitivement.",
+        Key::TrashEmptyHint => {
+            "Les notes supprimées apparaissent ici jusqu’à leur restauration ou le vidage de la corbeille."
+        }
+        Key::TrashRestore => "Restaurer",
+        Key::TrashRestoreAll => "Tout restaurer",
+        Key::TrashDeletedLabel => "Supprimée",
+        Key::StatusTrashRestored => "Note restaurée depuis la corbeille",
+        Key::StatusTrashRestoredAll => "Tous les fichiers de la corbeille sont restaurés",
+        Key::ErrorSaveNoteBeforeTrashRestore => {
+            "Enregistrez ou résolvez la note actuelle avant de restaurer depuis la corbeille"
+        }
+        Key::PreviewOutline => "PLAN",
+        Key::PreviewOutlineToggle => "Afficher ou masquer le plan",
+        Key::PropertiesEditButton => "Modifier",
+        Key::PropertiesTitle => "Modifier les propriétés",
+        Key::PropertiesKey => "Clé de propriété",
+        Key::PropertiesValue => "Valeur de propriété",
+        Key::PropertiesRemove => "Retirer",
+        Key::PropertiesRestore => "Restaurer",
+        Key::PropertiesRemoved => "Sera retirée",
+        Key::PropertiesAdd => "Ajouter une propriété",
+        Key::PropertiesEmpty => "Aucune propriété pour l’instant. Ajoutez-en une ci-dessous.",
+        Key::PropertiesUnsupportedReadOnly => {
+            "Les formes YAML non prises en charge restent en lecture seule et sont conservées telles quelles."
+        }
+        Key::PropertiesErrorNoNote => {
+            "Ouvrez une note en Écriture ou en Lecture pour modifier ses propriétés."
+        }
+        Key::PropertiesErrorLocked => {
+            "Les propriétés d’une note verrouillée ne peuvent pas être modifiées."
+        }
+        Key::PropertiesErrorInvalidKey => {
+            "Les clés de propriété ne peuvent pas être vides ni contenir d’espaces, de deux-points ou d’indicateurs YAML."
+        }
+        Key::PropertiesErrorDuplicateKey => "Cette clé de propriété apparaît déjà plusieurs fois.",
+        Key::PropertiesErrorUnsupportedShape => {
+            "Cette propriété a une forme YAML imbriquée ou non prise en charge et ne peut pas être modifiée."
+        }
+        Key::PropertiesErrorConflict => {
+            "La note a changé sur le disque. Résolvez le conflit avant d’enregistrer les propriétés."
+        }
+        Key::PropertiesErrorSync => {
+            "Attendez la fin de la synchronisation avant d’enregistrer les propriétés."
+        }
+        Key::PropertiesErrorSaveFailed => "La note n’a pas pu être enregistrée.",
+        Key::PaletteActionEditProperties => "Modifier les propriétés",
+        Key::PaletteHintEditProperties => "Propriétés",
+        Key::PaletteKeywordsEditProperties => {
+            "propriétés frontmatter métadonnées champs yaml modifier"
+        }
+        Key::HistoryTitle => "Historique des versions",
+        Key::HistorySubtitle => {
+            "Les versions enregistrées sont conservées hors du coffre. Restaurer réécrit la version choisie et enregistre d’abord un instantané de l’actuelle."
+        }
+        Key::HistoryEmpty => "Aucune version enregistrée pour cette note",
+        Key::HistoryEmptyHint => {
+            "Une version est enregistrée avant qu’une note soit écrasée, restaurée ou supprimée."
+        }
+        Key::HistoryRefresh => "Actualiser",
+        Key::HistoryRestore => "Restaurer",
+        Key::HistoryLockedHint => {
+            "Les notes verrouillées ne conservent que des enveloppes chiffrées. Restaurer une note verrouillée est refusé ici."
+        }
+        Key::HistoryUnavailable => {
+            "L’historique des versions est indisponible car aucun stockage d’état n’est enregistré"
+        }
+        Key::HistoryNoNote => "Ouvrez une note pour voir son historique des versions",
+        Key::HistoryRestoreLocked => {
+            "Les notes verrouillées ne peuvent pas être restaurées depuis l’historique des versions ici"
+        }
+        Key::HistoryRestoreMissing => "Cette version enregistrée n’est plus disponible",
+        Key::HistoryRestoreInvalid => "Cette version enregistrée n’est pas une note texte valide",
+        Key::HistoryRestoreConflict => {
+            "La note a changé sur le disque avant de pouvoir être restaurée"
+        }
+        Key::HistoryRestoreFailed => "Cette version n’a pas pu être restaurée",
+        Key::HistoryRestored => "Note restaurée depuis l’historique des versions",
+        Key::ErrorSaveNoteBeforeHistoryRestore => {
+            "Enregistrez ou résolvez la note actuelle avant de restaurer une version enregistrée"
+        }
+        Key::MenuVersionHistory => "Historique des versions",
+        Key::PaletteActionOpenHistory => "Ouvrir l’historique des versions",
+        Key::PaletteHintHistory => "Historique",
+        Key::PaletteKeywordsHistory => {
+            "historique versions instantanés restaurer révisions précédentes annuler"
+        }
     }
 }

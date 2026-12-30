@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
 use muninn_core::{Board, MemoryStore, Vault, VaultStore};
+use muninn_ui::web_sync::WebSyncPhase;
 use muninn_ui::{BoardStatus, DocConflict, Mode, Settings, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -695,5 +696,92 @@ fn a_store_board_refuses_an_external_change_and_keep_mine_and_copy_write_through
         store.read_to_string(&path).unwrap(),
         kept,
         "Save copy leaves the original untouched"
+    );
+}
+
+#[test]
+fn board_save_and_conflict_actions_do_not_write_while_sync_is_running() {
+    let home = TempVault::new(&[]);
+    let root = home.path().join("browser-vault");
+    let (store, _handle, mut state) = store_backed_state(&root, &unique_dir("state"), DRAW);
+    let path = select_draw(&mut state);
+    {
+        let open = state.board_open.as_mut().expect("open");
+        open.model
+            .as_mut()
+            .expect("readable")
+            .elements
+            .pop()
+            .expect("an element");
+        open.status = BoardStatus::Unsaved;
+    }
+    let before = store.read_to_string(&path).expect("board bytes");
+    state.web_sync.phase = WebSyncPhase::Running;
+    assert!(!state.save_board(), "save_board refuses while sync runs");
+    assert_eq!(
+        store.read_to_string(&path).unwrap(),
+        before,
+        "save_board wrote while sync ran"
+    );
+
+    // Raise a conflict before testing the conflict actions.
+    state.web_sync.phase = WebSyncPhase::Idle;
+    let mut external = Board::from_json(DRAW).expect("fixture parses");
+    external.elements.truncate(1);
+    let external_json = external.to_json();
+    store.put_file("Draw.excalidraw", external_json.as_bytes());
+    assert!(!state.save_board(), "the changed file is not overwritten");
+    let open = state.board_open.as_ref().expect("open");
+    assert_eq!(open.conflict, Some(DocConflict::Changed));
+    let mine = open.model.as_ref().expect("model").to_json();
+
+    state.web_sync.phase = WebSyncPhase::Running;
+    assert!(
+        !state.board_keep_mine(),
+        "Keep mine refuses while sync runs"
+    );
+    assert!(
+        !state.board_save_copy(),
+        "Save copy refuses while sync runs"
+    );
+    assert!(!state.board_discard(), "Discard refuses while sync runs");
+    assert_eq!(
+        store.read_to_string(&path).unwrap(),
+        external_json,
+        "no conflict action wrote while sync ran"
+    );
+    let open = state.board_open.as_ref().expect("open");
+    assert_eq!(open.path, path, "no conflict copy became the open board");
+    assert_eq!(
+        open.conflict,
+        Some(DocConflict::Changed),
+        "the conflict is still open"
+    );
+    assert_eq!(open.model.as_ref().expect("model").to_json(), mine);
+
+    state.web_sync.phase = WebSyncPhase::Idle;
+    assert!(state.board_keep_mine(), "Keep mine works once sync ends");
+    assert_ne!(
+        store.read_to_string(&path).unwrap(),
+        external_json,
+        "the kept drawing reached the store"
+    );
+}
+
+/// Discard must ask the vault's store whether the board is gone, not the host
+/// filesystem: a board that exists only in a memory/OPFS store stays open.
+#[test]
+fn a_store_backed_board_discard_keeps_a_board_the_store_still_has() {
+    let home = TempVault::new(&[]);
+    let root = home.path().join("browser-vault");
+    let (store, _handle, mut state) = store_backed_state(&root, &unique_dir("state"), DRAW);
+    let path = select_draw(&mut state);
+    assert!(store.is_file(&path));
+    assert!(!path.exists(), "the board lives only in the store");
+
+    assert!(state.board_discard());
+    assert!(
+        state.board_open.is_some(),
+        "the store still has the board, so Discard keeps it open"
     );
 }

@@ -266,3 +266,30 @@ fn the_conflict_bar_explains_instead_of_offering_save_copy_for_a_locked_note() {
         .expect("the replacement explanation is drawn");
     assert_eq!(label, t(Key::LockConflictSaveCopy));
 }
+
+/// H-03: renaming another note reloads the vault; the unlocked note's
+/// plaintext overlay, editor and search must survive it.
+#[test]
+fn renaming_another_note_keeps_the_unlocked_overlay() {
+    let env = TestEnv::new(&[
+        ("Secret.md", envelope("Secret").as_str()),
+        ("Other.md", "# Other\n\nplain\n"),
+    ]);
+    let (mut s, _) = unlock_and_open(&env, "Secret");
+    assert_eq!(s.editor.text, BODY);
+    let other = s.vault.resolve("Other").expect("Other");
+    s.begin_rename_note(other);
+    type_into(&mut s.rename_field, "OtherRenamed");
+    s.submit_rename_note();
+    assert_eq!(s.error, None, "the other note was renamed");
+
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    assert_eq!(
+        s.vault.notes[secret].readable_source(),
+        Some(BODY),
+        "the overlay was reinstalled after the reload"
+    );
+    assert_eq!(s.editor.text, BODY, "the editor still shows plaintext");
+    assert!(s.is_note_unlocked("Secret.md"));
+    assert!(s.vault.search(MARKER).contains(&secret));
+}

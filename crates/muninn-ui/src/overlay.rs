@@ -13,17 +13,19 @@ use muninn_i18n::{Key as TextKey, t};
 
 /// The Kanban mode chord as this platform labels it. Slice 16: the palette
 /// said ⌘5 off macOS too.
-pub(crate) const KANBAN_CHORD: &str = if cfg!(target_os = "macos") {
-    "⌘5"
-} else {
-    "Ctrl+5"
-};
+pub(crate) const KANBAN_CHORD: &str = crate::keys::chord_label("⌘5", "Ctrl+5");
 
 /// One dismissible layer of the UI, in Escape-dismissal order. See
 /// [`State::topmost_layer`] / [`State::dismiss_layer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     Palette,
+    /// The Trash browser modal. Above Help and the note pages it can open
+    /// over, below the palette and the Empty trash confirmation.
+    Trash,
+    /// The Version history browser modal. Above Help and the note pages it
+    /// can open over, below the palette and Trash in Escape order.
+    History,
     /// Appearance's language listbox. Above the Settings page it belongs to,
     /// so Escape dismisses the dropdown first and leaves the page open.
     SettingsLanguageSelect,
@@ -32,6 +34,9 @@ pub enum Layer {
     /// #439: the read-only Vault index page. A page like Help: below Help and
     /// Settings in the stack, above every prompt and menu over the note.
     VaultIndex,
+    /// The Properties editor modal for the open note. Above the note surface
+    /// and menus, below the palette/Help/Settings pages.
+    PropertiesEdit,
     Complete,
     Find,
     KanbanFind,
@@ -191,40 +196,97 @@ pub enum PaletteAction {
     /// #433: write the current time at the caret. Note-specific, so it is not
     /// in [`PaletteAction::ALL`].
     InsertTime,
+    /// Open the flat Properties editor for the selected readable note. Offered
+    /// only in Write/Read for an unlocked note, and filtered out otherwise.
+    EditProperties,
+    /// Open (creating when needed) today's `YYYY-MM-DD.md` daily note.
+    OpenDailyNote,
+    /// Open the file-template picker for the configured templates folder.
+    NewFromTemplate,
+    /// Pin or unpin the selected note. Listed in `ALL` but filtered out when no
+    /// note is selected.
+    TogglePin,
+    /// Show or hide the notes sidebar.
+    ToggleSidebar,
+    /// Open the in-window help and shortcut overlay.
+    OpenHelp,
+    /// Open Settings directly on the Vaults tab.
+    OpenSettingsVaults,
+    /// Open Settings directly on the Editor tab.
+    OpenSettingsEditor,
+    /// Open Settings directly on the Appearance tab.
+    OpenSettingsAppearance,
+    /// Copy the open readable note's Markdown to the clipboard. Filtered out
+    /// when there is no readable, unlocked note.
+    CopyNoteAsMarkdown,
+    /// Open the Trash browser modal.
+    OpenTrash,
+    /// Open the selected note's local version history modal.
+    OpenHistory,
+    /// Export the selected readable note as raw Markdown. Filtered to note
+    /// modes with a readable note; locked-closed notes are refused.
+    ExportNoteMarkdown,
+    /// Export the selected readable note as a self-contained offline HTML
+    /// document. Filtered to note modes with a readable note.
+    ExportNoteHtml,
 }
 
 impl PaletteAction {
     /// Every action always offered, in the order shown before a query is
     /// typed. [`PaletteAction::ConvertToKanban`] follows them when offered.
     #[cfg(feature = "native")]
-    pub const ALL: [PaletteAction; 12] = [
+    pub const ALL: [PaletteAction; 24] = [
         PaletteAction::OpenLocalGraph,
         PaletteAction::SwitchVault,
         PaletteAction::OpenSettings,
+        PaletteAction::OpenSettingsVaults,
+        PaletteAction::OpenSettingsEditor,
+        PaletteAction::OpenSettingsAppearance,
         PaletteAction::OpenVaultIndex,
+        PaletteAction::OpenTrash,
+        PaletteAction::OpenHistory,
         PaletteAction::NewNote,
+        PaletteAction::OpenDailyNote,
+        PaletteAction::NewFromTemplate,
         PaletteAction::ImportDocument,
         PaletteAction::TogglePreview,
         PaletteAction::ToggleGraph,
         PaletteAction::ToggleBoard,
         PaletteAction::ToggleKanban,
         PaletteAction::ToggleFocusMode,
+        PaletteAction::TogglePin,
+        PaletteAction::ToggleSidebar,
+        PaletteAction::OpenHelp,
+        PaletteAction::CopyNoteAsMarkdown,
         PaletteAction::NewKanban,
+        PaletteAction::EditProperties,
     ];
 
     /// The same list without native document import or a folder to switch to.
     #[cfg(not(feature = "native"))]
-    pub const ALL: [PaletteAction; 10] = [
+    pub const ALL: [PaletteAction; 22] = [
         PaletteAction::OpenLocalGraph,
         PaletteAction::OpenSettings,
+        PaletteAction::OpenSettingsVaults,
+        PaletteAction::OpenSettingsEditor,
+        PaletteAction::OpenSettingsAppearance,
         PaletteAction::OpenVaultIndex,
+        PaletteAction::OpenTrash,
+        PaletteAction::OpenHistory,
         PaletteAction::NewNote,
+        PaletteAction::OpenDailyNote,
+        PaletteAction::NewFromTemplate,
         PaletteAction::TogglePreview,
         PaletteAction::ToggleGraph,
         PaletteAction::ToggleBoard,
         PaletteAction::ToggleKanban,
         PaletteAction::ToggleFocusMode,
+        PaletteAction::TogglePin,
+        PaletteAction::ToggleSidebar,
+        PaletteAction::OpenHelp,
+        PaletteAction::CopyNoteAsMarkdown,
         PaletteAction::NewKanban,
+        PaletteAction::EditProperties,
     ];
 
     /// The row's main label.
@@ -251,6 +313,20 @@ impl PaletteAction {
             PaletteAction::UnlockNote => TextKey::PaletteActionUnlockNote,
             PaletteAction::InsertDate => TextKey::PaletteActionInsertDate,
             PaletteAction::InsertTime => TextKey::PaletteActionInsertTime,
+            PaletteAction::OpenDailyNote => TextKey::PaletteActionOpenDailyNote,
+            PaletteAction::NewFromTemplate => TextKey::PaletteActionNewFromTemplate,
+            PaletteAction::TogglePin => TextKey::PaletteActionTogglePin,
+            PaletteAction::ToggleSidebar => TextKey::PaletteActionToggleSidebar,
+            PaletteAction::OpenHelp => TextKey::PaletteActionOpenHelp,
+            PaletteAction::OpenSettingsVaults => TextKey::PaletteActionOpenSettingsVaults,
+            PaletteAction::OpenSettingsEditor => TextKey::PaletteActionOpenSettingsEditor,
+            PaletteAction::OpenSettingsAppearance => TextKey::PaletteActionOpenSettingsAppearance,
+            PaletteAction::CopyNoteAsMarkdown => TextKey::PaletteActionCopyNoteAsMarkdown,
+            PaletteAction::OpenTrash => TextKey::PaletteActionOpenTrash,
+            PaletteAction::OpenHistory => TextKey::PaletteActionOpenHistory,
+            PaletteAction::ExportNoteMarkdown => TextKey::PaletteActionExportNoteMarkdown,
+            PaletteAction::ExportNoteHtml => TextKey::PaletteActionExportNoteHtml,
+            PaletteAction::EditProperties => TextKey::PaletteActionEditProperties,
         })
     }
 
@@ -265,12 +341,12 @@ impl PaletteAction {
             PaletteAction::SwitchVault => t(TextKey::PaletteHintVaults),
             PaletteAction::OpenSettings => t(TextKey::PaletteHintHelp),
             PaletteAction::OpenVaultIndex => t(TextKey::VaultIndexHint),
-            PaletteAction::NewNote => "⌘N",
+            PaletteAction::NewNote => crate::keys::chord_label("⌘N", "Ctrl+N"),
             #[cfg(feature = "native")]
             PaletteAction::ImportDocument => crate::import_document::IMPORT_CHORD,
-            PaletteAction::TogglePreview => "⌘E",
-            PaletteAction::ToggleGraph => "⌘G",
-            PaletteAction::ToggleBoard => "⌘4",
+            PaletteAction::TogglePreview => crate::keys::chord_label("⌘E", "Ctrl+E"),
+            PaletteAction::ToggleGraph => crate::keys::chord_label("⌘G", "Ctrl+G"),
+            PaletteAction::ToggleBoard => crate::keys::chord_label("⌘4", "Ctrl+4"),
             PaletteAction::ToggleKanban => KANBAN_CHORD,
             PaletteAction::ToggleFocusMode => crate::focus::FOCUS_CHORD,
             PaletteAction::NewKanban | PaletteAction::ConvertToKanban => {
@@ -286,6 +362,20 @@ impl PaletteAction {
             PaletteAction::LockNote | PaletteAction::UnlockNote => t(TextKey::LockPassword),
             PaletteAction::InsertDate => crate::insert_date::INSERT_DATE_CHORD,
             PaletteAction::InsertTime => crate::insert_date::INSERT_TIME_CHORD,
+            PaletteAction::OpenDailyNote => t(TextKey::PaletteHintDaily),
+            PaletteAction::NewFromTemplate => t(TextKey::PaletteHintTemplates),
+            PaletteAction::TogglePin => t(TextKey::PaletteHintPin),
+            PaletteAction::ToggleSidebar => t(TextKey::PaletteHintSidebar),
+            PaletteAction::OpenHelp => t(TextKey::PaletteHintHelp),
+            PaletteAction::OpenSettingsVaults => t(TextKey::PaletteHintVaults),
+            PaletteAction::OpenSettingsEditor => t(TextKey::PaletteHintEditor),
+            PaletteAction::OpenSettingsAppearance => t(TextKey::PaletteHintAppearance),
+            PaletteAction::CopyNoteAsMarkdown => t(TextKey::PaletteHintCopy),
+            PaletteAction::OpenTrash => t(TextKey::TrashTitle),
+            PaletteAction::OpenHistory => t(TextKey::PaletteHintHistory),
+            PaletteAction::ExportNoteMarkdown => t(TextKey::PaletteHintExportMarkdown),
+            PaletteAction::ExportNoteHtml => t(TextKey::PaletteHintExportHtml),
+            PaletteAction::EditProperties => t(TextKey::PaletteHintEditProperties),
         }
     }
 
@@ -316,6 +406,20 @@ impl PaletteAction {
             PaletteAction::UnlockNote => TextKey::PaletteKeywordsUnlockNote,
             PaletteAction::InsertDate => TextKey::PaletteKeywordsInsertDate,
             PaletteAction::InsertTime => TextKey::PaletteKeywordsInsertTime,
+            PaletteAction::OpenDailyNote => TextKey::PaletteKeywordsOpenDailyNote,
+            PaletteAction::NewFromTemplate => TextKey::PaletteKeywordsNewFromTemplate,
+            PaletteAction::TogglePin => TextKey::PaletteKeywordsTogglePin,
+            PaletteAction::ToggleSidebar => TextKey::PaletteKeywordsToggleSidebar,
+            PaletteAction::OpenHelp => TextKey::PaletteKeywordsOpenHelp,
+            PaletteAction::OpenSettingsVaults => TextKey::PaletteKeywordsOpenSettingsVaults,
+            PaletteAction::OpenSettingsEditor => TextKey::PaletteKeywordsOpenSettingsEditor,
+            PaletteAction::OpenSettingsAppearance => TextKey::PaletteKeywordsOpenSettingsAppearance,
+            PaletteAction::CopyNoteAsMarkdown => TextKey::PaletteKeywordsCopyNoteAsMarkdown,
+            PaletteAction::OpenTrash => TextKey::PaletteKeywordsOpenTrash,
+            PaletteAction::OpenHistory => TextKey::PaletteKeywordsHistory,
+            PaletteAction::ExportNoteMarkdown => TextKey::PaletteKeywordsExportNoteMarkdown,
+            PaletteAction::ExportNoteHtml => TextKey::PaletteKeywordsExportNoteHtml,
+            PaletteAction::EditProperties => TextKey::PaletteKeywordsEditProperties,
         })
     }
 
@@ -340,6 +444,9 @@ pub enum PaletteItem {
     /// An image whose recognized text matched the query. The index is into
     /// the current image-hit list for that query.
     Image(usize),
+    /// A file template from the configured templates folder, by vault-relative
+    /// path. Shown only while the template picker is active.
+    Template(String),
 }
 
 impl PaletteItem {
@@ -352,6 +459,7 @@ impl PaletteItem {
             PaletteItem::Action(_) => TextKey::PaletteSectionActions,
             PaletteItem::Kanban(_) => TextKey::PaletteSectionKanbans,
             PaletteItem::Image(_) => TextKey::SearchFoundInImages,
+            PaletteItem::Template(_) => TextKey::PaletteSectionTemplates,
         })
     }
 }
@@ -381,6 +489,7 @@ impl State {
             // if a click blurred both secure fields: nothing behind it may run
             // a shell chord.
             || self.lock_prompt.is_some()
+            || self.properties_edit.is_some()
             || self.new_folder_prompt.is_some()
             || self.rename_folder_prompt.is_some()
             || self.board_rename.is_some()
@@ -416,7 +525,10 @@ impl State {
         // #372: the Help button lives in the sidebar, which is a drawer on a
         // phone. Help is a page behind it, so the phone surfaces go with it.
         self.close_phone_surfaces_for_navigation();
+        self.close_trash();
+        self.close_history();
         self.close_vault_index();
+        crate::view::close_trash_confirm();
         self.help = true;
         self.dismiss_palette();
         self.menu = None;
@@ -427,6 +539,7 @@ impl State {
     }
 
     pub fn close_help(&mut self) {
+        crate::view::close_trash_confirm();
         self.help = false;
     }
 
@@ -450,6 +563,8 @@ impl State {
         // can be pressed again with the drawer or Links sheet open over the
         // page.
         self.close_phone_surfaces_for_navigation();
+        self.close_trash();
+        self.close_history();
         self.close_vault_index();
         if self.settings_open {
             return;
@@ -477,14 +592,19 @@ impl State {
         self.set_text_focus(false, false);
     }
 
+    /// Open Settings on a specific tab, switching an already-open page too.
+    pub fn open_settings_tab(&mut self, tab: SettingsTab) {
+        self.open_settings();
+        if self.settings_tab != tab {
+            self.set_settings_tab(tab);
+        }
+    }
+
     /// Open Settings on the Vaults tab. Unlike [`Self::open_settings`], an
     /// already-open Settings page on another tab switches to Vaults, so the
     /// chrome's active-vault control always lands on the vault chooser.
     pub fn open_settings_vaults(&mut self) {
-        self.open_settings();
-        if self.settings_tab != SettingsTab::Vaults {
-            self.set_settings_tab(SettingsTab::Vaults);
-        }
+        self.open_settings_tab(SettingsTab::Vaults);
     }
 
     /// Close the Settings page and return typing to the field that opened it.
@@ -590,6 +710,9 @@ impl State {
     /// Show the palette over whatever is open. The field owns typing until the
     /// palette closes; the focus that was active is remembered for Escape.
     pub fn open_palette(&mut self) {
+        self.close_trash();
+        self.close_history();
+        self.cancel_properties_edit();
         self.palette_focus = (self.editor.focused, self.search.focused);
         // The palette is a modal layer: nothing else may keep the keyboard or
         // sit above it.
@@ -605,6 +728,7 @@ impl State {
         }
         self.palette_field.replace_text("");
         self.palette_field.focused = true;
+        self.template_picker = false;
         self.set_text_focus(false, false);
         self.palette = Some(PaletteState {
             selected: 0,
@@ -618,8 +742,10 @@ impl State {
     /// flags, so a prompt that replaces the palette keeps its own focus.
     pub fn close_palette(&mut self) {
         if self.palette.take().is_none() {
+            self.template_picker = false;
             return;
         }
+        self.template_picker = false;
         self.palette_field.focused = false;
         let (editor, search) = self.palette_focus;
         self.set_text_focus(editor, search);
@@ -629,6 +755,7 @@ impl State {
     /// keyboard instead (Help, an inline prompt, or a focus command).
     pub(crate) fn dismiss_palette(&mut self) {
         self.palette = None;
+        self.template_picker = false;
         self.palette_field.focused = false;
     }
 
@@ -640,6 +767,12 @@ impl State {
     pub fn topmost_layer(&self) -> Option<Layer> {
         if self.palette.is_some() {
             return Some(Layer::Palette);
+        }
+        if self.trash_open {
+            return Some(Layer::Trash);
+        }
+        if self.history_browser.is_some() {
+            return Some(Layer::History);
         }
         if self.language_select_open
             && self.settings_open
@@ -655,6 +788,9 @@ impl State {
         }
         if self.vault_index_open {
             return Some(Layer::VaultIndex);
+        }
+        if self.properties_edit.is_some() {
+            return Some(Layer::PropertiesEdit);
         }
         // #134: the password prompt outranks the menu it was opened from, and
         // the page it covers; Settings and Help replace that page entirely.
@@ -747,10 +883,13 @@ impl State {
     pub fn dismiss_layer(&mut self, layer: Layer) {
         match layer {
             Layer::Palette => self.close_palette(),
+            Layer::Trash => self.close_trash(),
+            Layer::History => self.close_history(),
             Layer::SettingsLanguageSelect => self.close_language_select(),
             Layer::Settings => self.close_settings(),
             Layer::Help => self.close_help(),
             Layer::VaultIndex => self.close_vault_index(),
+            Layer::PropertiesEdit => self.cancel_properties_edit(),
             Layer::Complete => self.dismiss_complete(),
             Layer::Find => self.close_find(),
             Layer::KanbanFind => self.close_kanban_find(),
@@ -797,6 +936,8 @@ mod tests {
             PaletteAction::ImportVault,
             PaletteAction::InsertDate,
             PaletteAction::InsertTime,
+            PaletteAction::ExportNoteMarkdown,
+            PaletteAction::ExportNoteHtml,
         ]);
         for action in actions {
             assert!(!action.label().is_empty(), "{action:?} has no label");
@@ -831,6 +972,8 @@ mod tests {
             PaletteAction::ImportVault,
             PaletteAction::InsertDate,
             PaletteAction::InsertTime,
+            PaletteAction::ExportNoteMarkdown,
+            PaletteAction::ExportNoteHtml,
         ]);
         for action in actions {
             let keyword = action

@@ -5,10 +5,12 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use muninn_core::testing::TempVault;
-use muninn_i18n::{Key, t};
+use muninn_core::{MemoryStore, VaultStore};
+use muninn_i18n::{Key, refusing_unsafe_recovery_path, t};
 use muninn_ui::{ConflictReason, RecoveryEntry, RecoverySlot, State, poll, view};
 use rune::{Env as RuneEnv, Runtime, Tx};
 
@@ -566,4 +568,121 @@ fn the_chunked_scan_sweeps_a_locked_note_once_the_vault_lands() {
         "installing the scan swept the banner row"
     );
     assert!(!stale.exists(), "the stale copy is deleted");
+}
+
+/// H-02: restoring a vanished note writes through the vault's store (a
+/// logical MemoryStore here) instead of std::fs, and reloads through it too.
+#[test]
+fn missing_note_recovery_writes_through_the_vault_store() {
+    let env = TestEnv::new(&[]);
+    let root = env.vault.path().to_path_buf();
+    let home = env.home.clone();
+    let store = Arc::new(MemoryStore::new(&root));
+    store.put_file("Missing.md", b"# Missing\n");
+    let handle: Arc<dyn VaultStore> = store.clone();
+    let mut first = State::with_state_home(root.clone(), home.clone());
+    first.install_store(handle).expect("store installs");
+    let id = first.vault.resolve("Missing").expect("Missing");
+    first.load_note(id, false);
+    let recovered_text = "# Missing\n\nrecovered through the store\n";
+    first.editor.replace_text(recovered_text);
+    let rel = first.vault.notes[id].rel.clone();
+    let mut tx = Tx::default();
+    assert!(!poll(&mut first, 0.0, &mut tx));
+    assert!(!poll(&mut first, 0.4, &mut tx));
+    assert!(first.recovery_path(&rel).is_file(), "copy persisted");
+    drop(first);
+
+    // The note is gone from the store, so the next index no longer has it.
+    store
+        .remove_file(&root.join("Missing.md"))
+        .expect("remove note from the store");
+    store.put_file("Other.md", b"# Other\n");
+    let mut restored = State::with_state_home(root.clone(), home);
+    assert!(restored.recovered.iter().any(|entry| entry.rel == rel));
+    let handle: Arc<dyn VaultStore> = store.clone();
+    restored.install_store(handle).expect("store installs");
+    assert!(restored.vault.resolve("Missing").is_none());
+
+    assert!(
+        restored.restore_recovery(&rel),
+        "the missing note is recreated through the store"
+    );
+    assert_eq!(
+        store
+            .read_to_string(&root.join("Missing.md"))
+            .expect("stored note"),
+        recovered_text
+    );
+    assert!(restored.vault.resolve("Missing").is_some());
+    assert_eq!(restored.editor.text, recovered_text);
+    assert!(!restored.recovery_path(&rel).exists());
+}
+
+#[test]
+fn the_note_template_is_applied_through_the_vault_store() {
+    let env = TestEnv::new(&[]);
+    let root = env.vault.path().to_path_buf();
+    let home = env.home.clone();
+    let store = Arc::new(MemoryStore::new(&root));
+    store.put_file("Seed.md", b"# Seed\n");
+    let handle: Arc<dyn VaultStore> = store.clone();
+    let mut state = State::with_state_home(root.clone(), home);
+    state.install_store(handle).expect("store installs");
+    state.set_note_template("# Template\n\n");
+    state.create_note_named_in("Fresh", "");
+    assert_eq!(
+        store
+            .read_to_string(&root.join("Fresh.md"))
+            .expect("stored note"),
+        "# Template\n\n# Fresh\n\n"
+    );
+}
+
+/// H-02: a recovery sidecar naming a path through a symlinked folder that
+/// escapes the vault must be refused, and nothing written outside.
+#[cfg(unix)]
+#[test]
+fn restoring_a_missing_note_through_a_symlinked_folder_is_refused() {
+    let env = TestEnv::new(&[("Alpha.md", "# Alpha\n")]);
+    let out = TempVault::new(&[]);
+    let text = "# Escaped\n\nmust not leave the vault\n";
+    let (copy_text, copy_meta) = {
+        let mut s = env.state();
+        let id = s.vault.resolve("Alpha").expect("Alpha");
+        s.load_note(id, false);
+        s.editor.replace_text(text);
+        let mut tx = Tx::default();
+        poll(&mut s, 0.0, &mut tx);
+        poll(&mut s, 0.4, &mut tx);
+        let path = s.recovery_path("Alpha.md");
+        assert!(path.is_file(), "fixture copy exists");
+        (
+            fs::read_to_string(&path).expect("copy text"),
+            fs::read_to_string(path.with_extension("json")).expect("copy meta"),
+        )
+    };
+    std::os::unix::fs::symlink(out.path(), env.vault.path().join("escape")).expect("symlink");
+    let rel = "escape/Note.md";
+    let probe = env.state();
+    let target = probe.recovery_path(rel);
+    fs::create_dir_all(target.parent().expect("recovery dir")).expect("recovery dir");
+    fs::write(&target, copy_text).expect("escape copy");
+    fs::write(
+        target.with_extension("json"),
+        copy_meta.replace("\"rel\":\"Alpha.md\"", "\"rel\":\"escape/Note.md\""),
+    )
+    .expect("escape meta");
+
+    let mut s = env.state();
+    assert!(!s.restore_recovery(rel), "the symlink escape is refused");
+    assert!(
+        !out.path().join("Note.md").exists(),
+        "nothing was written outside the vault"
+    );
+    assert_eq!(s.error, Some(refusing_unsafe_recovery_path(rel)));
+    assert!(
+        s.recovery_path(rel).is_file(),
+        "the copy is kept for a retry"
+    );
 }

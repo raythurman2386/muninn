@@ -50,6 +50,7 @@
 //! | `root` / `canonicalize` | the OPFS directory label (`muninn-vault`) is the only path; `canonicalize` returns the spelled mirror path, or the root itself |
 //! | `read_to_string` / `read_bytes` | mirror read; invalid UTF-8 is `InvalidData` like `std::fs::read_to_string` |
 //! | `write_atomic` | mirror replace; the file's parents must exist; the flush writes the whole file |
+//! | `create_new` | exclusive insert under the mirror lock; anything already at the path is `AlreadyExists` and its bytes are untouched; missing parents are `NotFound` |
 //! | `rename` | whole-entry move with POSIX file-replace semantics, in the mirror; a case-only spelling is a *real* move because OPFS is case-sensitive |
 //! | `remove_file` / `remove_dir` / `remove_dir_all` | mirror removal; a missing path is `NotFound` for a file/non-empty check and success for `remove_dir_all`, matching `std::fs` |
 //! | `create_dir` / `create_dir_all` | mirror folders; OPFS creates them in the flush because a sync handle needs its parent to exist |
@@ -74,8 +75,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use muninn_core::{EntryKind, StoreEntry, StoreMeta, VaultStore};
@@ -127,6 +128,18 @@ impl Mirror {
             dirs: BTreeSet::from([String::new()]),
             dirty: BTreeSet::new(),
         }
+    }
+
+    /// A fresh entry must not collide with a file or folder and its parent
+    /// folder must already exist in the mirror.
+    fn require_fresh(&self, rel: &str, path: &Path) -> io::Result<()> {
+        if self.files.contains_key(rel) || self.dirs.contains(rel) {
+            return Err(already_exists(path));
+        }
+        if !has_existing_parent(self, rel) {
+            return Err(not_found(path));
+        }
+        Ok(())
     }
 }
 
@@ -296,6 +309,15 @@ impl WorkerVaultStore {
             self.root.join(rel)
         }
     }
+
+    /// Take the mirror lock for a fresh file or folder: the path must not
+    /// already name anything and its parent folder must exist.
+    fn begin_new(&self, path: &Path) -> io::Result<(MutexGuard<'_, Mirror>, String)> {
+        let rel = self.rel_of(path)?;
+        let mirror = self.mirror();
+        mirror.require_fresh(&rel, path)?;
+        Ok((mirror, rel))
+    }
 }
 
 impl VaultStore for WorkerVaultStore {
@@ -346,12 +368,26 @@ impl VaultStore for WorkerVaultStore {
                 format!("{} is a folder", path.display()),
             ));
         }
-        let Some(parent) = parent_of(&rel) else {
-            return Err(not_found(path));
-        };
-        if !mirror.dirs.contains(parent) {
+        if !has_existing_parent(&mirror, &rel) {
             return Err(not_found(path));
         }
+        let stamp = self.next_stamp();
+        mirror.files.insert(
+            rel.clone(),
+            MirrorFile {
+                bytes: bytes.to_vec(),
+                stamp,
+            },
+        );
+        mirror.dirty.insert(rel);
+        Ok(())
+    }
+
+    /// Insert a new file only when nothing already names `path`. The check and
+    /// insert share the mirror lock, so two racing creates cannot both win or
+    /// replace each other's bytes, matching `MemoryStore`/`FsStore`.
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let (mut mirror, rel) = self.begin_new(path)?;
         let stamp = self.next_stamp();
         mirror.files.insert(
             rel.clone(),
@@ -464,20 +500,7 @@ impl VaultStore for WorkerVaultStore {
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
-        let rel = self.rel_of(path)?;
-        if rel.is_empty() {
-            return Err(already_exists(path));
-        }
-        let mut mirror = self.mirror();
-        if mirror.dirs.contains(&rel) || mirror.files.contains_key(&rel) {
-            return Err(already_exists(path));
-        }
-        let Some(parent) = parent_of(&rel) else {
-            return Err(not_found(path));
-        };
-        if !mirror.dirs.contains(parent) {
-            return Err(not_found(path));
-        }
+        let (mut mirror, rel) = self.begin_new(path)?;
         mirror.dirs.insert(rel.clone());
         mirror.dirty.insert(rel);
         Ok(())
@@ -677,6 +700,11 @@ fn parent_of(rel: &str) -> Option<&str> {
         return None;
     }
     Some(rel.rsplit_once('/').map_or("", |(parent, _)| parent))
+}
+
+/// Whether `rel` has a parent folder that exists in the mirror.
+fn has_existing_parent(mirror: &Mirror, rel: &str) -> bool {
+    parent_of(rel).is_some_and(|parent| mirror.dirs.contains(parent))
 }
 
 /// Create the parents of `rel` in the mirror, as `MemoryStore::put_file` does
@@ -955,6 +983,47 @@ mod tests {
         let dir = store.metadata(&store.root().join("A")).unwrap();
         assert_eq!(dir.kind, EntryKind::Dir);
         assert_eq!(dir.len, 0);
+    }
+
+    #[test]
+    fn create_new_is_exclusive_and_never_replaces_an_existing_entry() {
+        let store = store();
+        store.load("Folder/Existing.md", b"first");
+        store.load_dir("Empty");
+        let root = store.root();
+        let note = root.join("Folder/New.md");
+        store.create_new(&note, b"new").unwrap();
+        assert_eq!(store.read_bytes(&note).unwrap(), b"new");
+        assert!(store.has_dirty(), "the insert is part of the next flush");
+
+        let error = store.create_new(&note, b"second").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(store.read_bytes(&note).unwrap(), b"new");
+
+        let existing = root.join("Folder/Existing.md");
+        let error = store.create_new(&existing, b"second").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(store.read_bytes(&existing).unwrap(), b"first");
+
+        let error = store.create_new(&root.join("Empty"), b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(store.is_dir(&root.join("Empty")));
+
+        let error = store
+            .create_new(&root.join("Missing/Note.md"), b"x")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!store.exists(&root.join("Missing")));
+
+        let disk = snapshot(&store);
+        assert_eq!(
+            disk.files.get("Folder/New.md").map(Vec::as_slice),
+            Some(&b"new"[..])
+        );
+        assert_eq!(
+            disk.files.get("Folder/Existing.md").map(Vec::as_slice),
+            Some(&b"first"[..])
+        );
     }
 
     #[test]

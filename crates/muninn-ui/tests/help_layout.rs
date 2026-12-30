@@ -105,10 +105,23 @@ fn help_keeps_every_shortcut_and_the_footer_actions() {
             "missing shortcut {action}"
         );
     }
-    assert_eq!(text_of(&rt, "help-key-0-0-0-label"), "⌘");
-    assert_eq!(text_of(&rt, "help-key-0-0-1-label"), "K");
-    assert_eq!(text_of(&rt, "help-key-0-0-2-label"), "Ctrl");
-    assert_eq!(text_of(&rt, "help-key-0-0-3-label"), "K");
+    if cfg!(target_os = "macos") {
+        assert_eq!(text_of(&rt, "help-key-0-0-0-label"), "⌘");
+        assert_eq!(text_of(&rt, "help-key-0-0-1-label"), "K");
+        assert_eq!(text_of(&rt, "help-key-0-0-2-label"), "Ctrl");
+        assert_eq!(text_of(&rt, "help-key-0-0-3-label"), "K");
+    } else {
+        // Off macOS Help renders the platform's Ctrl chord only, not both the
+        // glyph and Ctrl variants from the data table.
+        assert_eq!(text_of(&rt, "help-key-0-0-0-label"), "Ctrl");
+        assert_eq!(text_of(&rt, "help-key-0-0-1-label"), "K");
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|element| element.key.as_deref() != Some("help-key-0-0-2-label")),
+            "the duplicate glyph chord is not drawn off macOS"
+        );
+    }
     // Slice 16: the Kanban group sits between Edit and Graph; #72 adds Board
     // between Graph and Sidebar.
     assert_eq!(text_of(&rt, "help-key-3-4-0-label"), "+");

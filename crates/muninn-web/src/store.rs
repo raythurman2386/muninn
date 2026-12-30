@@ -345,6 +345,16 @@ impl VaultStore for OpfsStore {
         Ok(())
     }
 
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.require_writable()?;
+        // MemoryStore checks and inserts under one lock, so a racing create
+        // either lands whole or fails AlreadyExists; only a successful create
+        // reaches the flush journal.
+        self.mirror.create_new(path, bytes)?;
+        self.mark_path(path);
+        Ok(())
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.require_writable()?;
         self.mirror.rename(from, to)?;
@@ -572,6 +582,32 @@ mod tests {
     }
 
     #[test]
+    fn create_new_refuses_existing_entries_without_overwriting_or_dirtying() {
+        let store = store();
+        let path = store.root().join("New.md");
+        store.create_new(&path, b"first").expect("fresh create");
+        assert_eq!(store.read_to_string(&path).unwrap(), "first");
+        assert_eq!(store.take_flush_plan().files, ["New.md"]);
+
+        let error = store.create_new(&path, b"second").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(store.read_to_string(&path).unwrap(), "first");
+        assert!(!store.has_dirty(), "a refused create must not mark a path");
+
+        let folder = store.root().join("Folder");
+        store.create_dir(&folder).unwrap();
+        let _ = store.take_flush_plan();
+        let error = store.create_new(&folder, b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(!store.has_dirty());
+
+        let missing = store.root().join("missing/New.md");
+        let error = store.create_new(&missing, b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!store.has_dirty());
+    }
+
+    #[test]
     fn a_write_under_a_missing_folder_is_refused_and_leaves_no_dirty_path() {
         let store = store();
         let missing = store.root().join("nowhere/Note.md");
@@ -685,6 +721,7 @@ mod tests {
         let path = store.root().join("Welcome.md");
         for result in [
             store.write_atomic(&path, b"x"),
+            store.create_new(&store.root().join("New.md"), b"x"),
             store.rename(&path, &store.root().join("Other.md")),
             store.remove_file(&path),
             store.create_dir(&store.root().join("new")),

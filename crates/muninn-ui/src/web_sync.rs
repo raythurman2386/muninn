@@ -690,6 +690,24 @@ pub const FAILURE_CODES: &[&str] = &[
 ];
 
 impl State {
+    /// Whether any sync surface is applying a run right now. Autosave and the
+    /// board/kanban watchers must not write or reload across a running batch.
+    #[must_use]
+    pub(crate) fn sync_is_running(&self) -> bool {
+        if self.web_sync.phase.is_running() {
+            return true;
+        }
+        #[cfg(feature = "native")]
+        if self.sync_ui.phase.is_running() {
+            return true;
+        }
+        #[cfg(feature = "android-sync")]
+        if self.android_sync.phase == crate::android_sync::AndroidSyncPhase::Running {
+            return true;
+        }
+        false
+    }
+
     /// The browser Sync tab's status line.
     #[must_use]
     pub fn web_sync_status(&self) -> &str {
@@ -1069,7 +1087,12 @@ impl State {
     /// from overwriting a buffer), while a run or sign-in is in flight, and
     /// when no browser host is registered.
     pub fn web_sync_now(&mut self) {
-        if self.dirty() || self.conflict.is_some() {
+        if self.dirty()
+            || self.conflict.is_some()
+            || self.board_dirty()
+            || self.kanban_dirty()
+            || self.has_parked_drafts()
+        {
             self.web_sync.status = t(TextKey::SyncStatusSaveBeforeSync).to_owned();
             return;
         }
@@ -1249,16 +1272,26 @@ impl State {
 
     /// Re-read the vault through its store after a run.
     fn reindex_after_web_sync(&mut self) {
-        if self.dirty() || self.conflict.is_some() {
-            self.refresh_index_only();
+        let preserve =
+            self.dirty() || self.conflict.is_some() || self.board_dirty() || self.kanban_dirty();
+        reindex_or_reload(self, preserve);
+        if preserve {
             self.web_sync.status.push(' ');
             self.web_sync
                 .status
                 .push_str(t(TextKey::SyncStatusNoteChangedWhileSyncing));
-        } else {
-            let select = self.selected_path.clone();
-            self.reload(select);
         }
+    }
+}
+
+/// Refresh the vault index in place or reload it after a sync run, chosen by
+/// the host's dirty-buffer policy.
+pub(crate) fn reindex_or_reload(state: &mut State, refresh_index: bool) {
+    if refresh_index {
+        state.refresh_index_only();
+    } else {
+        let select = state.selected_path.clone();
+        state.reload(select);
     }
 }
 
@@ -1542,6 +1575,32 @@ mod tests {
         state.connect_web_sync();
         state.web_sync_now();
         assert_eq!(state.web_sync.status, t(TextKey::SyncWebErrorUnavailable));
+        assert_eq!(state.web_sync.phase, WebSyncPhase::Idle);
+    }
+
+    #[test]
+    fn web_sync_now_refuses_while_a_parked_draft_exists() {
+        let (mut state, store, _vault) = state_with_store();
+        store.put_file(
+            "Board.md",
+            include_bytes!("../../muninn-core/tests/fixtures/kanban/edit-board.md"),
+        );
+        state.refresh_index_only();
+        let board = state.vault.resolve("Board").expect("Board");
+        let note = state.vault.resolve("A").expect("A");
+        state.open_kanban(board);
+        state.load_note(note, false);
+        state.editor.replace_text("# A draft\n");
+        state.conflict = Some(crate::ConflictState {
+            note_id: note,
+            expected: state.expected_disk,
+            observed: None,
+            reason: crate::ConflictReason::Modified,
+        });
+        state.load_note(board, false);
+        assert!(state.has_parked_drafts());
+        state.web_sync_now();
+        assert_eq!(state.web_sync.status, t(TextKey::SyncStatusSaveBeforeSync));
         assert_eq!(state.web_sync.phase, WebSyncPhase::Idle);
     }
 

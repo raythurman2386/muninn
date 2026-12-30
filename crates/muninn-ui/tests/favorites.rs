@@ -1,0 +1,280 @@
+//! Favorites/pins + persistent per-vault recents (U3).
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use muninn_core::testing::TempVault;
+use muninn_ui::{PaletteAction, PaletteItem, Settings, State, on_key, poll, view};
+use rune::{Env, Runtime};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn unique_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "muninn-favorites-{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp dir");
+    muninn_core::testing::remove_on_thread_exit(&dir);
+    dir
+}
+
+fn runtime(tmp: &TempVault) -> Runtime<State> {
+    let mut rt = Runtime::new(
+        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state")),
+        view,
+        (1180.0, 780.0),
+        Env::new(true, 2.0),
+    );
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    rt
+}
+
+fn frame(rt: &mut Runtime<State>) {
+    rt.frame(1.0 / 60.0);
+}
+
+fn frames(rt: &mut Runtime<State>, n: usize) {
+    for _ in 0..n {
+        frame(rt);
+    }
+}
+
+#[test]
+fn pins_and_recents_persist_per_vault_and_prune_missing_notes() {
+    let tmp = TempVault::new(&[
+        ("Alpha.md", "# Alpha\n"),
+        ("folder/Beta.md", "# Beta\n"),
+        ("Gamma.md", "# Gamma\n"),
+    ]);
+    let config = unique_dir("persist-config");
+    let state_home = unique_dir("persist-state");
+    let mut state = State::with_settings(
+        tmp.path().to_path_buf(),
+        state_home,
+        config.clone(),
+        Settings::default(),
+    );
+    let alpha = state.vault.resolve("Alpha").expect("Alpha");
+    let beta = state.vault.resolve("folder/Beta").expect("Beta");
+    let before = fs::read_to_string(tmp.path().join("Alpha.md")).expect("Alpha bytes");
+
+    assert!(state.pin_note(alpha));
+    assert!(!state.pin_note(alpha), "pinning twice is idempotent");
+    assert!(state.is_pinned(alpha));
+    assert_eq!(state.pinned_note_ids(), vec![alpha]);
+    state.load_note(beta, false);
+    state.load_note(alpha, false);
+    state.save_settings();
+
+    let key = state.current_vault_key();
+    let saved = Settings::load_from(&config);
+    assert_eq!(saved.pinned_for(&key), ["Alpha.md"]);
+    let recents = saved.recents_for(&key);
+    assert_eq!(&recents[0], "Alpha.md", "newest note is first");
+    assert!(recents.contains(&"folder/Beta.md".to_owned()));
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("Alpha.md")).expect("Alpha bytes"),
+        before,
+        "pinning never changes note bytes"
+    );
+
+    // Unpin persists too.
+    assert!(state.unpin_note(alpha));
+    assert!(!state.is_pinned(alpha));
+    assert!(Settings::load_from(&config).pinned_for(&key).is_empty());
+
+    // A missing note is pruned from both lists on the next index install.
+    state.pin_note(beta);
+    fs::remove_file(tmp.path().join("folder/Beta.md")).expect("remove Beta");
+    let store = state.vault.store();
+    state.install_store(store).expect("re-index");
+    let saved = Settings::load_from(&config);
+    assert!(
+        !saved
+            .pinned_for(&key)
+            .contains(&"folder/Beta.md".to_owned()),
+        "missing pinned path was pruned: {:?}",
+        saved.pinned_for(&key)
+    );
+    assert!(
+        !saved
+            .recents_for(&key)
+            .contains(&"folder/Beta.md".to_owned()),
+        "missing recent path was pruned: {:?}",
+        saved.recents_for(&key)
+    );
+}
+
+#[test]
+fn persistent_recents_cap_at_twenty_and_survive_a_restart_in_the_palette() {
+    let names: Vec<String> = (0..25).map(|index| format!("Note{index:02}.md")).collect();
+    let notes: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), "# Note\n"))
+        .collect();
+    let tmp = TempVault::new(&notes);
+    let config = unique_dir("recents-config");
+    let state_home = unique_dir("recents-state");
+    let mut state = State::with_settings(
+        tmp.path().to_path_buf(),
+        state_home.clone(),
+        config.clone(),
+        Settings::default(),
+    );
+    for index in 0..25 {
+        let id = state
+            .vault
+            .resolve(&format!("Note{index:02}"))
+            .expect("fixture note");
+        state.load_note(id, false);
+    }
+    state.save_settings();
+    let key = state.current_vault_key();
+    let saved = Settings::load_from(&config);
+    let recents = saved.recents_for(&key);
+    assert_eq!(recents.len(), 20, "recents cap at 20");
+    assert_eq!(recents[0], "Note24.md");
+    assert_eq!(recents[19], "Note05.md");
+
+    // A fresh State over the same vault/config has empty session history but
+    // still offers the persistent recents in the empty palette.
+    let mut restarted = State::with_settings(
+        tmp.path().to_path_buf(),
+        state_home,
+        config.clone(),
+        Settings::load_from(&config),
+    );
+    restarted.history.clear();
+    restarted.history_index = 0;
+    restarted.open_palette();
+    let items = restarted.palette_items();
+    let newest = restarted.vault.resolve("Note24").expect("Note24");
+    assert!(
+        items.contains(&PaletteItem::Recent(newest)),
+        "persistent recents feed the empty palette across restarts: {items:?}"
+    );
+    let recents: Vec<_> = items
+        .iter()
+        .filter(|item| matches!(item, PaletteItem::Recent(_)))
+        .collect();
+    assert!(recents.len() <= 6, "palette stays compact: {recents:?}");
+}
+
+#[test]
+fn palette_toggles_pin_and_context_menu_pins_and_unpins() {
+    let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n"), ("Beta.md", "# Beta\n")]);
+    let mut rt = runtime(&tmp);
+    let alpha = rt.state.vault.resolve("Alpha").expect("Alpha");
+    rt.update(|s, _| s.open_note(alpha));
+    frame(&mut rt);
+
+    // Palette: TogglePin is offered for a selected note and toggles both ways.
+    rt.update(|s, _| s.open_palette());
+    frame(&mut rt);
+    let items = rt.state.palette_items();
+    let index = items
+        .iter()
+        .position(|item| *item == PaletteItem::Action(PaletteAction::TogglePin))
+        .expect("TogglePin offered for the selected note");
+    rt.update(|s, tx| s.palette_run_index(index, tx));
+    frame(&mut rt);
+    assert!(rt.state.is_pinned(alpha));
+    assert!(rt.find("sidebar-pinned").is_some(), "pinned section at top");
+    assert!(
+        rt.find(&format!("pinned-note-row-{alpha}")).is_some(),
+        "pinned row uses the helper row and is mounted"
+    );
+
+    // Pinned rows stay visible while a filter hides the ordinary list.
+    rt.update(|s, _| {
+        s.search.replace_text("zzzz-no-match");
+    });
+    frames(&mut rt, 2);
+    assert!(
+        rt.find(&format!("pinned-note-row-{alpha}")).is_some(),
+        "pinned note remains reachable while filtering"
+    );
+    rt.update(|s, _| {
+        s.search.replace_text("");
+    });
+    frames(&mut rt, 2);
+
+    rt.update(|s, _| s.open_palette());
+    frame(&mut rt);
+    let items = rt.state.palette_items();
+    let index = items
+        .iter()
+        .position(|item| *item == PaletteItem::Action(PaletteAction::TogglePin))
+        .expect("TogglePin still offered");
+    rt.update(|s, tx| s.palette_run_index(index, tx));
+    frame(&mut rt);
+    assert!(!rt.state.is_pinned(alpha), "second palette run unpins");
+
+    // Context menu offers Pin note, then Unpin note once pinned.
+    rt.update(|s, _| s.open_note_menu(alpha, 200.0, 200.0));
+    frames(&mut rt, 2);
+    assert!(
+        rt.find("menu-pin").is_some(),
+        "context menu offers Pin note"
+    );
+    rt.update(|s, _| s.pick_menu("pin"));
+    frames(&mut rt, 2);
+    assert!(rt.state.is_pinned(alpha));
+
+    rt.update(|s, _| s.open_note_menu(alpha, 200.0, 200.0));
+    frames(&mut rt, 2);
+    assert!(
+        rt.find("menu-unpin").is_some(),
+        "context menu offers Unpin note for a pinned note"
+    );
+    rt.update(|s, _| s.pick_menu("unpin"));
+    frames(&mut rt, 2);
+    assert!(!rt.state.is_pinned(alpha));
+
+    // With no selected note, TogglePin is hidden.
+    rt.update(|s, _| {
+        s.selected = None;
+        s.open_palette();
+    });
+    frame(&mut rt);
+    assert!(
+        !rt.state
+            .palette_items()
+            .contains(&PaletteItem::Action(PaletteAction::TogglePin)),
+        "contextual pin action is hidden without a selected note"
+    );
+}
+
+#[test]
+fn a_locked_note_can_be_pinned_by_title_without_touching_bytes() {
+    let password = "correct horse battery staple";
+    let envelope =
+        muninn_core::lock("# Secret\n", password, "Secret").expect("lock a fixture note");
+    let tmp = TempVault::new(&[("Secret.md", envelope.as_str()), ("Plain.md", "# Plain\n")]);
+    let before = fs::read_to_string(tmp.path().join("Secret.md")).expect("locked bytes");
+    let mut rt = runtime(&tmp);
+    let secret = rt.state.vault.resolve("Secret").expect("Secret");
+    let title = rt.state.vault.notes[secret].title.clone();
+    rt.update(|s, _| {
+        assert!(s.pin_note(secret));
+    });
+    frame(&mut rt);
+    assert_eq!(title, "Secret");
+    assert!(rt.state.is_pinned(secret));
+    assert_eq!(rt.state.pinned_note_ids(), vec![secret]);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("Secret.md")).expect("locked bytes"),
+        before,
+        "pinning a locked note leaves its envelope untouched"
+    );
+    assert!(
+        rt.find(&format!("pinned-note-row-{secret}")).is_some(),
+        "the locked note is listed by its title in the pinned section"
+    );
+}

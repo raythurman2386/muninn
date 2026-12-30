@@ -38,16 +38,16 @@ use std::time::Duration;
 
 use muninn_core::Kanban;
 use muninn_i18n::{
-    Key as TextKey, could_not_persist_kanban_recovery, kanban_could_not_save_copy,
-    kanban_quit_refused, refusing_unsafe_recovery_path, t,
+    Key as TextKey, could_not_persist_kanban_recovery, could_not_reload_note,
+    kanban_could_not_save_copy, kanban_quit_refused, refusing_unsafe_recovery_path, t,
 };
 
 use crate::board_view::BoardStatus;
 #[cfg(feature = "native")]
 use crate::doc_sync::DiskRule;
 use crate::doc_sync::{
-    AUTOSAVE_MAX_AGE, AUTOSAVE_MIN, RECOVERY_IDLE, RECOVERY_MAX_AGE, Rest, copy_path, file_state,
-    inside_vault, quit_rule,
+    AUTOSAVE_MAX_AGE, AUTOSAVE_MIN, RECOVERY_IDLE, RECOVERY_MAX_AGE, Rest, file_state,
+    inside_vault, quit_rule, save_new_copy,
 };
 use crate::kanban_edit::apply_card_field;
 use crate::kanban_lanes::{LaneField, apply_lane_field};
@@ -105,6 +105,10 @@ impl State {
     /// where a web change signal will arrive.
     #[cfg(feature = "native")]
     pub(crate) fn kanban_follow_disk(&mut self) -> bool {
+        // Never reload across a sync batch: the run may be applying files.
+        if self.sync_is_running() {
+            return false;
+        }
         let Some(rule) = self.kanban_disk_rule() else {
             return false;
         };
@@ -220,7 +224,7 @@ impl State {
         if shown.saved.trim().is_empty() {
             return None;
         }
-        if self.vault.root.join(&shown.rel).exists() {
+        if self.vault.store().exists(&self.vault.root.join(&shown.rel)) {
             return None;
         }
         let mut same =
@@ -260,6 +264,10 @@ impl State {
     /// Per frame: autosave the shown kanban once its edits have rested.
     /// `true` when its status changed (saved or refused).
     pub(crate) fn kanban_autosave_tick(&mut self, t: f64) -> bool {
+        // Never write across a sync batch: the run may be applying files.
+        if self.sync_is_running() {
+            return false;
+        }
         let delay = self.autosave_delay().max(AUTOSAVE_MIN);
         let busy = !self.settings.kanban_autosave
             || self.mode != Mode::Kanban
@@ -489,6 +497,9 @@ impl State {
     /// Keep mine: write the edits to the kanban's own path even though the
     /// file changed or was removed. Still only inside the open vault.
     pub fn kanban_keep_mine(&mut self) -> bool {
+        if self.sync_is_running() {
+            return false;
+        }
         if self.commit_card_edit() == crate::kanban_edit::CardCommit::Refused {
             return false;
         }
@@ -507,7 +518,9 @@ impl State {
             return false;
         }
         let written = match self.vault.notes.iter().position(|note| note.rel == rel) {
-            Some(id) if path.exists() => self.vault.write_note(id, &source).map(|()| Some(id)),
+            Some(id) if store.exists(&path) => {
+                self.vault.write_note(id, &source).map(|()| Some(id))
+            }
             _ => {
                 // The folder comes from the vault's store too, so a kanban
                 // whose folder vanished is recreated where its bytes live.
@@ -535,11 +548,21 @@ impl State {
                 return false;
             }
         };
-        self.kanban_written(id, source);
+        self.finish_kanban_keep_mine(id, &rel, source)
+    }
+
+    fn finish_kanban_keep_mine(&mut self, id: usize, rel: &str, source: String) -> bool {
+        if let Err(e) = self.kanban_written(id, source) {
+            self.log_event(
+                "kanban",
+                &format!("kept mine, but could not reload Write: {e}"),
+            );
+            self.error = Some(could_not_reload_note(e));
+        }
         if let Some(shown) = &mut self.kanban {
             shown.status = BoardStatus::Saved;
         }
-        self.forget_kanban_recovery(&rel);
+        self.forget_kanban_recovery(rel);
         let _ = self.kanban_recovery_tick();
         self.log_event("kanban", "kept mine over the file on disk");
         true
@@ -549,6 +572,9 @@ impl State {
     /// vault root when its folder is gone) and show that. The original file,
     /// whatever it holds now, is left alone.
     pub fn kanban_save_copy(&mut self) -> bool {
+        if self.sync_is_running() {
+            return false;
+        }
         if self.commit_card_edit() == crate::kanban_edit::CardCommit::Refused {
             return false;
         }
@@ -564,15 +590,19 @@ impl State {
         if !inside_vault(&root, &path) {
             return false;
         }
-        let copy = copy_path(&root, &path, &conflict_stamp());
-        if let Err(e) = board.save_to(&*store, &copy) {
-            shown.status = BoardStatus::Failed(kanban_could_not_save_copy(e));
-            return false;
-        }
+        let source = board.source().to_owned();
+        let copy = match save_new_copy(&*store, &root, &path, &conflict_stamp(), source.as_bytes())
+        {
+            Ok(copy) => copy,
+            Err(e) => {
+                shown.status = BoardStatus::Failed(kanban_could_not_save_copy(e));
+                return false;
+            }
+        };
         let new =
             muninn_core::rel_path(&copy, &root).unwrap_or_else(|| muninn_core::slash_path(&copy));
         let old = std::mem::replace(&mut shown.rel, new.clone());
-        shown.saved = board.source().to_owned();
+        shown.saved = source;
         shown.disk = file_state(&copy);
         shown.status = BoardStatus::Saved;
         shown.conflict = None;

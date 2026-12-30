@@ -63,7 +63,7 @@ use std::collections::VecDeque;
 use std::io;
 
 use muninn_core::{HISTORY_BYTES, HISTORY_LIMIT, Kanban};
-use muninn_i18n::{Key as TextKey, could_not_do, t};
+use muninn_i18n::{Key as TextKey, could_not_do, could_not_reload_note, t};
 use rune::{KeyEvent, TextEdit};
 
 use crate::board_view::BoardStatus;
@@ -598,6 +598,12 @@ impl State {
         let Some(board) = shown.board.as_ref().filter(|_| shown.dirty()) else {
             return true;
         };
+        // Never write across a sync batch: the run may be applying files.
+        // A clean Kanban still reports success so quit/close does not treat
+        // the refusal as an unsaved-document failure.
+        if self.sync_is_running() {
+            return false;
+        }
         let (rel, source, disk, saved) = (
             shown.rel.clone(),
             board.source().to_owned(),
@@ -640,9 +646,16 @@ impl State {
         };
         let status = match written {
             Ok(id) => {
-                self.kanban_written(id, source);
+                if let Err(e) = self.kanban_written(id, source) {
+                    self.log_event(
+                        "kanban",
+                        &format!("saved {rel}, but could not reload Write: {e}"),
+                    );
+                    self.error = Some(could_not_reload_note(e));
+                } else {
+                    self.log_event("kanban", &format!("saved {rel}"));
+                }
                 self.forget_kanban_recovery(&rel);
-                self.log_event("kanban", &format!("saved {rel}"));
                 BoardStatus::Saved
             }
             Err((e, flag)) => {
@@ -663,20 +676,29 @@ impl State {
     /// After `source` was written to note `id`: the page holds it as the
     /// file's text, and the note's editor, links and watcher follow the new
     /// file. Text typed in Write and not saved is left as it is (its own
-    /// guarded save then finds the file changed), never dropped.
-    pub(crate) fn kanban_written(&mut self, id: usize, source: String) {
-        if self.selected == Some(id) && self.editor.text == self.saved {
-            let _ = self.load_disk_into_editor(id);
+    /// guarded save then finds the file changed), never dropped. The error
+    /// from refreshing the Write editor is returned to the caller, which
+    /// surfaces it and keeps the kanban page's own save state updated.
+    pub(crate) fn kanban_written(&mut self, id: usize, source: String) -> io::Result<()> {
+        let refreshed = if self.selected == Some(id) && self.editor.text == self.saved {
+            self.load_disk_into_editor(id)
         } else {
             self.graph.sync(&self.vault);
             self.refresh_watch();
-        }
+            Ok(())
+        };
         let disk = self.vault.disk_state(id).ok();
         if let Some(shown) = &mut self.kanban {
             shown.saved = source;
             shown.disk = disk;
             shown.conflict = None;
         }
+        if refreshed.is_err() {
+            self.graph.sync(&self.vault);
+            self.graph_cards_changed();
+            self.refresh_watch();
+        }
+        refreshed
     }
 
     pub(crate) fn kanban_board(&self) -> Option<&Kanban> {

@@ -3,9 +3,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use muninn_core::testing::TempVault;
+use muninn_core::{MemoryStore, VaultStore};
+use muninn_i18n::{Key as TextKey, t};
+use muninn_ui::web_sync::WebSyncPhase;
 use muninn_ui::{
     BoardStatus, DocConflict, Mode, RecoverySlot, Settings, State, on_key, poll, view,
 };
@@ -163,6 +167,76 @@ fn autosave_writes_rested_edits_and_off_keeps_the_explicit_save() {
     assert!(matches!(status(&s.rt), BoardStatus::Unsaved));
     assert!(s.rt.state.save_kanban());
     assert_eq!(read(&tmp), mine());
+}
+
+#[test]
+fn sync_now_refuses_while_the_kanban_has_unsaved_edits() {
+    let tmp = vault();
+    let mut s = on_board(&tmp, false);
+    act(&mut s.rt, |s| s.toggle_card_done(1, 0));
+    assert!(s.rt.state.kanban_dirty());
+    s.rt.state.sync_now();
+    assert_eq!(
+        s.rt.state.sync_status(),
+        t(TextKey::SyncStatusSaveBeforeSync)
+    );
+    assert!(!s.rt.state.sync_busy(), "no run was started");
+}
+
+#[test]
+fn kanban_autosave_and_save_do_not_write_while_sync_is_running() {
+    let tmp = vault();
+    let mut s = on_board(&tmp, true);
+    act(&mut s.rt, |s| s.toggle_card_done(1, 0));
+    s.rt.state.web_sync.phase = WebSyncPhase::Running;
+    wait(&mut s.rt);
+    assert_eq!(
+        read(&tmp),
+        BOARD,
+        "autosave did not write while a sync batch was applying"
+    );
+    assert!(!s.rt.state.save_kanban(), "an explicit save is refused too");
+    assert_eq!(read(&tmp), BOARD);
+    s.rt.state.web_sync.phase = WebSyncPhase::Idle;
+    wait(&mut s.rt);
+    assert_eq!(read(&tmp), mine(), "autosave resumes after the run");
+}
+
+#[test]
+fn saving_a_store_backed_kanban_never_leaves_write_silently_stale() {
+    // Board.md lives only in a MemoryStore (the browser/SAF shape). The save
+    // succeeds through the store; the Write editor refresh either follows the
+    // store bytes or reports why it could not, but never silently keeps the
+    // old text with no error.
+    let root = unique_dir("store-root");
+    let state_home = unique_dir("store-state");
+    let config = unique_dir("store-config");
+    let store = Arc::new(MemoryStore::new(root.clone()));
+    store.put_file("Agenda.md", b"# Agenda\n");
+    store.put_file("Board.md", BOARD.as_bytes());
+    let handle: Arc<dyn VaultStore> = store.clone();
+    let mut state = State::with_settings(root.clone(), state_home, config, Settings::default());
+    state.install_store(handle).expect("store installs");
+    let id = state.vault.resolve("Board").expect("Board indexed");
+    state.open_kanban(id);
+    state.toggle_card_done(1, 0);
+    assert!(
+        state.save_kanban(),
+        "the board save succeeds through the store"
+    );
+    let saved = store
+        .read_to_string(&root.join("Board.md"))
+        .expect("Board.md was written through the store");
+    assert_eq!(saved, mine());
+    let editor_fresh = state.editor.text == saved;
+    let surfaced = state
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("Could not reload the note"));
+    assert!(
+        editor_fresh || surfaced,
+        "Write editor stayed stale with no error surfaced"
+    );
 }
 
 #[test]
@@ -1217,5 +1291,41 @@ fn restoring_another_kanban_closes_a_menu_opened_on_the_old_one() {
         fs::read_to_string(tmp.path().join("B.md")).unwrap(),
         b_src,
         "and nothing was written"
+    );
+}
+
+/// Save copy of a store-backed kanban creates its sibling through the store's
+/// exclusive create and leaves the original note alone.
+#[test]
+fn a_store_backed_kanban_save_copy_writes_a_fresh_file_in_the_store() {
+    let root = unique_dir("store-copy-root");
+    let state_home = unique_dir("store-copy-state");
+    let config = unique_dir("store-copy-config");
+    let store = Arc::new(MemoryStore::new(root.clone()));
+    store.put_file("Agenda.md", b"# Agenda\n");
+    store.put_file("Board.md", BOARD.as_bytes());
+    let handle: Arc<dyn VaultStore> = store.clone();
+    let mut state = State::with_settings(root.clone(), state_home, config, Settings::default());
+    state.install_store(handle).expect("store installs");
+    let id = state.vault.resolve("Board").expect("Board indexed");
+    state.open_kanban(id);
+    state.toggle_card_done(1, 0);
+
+    assert!(state.kanban_save_copy(), "the copy lands in the store");
+    let rel = state.kanban.as_ref().expect("shown").rel.clone();
+    assert_ne!(rel, "Board.md");
+    let copy = root.join(&rel);
+    assert!(store.is_file(&copy), "the copy exists in the store");
+    assert_eq!(
+        store.read_to_string(&copy).expect("copy bytes"),
+        mine(),
+        "the copy holds the card edit"
+    );
+    assert_eq!(
+        store
+            .read_to_string(&root.join("Board.md"))
+            .expect("original"),
+        BOARD,
+        "Save copy leaves the original untouched"
     );
 }
