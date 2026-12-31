@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use muninn_core::testing::TempVault;
 use muninn_core::{lock, unlock_session};
+use muninn_i18n::Key;
 use muninn_ui::{State, UnlockError, poll};
 use rune::Tx;
 
@@ -495,4 +496,235 @@ fn a_sealed_save_reindexes_the_new_body_tags_and_links() {
     assert!(s.vault.note(id).is_unlocked());
     let disk = fs::read_to_string(env.vault.path().join("Secret.md")).expect("note");
     assert!(disk.starts_with("MUNINN-NOTE-LOCK v2\n"), "{disk}");
+}
+
+fn envelope_rev(disk: &str) -> u64 {
+    disk.lines()
+        .find_map(|line| line.strip_prefix("rev="))
+        .and_then(|value| value.trim().parse().ok())
+        .expect("the envelope carries rev=")
+}
+
+fn persisted_revs(env: &TestEnv) -> serde_json::Value {
+    let dir = env.home.join("muninn").join("lock-revs");
+    let entry = fs::read_dir(&dir)
+        .expect("lock-revs directory")
+        .flatten()
+        .next()
+        .expect("one vault record");
+    let text = fs::read_to_string(entry.path()).expect("record json");
+    serde_json::from_str(&text).expect("valid record json")
+}
+
+#[test]
+fn a_sealed_save_raises_the_rollback_mark_across_a_restart() {
+    let envelope = secret_envelope(BODY);
+    let env = TestEnv::new(&[("Secret.md", envelope.as_str())]);
+    let mut s = env.state();
+    let id = s.vault.resolve("Secret").expect("Secret");
+    assert_eq!(s.unlock_note(id, PW).expect("unlock"), BODY);
+    let path = env.vault.path().join("Secret.md");
+
+    let new_body = "# Secret\n\nA new body after unlocking.\n";
+    s.editor.replace_text(new_body);
+    s.saved = BODY.to_owned();
+    assert!(s.save_now(), "the sealed save reaches disk");
+    let disk = fs::read_to_string(&path).expect("note");
+    let rev = envelope_rev(&disk);
+    assert!(rev >= 2, "saving seals a newer revision: {disk}");
+    let saved = persisted_revs(&env);
+    assert_eq!(
+        saved["Secret.md"],
+        serde_json::json!(rev),
+        "the high-water mark is persisted"
+    );
+
+    // A fresh State sees the rollback mark after a restart.
+    fs::write(&path, &envelope).expect("write rev 1 back");
+    let mut fresh = env.state();
+    let id = fresh.vault.resolve("Secret").expect("Secret");
+    match fresh.unlock_note(id, PW) {
+        Err(UnlockError::Rollback { found, recorded }) => {
+            assert_eq!(found, 1);
+            assert_eq!(recorded, rev);
+        }
+        other => panic!("a rolled-back save must be refused, got {other:?}"),
+    }
+    assert!(!fresh.is_note_unlocked("Secret.md"));
+}
+
+#[test]
+fn keep_mine_raises_the_rollback_mark_across_a_restart() {
+    let envelope = secret_envelope(BODY);
+    let env = TestEnv::new(&[("Secret.md", envelope.as_str())]);
+    let mut s = env.state();
+    let id = s.vault.resolve("Secret").expect("Secret");
+    assert_eq!(s.unlock_note(id, PW).expect("unlock"), BODY);
+    let path = env.vault.path().join("Secret.md");
+
+    let theirs = secret_envelope("# Secret\n\nchanged elsewhere, with a longer body\n");
+    fs::write(&path, &theirs).expect("external write");
+    s.editor.replace_text("# Secret\n\nmine, kept\n");
+    s.saved = BODY.to_owned();
+    assert!(s.save_now(), "the changed disk state raises a conflict");
+    assert!(s.conflict.is_some());
+    assert!(
+        s.resolve_conflict_keep_mine(),
+        "Keep mine writes a new envelope"
+    );
+    let disk = fs::read_to_string(&path).expect("note");
+    let rev = envelope_rev(&disk);
+    assert!(rev >= 2, "Keep mine seals a newer revision: {disk}");
+    let saved = persisted_revs(&env);
+    assert_eq!(
+        saved["Secret.md"],
+        serde_json::json!(rev),
+        "Keep mine persists its new rollback mark"
+    );
+
+    fs::write(&path, &envelope).expect("write rev 1 back");
+    let mut fresh = env.state();
+    let id = fresh.vault.resolve("Secret").expect("Secret");
+    match fresh.unlock_note(id, PW) {
+        Err(UnlockError::Rollback { found, recorded }) => {
+            assert_eq!(found, 1);
+            assert_eq!(recorded, rev);
+        }
+        other => panic!("a rolled-back Keep mine must be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_unlocked_overlay_survives_create_rename_and_rescan() {
+    let envelope = secret_envelope(INDEXED);
+    let env = TestEnv::new(&[
+        ("Secret.md", envelope.as_str()),
+        ("Other.md", "# Other\n\nplain\n"),
+        ("Third.md", "# Third\n\nplain\n"),
+    ]);
+    let mut s = env.state();
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    let third = s.vault.resolve("Third").expect("Third");
+    assert_eq!(s.unlock_note(secret, PW).expect("unlock"), INDEXED);
+    s.selected = None;
+    s.load_note(secret, false);
+    assert_eq!(s.editor.text, INDEXED);
+
+    // Renaming another note reloads the vault (H-03).
+    s.begin_rename_note(third);
+    s.rename_field.replace_text("Renamed");
+    s.submit_rename_note();
+    assert_eq!(s.error, None, "the other note renamed");
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    let other = s.vault.resolve("Other").expect("Other");
+    assert!(s.vault.resolve("Renamed").is_some());
+    assert_eq!(s.vault.notes[secret].readable_source(), Some(INDEXED));
+    assert_eq!(s.vault.notes[secret].tags().to_vec(), ["private"]);
+    assert!(s.vault.notes[secret].links.contains(&other));
+    assert!(s.vault.search("TOP SECRET BODY").contains(&secret));
+    assert!(s.is_note_unlocked("Secret.md"));
+    assert_eq!(
+        s.editor.text, INDEXED,
+        "the plaintext editor survives reload"
+    );
+
+    // Creating a note reloads and selects the new note; the overlay stays.
+    s.create_note_named_in("Fresh", "");
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    assert_eq!(s.vault.notes[secret].readable_source(), Some(INDEXED));
+    assert_eq!(s.vault.notes[secret].tags().to_vec(), ["private"]);
+    assert!(s.vault.search("TOP SECRET BODY").contains(&secret));
+    assert!(s.is_note_unlocked("Secret.md"));
+
+    // A full rescan/install keeps the overlay and session too.
+    let store = s.vault.store();
+    assert!(s.install_store(store).is_ok());
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    assert_eq!(s.vault.notes[secret].readable_source(), Some(INDEXED));
+    assert!(s.vault.search("TOP SECRET BODY").contains(&secret));
+    assert!(s.is_note_unlocked("Secret.md"));
+
+    // A deleted note's session is dropped on the next reopen.
+    fs::remove_file(env.vault.path().join("Secret.md")).expect("delete locked note");
+    let store = s.vault.store();
+    assert!(s.install_store(store).is_ok());
+    assert!(!s.is_note_unlocked("Secret.md"));
+    assert!(s.vault.resolve("Secret").is_none());
+}
+
+#[test]
+fn an_external_envelope_replacement_invalidates_the_overlay_and_session() {
+    let envelope = secret_envelope(INDEXED);
+    let env = TestEnv::new(&[
+        ("Secret.md", envelope.as_str()),
+        ("Other.md", "# Other\n\nplain\n"),
+    ]);
+    let mut s = env.state();
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    assert_eq!(s.unlock_note(secret, PW).expect("unlock"), INDEXED);
+    s.load_note(secret, false);
+    assert_eq!(s.editor.text, INDEXED);
+
+    // An unchanged reopen keeps the overlay and its session.
+    let store = s.vault.store();
+    assert!(s.install_store(store).is_ok());
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    assert_eq!(s.vault.notes[secret].readable_source(), Some(INDEXED));
+    assert!(s.is_note_unlocked("Secret.md"));
+
+    // Another writer replaces the envelope while the note is unlocked.
+    let replacement = secret_envelope("# Secret\n\nREPLACED ELSEWHERE\n");
+    fs::write(env.vault.path().join("Secret.md"), &replacement).expect("external envelope");
+    let store = s.vault.store();
+    assert!(s.install_store(store).is_ok());
+    let secret = s.vault.resolve("Secret").expect("Secret");
+    assert!(s.vault.notes[secret].is_locked());
+    assert!(
+        s.vault.notes[secret].readable_source().is_none(),
+        "the old plaintext overlay is dropped"
+    );
+    assert!(
+        !s.is_note_unlocked("Secret.md"),
+        "the stale session is ended"
+    );
+    assert!(!s.vault.search("TOP SECRET BODY").contains(&secret));
+
+    // Without a session the stale plaintext can neither reappear nor save over
+    // the replacement envelope.
+    s.load_note(secret, false);
+    assert!(!s.editor.text.contains(MARKER));
+    s.editor.replace_text("# Secret\n\nstale edit\n");
+    assert!(
+        !s.save_now(),
+        "a locked note with no session refuses the save"
+    );
+    assert_eq!(
+        fs::read_to_string(env.vault.path().join("Secret.md")).expect("Secret"),
+        replacement
+    );
+}
+
+#[test]
+fn locking_is_refused_while_a_sync_run_is_in_flight() {
+    let env = TestEnv::new(&[("Plain.md", BODY)]);
+    let mut s = env.state();
+    let id = s.vault.resolve("Plain").expect("Plain");
+    s.begin_lock_note(id);
+    let prompt = s.lock_prompt.as_mut().expect("the lock prompt opened");
+    prompt.password.replace_text(PW);
+    prompt.confirm.replace_text(PW);
+    s.web_sync.phase = muninn_ui::web_sync::WebSyncPhase::Running;
+    s.submit_lock_prompt();
+
+    assert_eq!(
+        fs::read_to_string(env.vault.path().join("Plain.md")).expect("Plain"),
+        BODY,
+        "the plaintext note is untouched while sync owns the vault"
+    );
+    assert!(!s.vault.notes[id].is_locked(), "the note stays plaintext");
+    assert!(s.lock_prompt.is_some(), "the prompt stays open to retry");
+    assert_eq!(
+        s.lock_prompt.as_ref().and_then(|p| p.error),
+        Some(Key::SyncStatusWaitForRun)
+    );
 }

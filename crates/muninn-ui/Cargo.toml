@@ -12,6 +12,7 @@ authors.workspace = true
 muninn-core.workspace = true
 muninn-graph.workspace = true
 muninn-i18n.workspace = true
+muninn-transfer.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
 rune-theme-opencode.workspace = true
@@ -75,7 +76,6 @@ ocr = ["dep:muninn-ocr", "dep:reqwest"]
 muninn-core = { workspace = true, features = ["test-support"] }
 # The headless export round-trip (#468) writes and reads the same archive the
 # browser and the phone do; the codec has no host dependency.
-muninn-transfer.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [lints]

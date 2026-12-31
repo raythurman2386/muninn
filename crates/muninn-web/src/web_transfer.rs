@@ -107,7 +107,7 @@ fn export(_tx: &mut Tx) {
 
 /// The palette row's import. The page's `<input type="file">` needs no `Tx`;
 /// the picked bytes land in the pending slot the poll loop drains.
-fn request_import(_tx: &mut Tx) {
+fn request_import(_state: &mut State, _tx: &mut Tx) {
     let Some(store) = crate::opfs::session_store() else {
         set_error(t(Key::WebImportUnavailable));
         return;

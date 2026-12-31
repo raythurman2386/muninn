@@ -157,7 +157,7 @@ $marker
 <link rel="icon" href="./icons/icon-192.png">
 <title>Muninn</title>
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background:#161616;color:#f5f5f5}@media(prefers-color-scheme:light){html,body{background:#fff;color:#161616}}#status{font:16px/1.5 Geist,ui-sans-serif,system-ui,sans-serif;padding:24px;max-width:42rem}#status small{display:block;margin-top:12px;opacity:.7}</style>
-<div id="status">Loading the browser vault…<small>Edits are saved in this browser (OPFS); a second tab opens read-only. Browsers may evict site data when storage is low. Export a copy from Settings for long-term safekeeping.</small></div>
+<div id="status">Loading the browser vault…<small>Edits are saved in this browser (OPFS); a second tab opens read-only. Browsers may evict site data when storage is low. Use Export vault in Settings › Vaults (or the command palette) for long-term safekeeping.</small></div>
 $reload
 <script>
 // A boot failure must replace the loading line, not leave it up forever. The

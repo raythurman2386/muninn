@@ -84,6 +84,28 @@ pub struct VaultFile {
     pub folder: String,
 }
 
+/// One file waiting in the vault-local trash.
+///
+/// Returned by [`Vault::list_trash`], newest deletion first. `rel` is the
+/// trash-relative path (`.muninn-trash/<slot>/<original>`) to hand to
+/// [`Vault::restore_trash_entry`]; only well-formed files under a timestamp
+/// slot are listed, so malformed slots and escaped paths never become entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashEntry {
+    /// Trash-relative path starting with `.muninn-trash/`.
+    pub rel: String,
+    /// Timestamp slot folder name, such as `1700000000` or `1700000000-2`.
+    pub slot: String,
+    /// Original vault-relative path, such as `projects/alpha/note.md`.
+    pub original: String,
+    /// Deletion timestamp in Unix seconds, decoded from the slot folder.
+    pub deleted_at: u64,
+    /// File size in bytes as reported by the store.
+    pub size_bytes: u64,
+    /// True when the original file name ends in `.md` (case-insensitive).
+    pub is_note: bool,
+}
+
 /// A folder of notes plus the index its links resolve through.
 pub struct Vault {
     pub root: PathBuf,
@@ -638,8 +660,10 @@ impl Vault {
     }
 
     /// Resolve a wikilink target by the documented rule: path-qualified
-    /// targets first (exact stem, then unique suffix), then an unambiguous
+    /// targets first (exact stem, then a unique suffix), then an unambiguous
     /// title, then the deterministic smallest-`rel` candidate for duplicates.
+    /// An ambiguous `/`-suffixed target resolves to nothing rather than
+    /// picking an arbitrary candidate.
     #[must_use]
     pub fn resolve(&self, target: &str) -> Option<usize> {
         let target = normalise_target(target);
@@ -654,22 +678,18 @@ impl Vault {
                 return Some(id);
             }
             let tail = format!("/{lower}");
-            let mut candidates: Vec<usize> = self
+            let mut matches = self
                 .notes
                 .iter()
-                .filter(|n| n.stem().to_lowercase().ends_with(&tail))
-                .map(|n| n.id)
-                .collect();
-            if candidates.is_empty() {
+                .filter(|n| n.stem().to_lowercase().ends_with(&tail));
+            let first = matches.next()?;
+            // A suffix shared by two notes (`one/shared/note`, `two/shared/note`)
+            // is ambiguous: return nothing so the link stays visible as missing
+            // instead of silently choosing by path order.
+            if matches.next().is_some() {
                 return None;
             }
-            candidates.sort_by(|&a, &b| {
-                let (ra, rb) = (&self.notes[a].rel, &self.notes[b].rel);
-                ra.to_lowercase()
-                    .cmp(&rb.to_lowercase())
-                    .then_with(|| ra.cmp(rb))
-            });
-            return candidates.first().copied();
+            return Some(first.id);
         }
         // Bare title.
         self.by_title
@@ -980,7 +1000,7 @@ impl Vault {
                     out.push_str(heading);
                 }
                 if let Some(alias) = &link.alias {
-                    out.push('|');
+                    out.push_str(link.alias_separator());
                     out.push_str(alias);
                 }
                 out.push_str("]]");
@@ -1080,7 +1100,7 @@ impl Vault {
                     out.push_str(heading);
                 }
                 if let Some(alias) = &link.alias {
-                    out.push('|');
+                    out.push_str(link.alias_separator());
                     out.push_str(alias);
                 }
                 out.push_str("]]");
@@ -1103,9 +1123,11 @@ impl Vault {
     }
 
     /// Resolve `target` against a layout captured before a folder rename.
-    /// Mirrors [`Vault::resolve`] (exact path stem, then unique suffix, then
-    /// bare title, deterministic smallest `rel`) but uses `old_rels`/`old_stems`
-    /// for the moved notes. Titles do not change when a folder is renamed.
+    /// Mirrors [`Vault::resolve`] (exact path stem, then a unique suffix,
+    /// then bare title with the deterministic smallest `rel`) but uses
+    /// `old_rels`/`old_stems` for the moved notes. Titles do not change when
+    /// a folder is renamed. An ambiguous suffix resolves to `None` here too,
+    /// so a folder rewrite never picks an arbitrary target.
     fn resolve_in_old_layout(
         &self,
         target: &str,
@@ -1137,11 +1159,15 @@ impl Vault {
                 return best;
             }
             let tail = format!("/{lower}");
-            for (id, stem) in old_stems.iter().enumerate() {
-                if stem.to_lowercase().ends_with(&tail) {
-                    consider(id, &mut best);
-                }
+            let mut matches = old_stems
+                .iter()
+                .enumerate()
+                .filter(|(_, stem)| stem.to_lowercase().ends_with(&tail));
+            let (id, _) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
             }
+            return Some(id);
         } else {
             for note in &self.notes {
                 if note.title.to_lowercase() == lower {
@@ -1302,7 +1328,7 @@ impl Vault {
     }
 
     /// Create `title.md` (or `title 2.md`, …) inside `folder` with `body`
-    /// written in one [`atomic_write`], returning its path.
+    /// written atomically and exclusively, returning its path.
     ///
     /// Document import writes a converted note this way: the body is complete
     /// before the file exists, so there is no empty stub on disk and no second
@@ -1319,11 +1345,10 @@ impl Vault {
         self.create_note_file(&title, folder, body.as_bytes())
     }
 
-    /// The shared title dedupe and single atomic write behind
+    /// The shared title dedupe and exclusive create behind
     /// [`Vault::create_note_in`] and [`Vault::create_note_with_body_in`].
     fn create_note_file(&self, title: &str, folder: &str, body: &[u8]) -> io::Result<PathBuf> {
-        let dir = folder_dir(&self.root, folder);
-        self.store.create_dir_all(&dir)?;
+        let dir = self.new_file_dir(folder)?;
         let mut n = 1;
         loop {
             let name = if n == 1 {
@@ -1332,11 +1357,11 @@ impl Vault {
                 format!("{title} {n}.md")
             };
             let path = dir.join(name);
-            if !self.store.exists(&path) {
-                self.store.write_atomic(&path, body)?;
-                return Ok(path);
+            match self.store.create_new(&path, body) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                Err(error) => return Err(error),
             }
-            n += 1;
         }
     }
 
@@ -1357,11 +1382,11 @@ impl Vault {
                 format!("{title} {n}.excalidraw")
             };
             let path = dir.join(name);
-            if !self.store.exists(&path) {
-                self.store.write_atomic(&path, body.as_bytes())?;
-                return Ok(path);
+            match self.store.create_new(&path, body.as_bytes()) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                Err(error) => return Err(error),
             }
-            n += 1;
         }
     }
 
@@ -1523,7 +1548,7 @@ impl Vault {
                     out.push_str(heading);
                 }
                 if let Some(alias) = &link.alias {
-                    out.push('|');
+                    out.push_str(link.alias_separator());
                     out.push_str(alias);
                 }
                 out.push_str("]]");
@@ -1669,8 +1694,9 @@ impl Vault {
         }
         self.reindex();
         // Pruning is a budget, not part of the delete: a read-only or busy
-        // trash folder must never turn a successful move into an error.
-        self.prune_trash();
+        // trash folder must never turn a successful move into an error. The
+        // slot just created is protected so the UI's undo target always exists.
+        self.prune_trash_keeping(Some(&slot));
         Ok(rel_path(&target, &self.root).unwrap_or_default())
     }
 
@@ -1680,6 +1706,70 @@ impl Vault {
     #[must_use]
     pub fn trash_size(&self) -> (usize, u64) {
         trash_usage(&*self.store, &self.root.join(Self::TRASH_DIR))
+    }
+
+    /// Number of files currently held under [`Vault::TRASH_DIR`]. Equivalent
+    /// to the first half of [`Vault::trash_size`]; malformed or unreadable
+    /// trash entries do not fail the readout.
+    #[must_use]
+    pub fn trash_count(&self) -> usize {
+        self.trash_size().0
+    }
+
+    /// List the files in the vault-local trash, newest deletion first.
+    ///
+    /// The walk understands the `.muninn-trash/<timestamp>[-n]/<original
+    /// nested path>` layout produced by [`Vault::delete_note_to_trash`]. It
+    /// reads only through the store (so [`MemoryStore`] works too), ignores
+    /// symlinks, malformed slot directories, top-level stray files and path
+    /// segments that could escape (`..`, empty, or containing a separator),
+    /// and sorts by timestamp then slot suffix so repeated same-second deletes
+    /// still appear newest first. Sizes come from [`VaultStore::metadata`].
+    #[must_use]
+    pub fn list_trash(&self) -> Vec<TrashEntry> {
+        let trash = self.root.join(Self::TRASH_DIR);
+        let Ok(slots) = self.store.read_dir(&trash) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<((u64, u64), TrashEntry)> = Vec::new();
+        for slot_entry in slots {
+            if slot_entry.symlink || slot_entry.kind != crate::store::EntryKind::Dir {
+                continue;
+            }
+            let Some(slot) = slot_entry.name.to_str() else {
+                continue;
+            };
+            let Some((deleted_at, suffix)) = parse_trash_slot(slot) else {
+                continue;
+            };
+            let mut files = Vec::new();
+            collect_trash_files(&*self.store, &slot_entry.path, "", 0, &mut files);
+            for (original, size_bytes) in files {
+                let rel = format!("{}/{}/{}", Self::TRASH_DIR, slot, original);
+                let is_note = Path::new(&original)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+                entries.push((
+                    (deleted_at, suffix),
+                    TrashEntry {
+                        rel,
+                        slot: slot.to_owned(),
+                        original,
+                        deleted_at,
+                        size_bytes,
+                        is_note,
+                    },
+                ));
+            }
+        }
+        entries.sort_by(|(key_a, entry_a), (key_b, entry_b)| {
+            key_b
+                .0
+                .cmp(&key_a.0)
+                .then_with(|| key_b.1.cmp(&key_a.1))
+                .then_with(|| entry_a.rel.cmp(&entry_b.rel))
+        });
+        entries.into_iter().map(|(_, entry)| entry).collect()
     }
 
     /// Delete everything under [`Vault::TRASH_DIR`], leaving live notes alone.
@@ -1702,11 +1792,21 @@ impl Vault {
         self.store.remove_dir_all(&temp)
     }
 
-    /// Enforce [`Vault::TRASH_MAX_ENTRIES`] and [`Vault::TRASH_MAX_BYTES`] by
-    /// removing whole timestamp folders, oldest first. Every error is ignored:
-    /// the user asked to delete a note, and a full or unwritable trash folder
-    /// must not make that fail.
+    /// Test-only explicit prune entry point; production deletes protect their
+    /// own slot through [`Vault::prune_trash_keeping`].
+    #[cfg(test)]
     fn prune_trash(&self) {
+        self.prune_trash_keeping(None);
+    }
+
+    /// Enforce [`Vault::TRASH_MAX_ENTRIES`] and [`Vault::TRASH_MAX_BYTES`] by
+    /// removing whole timestamp folders, oldest first, never removing `keep`
+    /// or the newest slot. Every error is ignored: the user asked to delete a
+    /// note, and a full or unwritable trash folder must not make that fail. A
+    /// delete protects its own slot so Undo can restore it even when that one
+    /// file alone exceeds the byte budget; it becomes eligible on the next
+    /// delete or Empty trash.
+    fn prune_trash_keeping(&self, keep: Option<&Path>) {
         let trash = self.root.join(Self::TRASH_DIR);
         let Ok(entries) = self.store.read_dir(&trash) else {
             return;
@@ -1722,10 +1822,18 @@ impl Vault {
             })
             .collect();
         slots.sort_by_key(|(stamp, suffix, _)| (*stamp, *suffix));
+        let newest = slots.last().map(|(_, _, path)| path.clone());
+        let protected = |path: &Path| {
+            keep.is_some_and(|keep| keep == path)
+                || newest.as_deref().is_some_and(|newest| newest == path)
+        };
         let (mut files, mut bytes) = self.trash_size();
         for (_, _, path) in slots {
             if files <= Self::TRASH_MAX_ENTRIES && bytes <= Self::TRASH_MAX_BYTES {
                 break;
+            }
+            if protected(&path) {
+                continue;
             }
             let (slot_files, slot_bytes) = trash_usage(&*self.store, &path);
             // A failed removal stays for the next prune; this loop still moves
@@ -1769,6 +1877,7 @@ impl Vault {
             return Err(invalid());
         }
         let source = self.root.join(&trash_rel);
+        self.require_inside(&source)?;
         if !self.store.is_file(&source) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -1776,6 +1885,7 @@ impl Vault {
             ));
         }
         let target = self.root.join(original);
+        self.require_inside(&target)?;
         if self.store.exists(&target) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -1784,10 +1894,41 @@ impl Vault {
         }
         if let Some(parent) = target.parent() {
             self.store.create_dir_all(parent)?;
+            self.require_inside(&target)?;
         }
         self.store.rename(&source, &target)?;
         *self = Vault::open(self.store.clone())?;
         Ok(target)
+    }
+
+    /// Restore one trash entry, for example a [`TrashEntry::rel`] returned by
+    /// [`Vault::list_trash`].
+    ///
+    /// This is the strict listing-facing counterpart of [`Vault::restore_note`]:
+    /// the path must name a well-formed timestamp slot and a non-empty original
+    /// nested path, and restoring refuses to overwrite an existing file. The
+    /// restore renames the bytes back verbatim (so a locked-note envelope stays
+    /// an envelope) and rebuilds the vault index so ids, links and folders
+    /// match the restored file.
+    pub fn restore_trash_entry(&mut self, trash_rel: &str) -> io::Result<PathBuf> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                muninn_i18n::not_a_trash_path(trash_rel),
+            )
+        };
+        let normalised = trash_rel.replace('\\', "/");
+        let rest = normalised
+            .strip_prefix(Self::TRASH_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .ok_or_else(invalid)?;
+        let (slot, original) = rest.split_once('/').ok_or_else(invalid)?;
+        let slot_is_valid = parse_trash_slot(slot).is_some();
+        let original_is_safe = valid_trash_original(original);
+        if !slot_is_valid || !original_is_safe {
+            return Err(invalid());
+        }
+        self.restore_note(&normalised)
     }
 
     /// Move a note into an existing `folder` (`""` = root), keeping its file
@@ -1795,6 +1936,9 @@ impl Vault {
     pub fn move_note(&mut self, id: usize, folder: &str) -> io::Result<PathBuf> {
         let old = self.notes[id].path.clone();
         let dir = folder_dir(&self.root, folder);
+        // Refuse a destination reached through a link out of the vault before
+        // the rename can carry the note outside.
+        self.require_inside(&dir)?;
         if !self.store.is_dir(&dir) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -2293,6 +2437,57 @@ fn trash_usage(store: &dyn VaultStore, dir: &Path) -> (usize, u64) {
     (files, bytes)
 }
 
+/// Recursively collect `(original nested path, size)` for every regular file
+/// under one timestamp slot. Symlinks, non-UTF-8 names and segments that could
+/// escape (`.`, `..`, separators) are ignored.
+fn collect_trash_files(
+    store: &dyn VaultStore,
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<(String, u64)>,
+) {
+    if depth > 64 {
+        return;
+    }
+    let Ok(entries) = store.read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        if entry.symlink {
+            continue;
+        }
+        let Some(name) = entry.name.to_str() else {
+            continue;
+        };
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+            continue;
+        }
+        let original = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        match entry.kind {
+            crate::store::EntryKind::Dir => {
+                collect_trash_files(store, &entry.path, &original, depth + 1, out);
+            }
+            crate::store::EntryKind::File => {
+                let size = store.metadata(&entry.path).map_or(0, |meta| meta.len);
+                out.push((original, size));
+            }
+        }
+    }
+}
+
+/// The original path under a slot must stay a relative path inside the vault.
+fn valid_trash_original(original: &str) -> bool {
+    !original.is_empty()
+        && original
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 /// Order a trash timestamp folder: `<unix seconds>` or `<unix seconds>-<n>`.
 /// `None` for anything else, which is left alone rather than pruned.
 fn parse_trash_slot(name: &str) -> Option<(u64, u64)> {
@@ -2646,6 +2841,75 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_path_suffix_resolves_to_nothing() {
+        let tmp = TempVault::new(&[
+            ("one/shared/note.md", "one"),
+            ("two/shared/note.md", "two"),
+            ("Home.md", "see [[shared/note]]"),
+        ]);
+        let mut v = tmp.load();
+        assert_eq!(
+            v.resolve("shared/note"),
+            None,
+            "two suffix matches are ambiguous"
+        );
+        let home = v.resolve("Home").unwrap();
+        assert!(v.note(home).links.is_empty());
+        let broken: Vec<&str> = v.broken_links().iter().map(|b| b.target.as_str()).collect();
+        assert_eq!(broken, vec!["shared/note"]);
+        // Folder-rename replay resolves through the old layout and must also
+        // treat the ambiguous suffix as missing, leaving the link untouched.
+        assert!(v.link_referrers_for_folder("one").is_empty());
+        v.rename_folder("one", "moved").unwrap();
+        assert!(
+            v.rewrite_inbound_links_for_folder("one", "moved", None)
+                .is_empty()
+        );
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("Home.md")).unwrap(),
+            "see [[shared/note]]"
+        );
+
+        // A suffix that names exactly one note still resolves.
+        let unique = TempVault::new(&[
+            ("one/shared/note.md", "one"),
+            ("Home.md", "see [[shared/note]]"),
+        ]);
+        let v = unique.load();
+        assert_eq!(
+            v.resolve("shared/note").map(|id| v.note(id).rel.clone()),
+            Some("one/shared/note.md".to_owned())
+        );
+        assert!(v.broken_links().is_empty());
+    }
+
+    #[test]
+    fn property_wikilinks_are_indexed_and_rewritten_byte_preserving() {
+        let source = "---\ntitle: Home\nrelated: \"[[Old]]\"\nquoted: '[[Old|Alias]]'\nkeep: 01\n---\n\nBody [[Old]].\n";
+        let tmp = TempVault::new(&[("Home.md", source), ("Old.md", "# Old\n")]);
+        let mut v = tmp.load();
+        let home = v.resolve("Home").unwrap();
+        let old = v.resolve("Old").unwrap();
+        assert!(v.note(home).links.contains(&old));
+        assert_eq!(v.note(old).backlinks, vec![home]);
+        let inbound = v.link_referrers(old);
+        assert_eq!(inbound.len(), 1);
+        assert_eq!(inbound[0].0, home);
+        assert_eq!(inbound[0].1, vec!["Old".to_owned()]);
+
+        v.rename_note(old, "New").expect("rename");
+        let new_stem = v.notes[old].stem().to_owned();
+        assert!(v.rewrite_inbound_links(&inbound, &new_stem).is_empty());
+        let rewritten = fs::read_to_string(tmp.path().join("Home.md")).unwrap();
+        assert_eq!(
+            rewritten,
+            "---\ntitle: Home\nrelated: \"[[New]]\"\nquoted: '[[New|Alias]]'\nkeep: 01\n---\n\nBody [[New]].\n",
+            "only link targets change; YAML quotes and other bytes stay put"
+        );
+        assert!(v.broken_links().is_empty(), "{:?}", v.broken_links());
+    }
+
+    #[test]
     fn self_links_stay_on_their_own_duplicate() {
         let tmp = TempVault::new(&[("a/_Index_.md", "a [[#Local]]"), ("b/_Index_.md", "b")]);
         let v = tmp.load();
@@ -2880,6 +3144,48 @@ mod tests {
     }
 
     #[test]
+    fn rename_rewrite_preserves_table_escaped_alias_and_backlink_label() {
+        let tmp = TempVault::new(&[
+            ("Home.md", "| [[Alpha\\|the A]] | and [[Alpha]] |"),
+            ("Alpha.md", "# Alpha\n"),
+        ]);
+        let mut v = tmp.load();
+        let alpha = v.resolve("Alpha").expect("Alpha");
+        let home = v.resolve("Home").expect("Home");
+        assert_eq!(v.note(home).links, vec![alpha]);
+        assert_eq!(v.note(alpha).backlinks, vec![home]);
+        let inbound = v.link_referrers(alpha);
+        v.rename_note(alpha, "Beta").expect("rename");
+        let new_stem = v.notes[alpha].stem().to_owned();
+        assert!(v.rewrite_inbound_links(&inbound, &new_stem).is_empty());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("Home.md")).unwrap(),
+            "| [[Beta\\|the A]] | and [[Beta]] |",
+            "the table escape style is preserved on rewrite"
+        );
+        // The snippet/backlink label is the alias, without the escape byte.
+        let snippet = v.snippet(home, alpha);
+        assert!(snippet.contains("the A"), "{snippet}");
+
+        // The folder rewrite preserves the same escape style.
+        let folder = TempVault::new(&[
+            ("old/Note.md", "# Note\n"),
+            ("Home.md", "| [[old/Note\\|Alias]] |"),
+        ]);
+        let mut folder_vault = folder.load();
+        folder_vault.rename_folder("old", "new").unwrap();
+        assert!(
+            folder_vault
+                .rewrite_inbound_links_for_folder("old", "new", None)
+                .is_empty()
+        );
+        assert_eq!(
+            fs::read_to_string(folder.path().join("Home.md")).unwrap(),
+            "| [[new/Note\\|Alias]] |"
+        );
+    }
+
+    #[test]
     fn folder_rename_rewrites_qualified_heading_alias_and_bare_links() {
         let tmp = TempVault::new(&[
             ("old/one.md", "# One\nbody"),
@@ -3025,6 +3331,63 @@ mod tests {
                 "folder {input:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn note_create_and_move_refuse_a_link_out_of_the_vault() {
+        let tmp = TempVault::new(&[("Home.md", "home")]);
+        let outside = TempVault::new(&[]);
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("Link")).unwrap();
+        let mut v = tmp.load();
+        for folder in ["Link", "Link/Deep"] {
+            let error = v.create_note_in("Escape", folder).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{folder}"
+            );
+            let error = v
+                .create_note_with_body_in("Escape", folder, "body")
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{folder}"
+            );
+            let error = v.create_board_in("Escape", folder).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{folder}"
+            );
+            let error = v.create_kanban_in(folder).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{folder}"
+            );
+        }
+        assert!(
+            fs::read_dir(outside.path()).unwrap().next().is_none(),
+            "nothing written or made outside the vault"
+        );
+
+        let home = v.resolve("Home").expect("Home");
+        for folder in ["Link", "Link/Deep"] {
+            let error = v.move_note(home, folder).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{folder}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("Home.md")).unwrap(),
+            "home",
+            "the refused move leaves the note in place"
+        );
+        assert!(!outside.path().join("Home.md").exists());
     }
 
     #[cfg(unix)]
@@ -3370,6 +3733,180 @@ mod trash_tests {
     }
 }
 
+#[cfg(test)]
+mod trash_listing_tests {
+    use super::*;
+    use crate::testing::{TempVault, memory_vault};
+
+    #[test]
+    fn list_trash_reports_nested_paths_newest_first_and_ignores_malformed() {
+        let tmp = TempVault::new(&[
+            ("root.md", "root"),
+            ("projects/alpha/note.md", "nested"),
+            ("other.md", "other"),
+        ]);
+        let mut v = tmp.load();
+        let root = v.resolve("root").expect("root");
+        let first = v
+            .delete_note_to_trash(root, 1_600_000_000)
+            .expect("root trash");
+        let nested = v.resolve("projects/alpha/note").expect("nested");
+        v.delete_note_to_trash(nested, 1_700_000_000)
+            .expect("nested trash");
+        let other = v.resolve("other").expect("other");
+        let newest = v
+            .delete_note_to_trash(other, 1_700_000_000)
+            .expect("same-second trash");
+
+        let trash = tmp.path().join(Vault::TRASH_DIR);
+        // A manually placed non-note file in a valid slot is listed too.
+        fs::create_dir_all(trash.join("1500000000/assets")).expect("manual slot");
+        fs::write(trash.join("1500000000/assets/file.bin"), b"abc").expect("manual file");
+        // Malformed slots, a stray top-level file and an invalid suffix stay out.
+        fs::create_dir_all(trash.join("not-a-slot")).expect("bad slot");
+        fs::write(trash.join("not-a-slot/x.md"), "bad").expect("bad nested");
+        fs::create_dir_all(trash.join("1800000000-bad")).expect("bad suffix");
+        fs::write(trash.join("1800000000-bad/y.md"), "bad").expect("bad suffix file");
+        fs::write(trash.join("1800000001"), "stray").expect("stray file");
+
+        let entries = v.list_trash();
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        assert_eq!(entries[0].slot, "1700000000-2");
+        assert_eq!(entries[0].original, "other.md");
+        assert_eq!(entries[0].rel, newest);
+        assert_eq!(entries[0].deleted_at, 1_700_000_000);
+        assert_eq!(entries[0].size_bytes, 5);
+        assert!(entries[0].is_note);
+
+        assert_eq!(entries[1].slot, "1700000000");
+        assert_eq!(entries[1].original, "projects/alpha/note.md");
+        assert_eq!(entries[1].deleted_at, 1_700_000_000);
+        assert_eq!(entries[1].size_bytes, 6);
+        assert!(entries[1].is_note);
+
+        assert_eq!(entries[2].slot, "1600000000");
+        assert_eq!(entries[2].original, "root.md");
+        assert_eq!(entries[2].rel, first);
+
+        assert_eq!(entries[3].slot, "1500000000");
+        assert_eq!(entries[3].original, "assets/file.bin");
+        assert_eq!(entries[3].size_bytes, 3);
+        assert!(!entries[3].is_note);
+
+        assert_eq!(v.trash_count(), v.trash_size().0);
+        assert!(
+            v.trash_count() > entries.len(),
+            "malformed files still count toward usage"
+        );
+    }
+
+    #[test]
+    fn restore_trash_entry_refuses_overwrite_and_reindexes() {
+        let tmp = TempVault::new(&[
+            ("Alpha.md", "original"),
+            ("notes/Beta.md", "# Beta\n\n[[Alpha]]\n"),
+        ]);
+        let mut v = tmp.load();
+        let alpha = v.resolve("Alpha").expect("Alpha");
+        let rel = v.delete_note_to_trash(alpha, 1_700_000_000).expect("trash");
+        let entries = v.list_trash();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].rel, rel);
+
+        fs::write(tmp.path().join("Alpha.md"), "recreated").unwrap();
+        let error = v
+            .restore_trash_entry(&entries[0].rel)
+            .expect_err("existing target");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("Alpha.md")).unwrap(),
+            "recreated"
+        );
+        assert!(tmp.path().join(&rel).is_file(), "trash copy survives");
+
+        fs::remove_file(tmp.path().join("Alpha.md")).unwrap();
+        v.restore_trash_entry(&entries[0].rel).expect("restore");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("Alpha.md")).unwrap(),
+            "original"
+        );
+        assert!(!tmp.path().join(&rel).exists());
+        let restored = v.resolve("Alpha").expect("reindexed Alpha");
+        assert_eq!(v.note(restored).source, "original");
+        assert!(v.list_trash().is_empty());
+
+        for bad in [
+            "Alpha.md",
+            ".muninn-trash/bad/Alpha.md",
+            ".muninn-trash/1700000000/../Alpha.md",
+            ".muninn-trash/1700000000/",
+            ".muninn-trash/1700000000/./Alpha.md",
+        ] {
+            let error = v.restore_trash_entry(bad).expect_err("must reject");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_trash_refuses_a_symlinked_destination_folder() {
+        let tmp = TempVault::new(&[("Note.md", "# Note\n")]);
+        let outside = tmp.path().with_extension("outside-restore");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.path().join("notes")).unwrap();
+        let trash = tmp.path().join(".muninn-trash/1700000000/notes/Alpha.md");
+        fs::create_dir_all(trash.parent().unwrap()).unwrap();
+        fs::write(&trash, "# Alpha\n").unwrap();
+        let mut vault = tmp.load();
+        let error = vault
+            .restore_note(".muninn-trash/1700000000/notes/Alpha.md")
+            .expect_err("symlink destination must be refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!outside.join("Alpha.md").exists());
+        assert!(trash.is_file(), "the trash copy stays inside the vault");
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn memory_store_lists_and_restores_a_locked_envelope_verbatim() {
+        let envelope = "MUNINN-NOTE-LOCK v999\nopaque-locked-bytes\r\nline2";
+        let (store, mut vault) = memory_vault(
+            "/mem",
+            &[
+                ("projects/alpha/Secret.md", envelope.as_bytes()),
+                ("Keep.md", b"# Keep\n"),
+            ],
+        );
+        let secret = vault.resolve("projects/alpha/Secret").expect("Secret");
+        let rel = vault
+            .delete_note_to_trash(secret, 1_700_000_000)
+            .expect("memory trash");
+        let entries = vault.list_trash();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].rel, rel);
+        assert_eq!(entries[0].slot, "1700000000");
+        assert_eq!(entries[0].original, "projects/alpha/Secret.md");
+        assert_eq!(entries[0].deleted_at, 1_700_000_000);
+        assert_eq!(entries[0].size_bytes, envelope.len() as u64);
+        assert!(entries[0].is_note);
+        assert!(vault.resolve("projects/alpha/Secret").is_none());
+
+        vault
+            .restore_trash_entry(&entries[0].rel)
+            .expect("restore locked");
+        assert_eq!(
+            store.read_bytes("projects/alpha/Secret.md").as_deref(),
+            Some(envelope.as_bytes())
+        );
+        let restored = vault
+            .resolve("projects/alpha/Secret")
+            .expect("reindexed Secret");
+        assert!(vault.note(restored).is_locked());
+        assert_eq!(vault.note(restored).source, envelope);
+        assert!(vault.list_trash().is_empty());
+    }
+}
+
 /// The fixed trash budget is separate from the undo/restore contract above:
 /// these build timestamp slots directly, because the cap needs hundreds of
 /// deletes that a per-note test loop would make needlessly slow.
@@ -3465,6 +4002,64 @@ mod trash_budget_tests {
         assert!(!tmp.path().join("gone.md").exists());
         assert!(tmp.path().join(&rel).is_file(), "the new delete is kept");
         assert!(vault.trash_size().0 <= Vault::TRASH_MAX_ENTRIES, "pruned");
+    }
+
+    #[test]
+    fn an_over_budget_just_deleted_slot_survives_for_undo() {
+        let tmp = TempVault::new(&[("Big.md", "big")]);
+        let mut vault = tmp.load();
+        let id = vault.resolve("Big").expect("Big");
+        // Make the note sparse and larger than the whole budget after the
+        // scan, so no huge buffer is read by the vault.
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(tmp.path().join("Big.md"))
+            .unwrap();
+        file.set_len(Vault::TRASH_MAX_BYTES + 1).unwrap();
+        drop(file);
+
+        let rel = vault
+            .delete_note_to_trash(id, 1_700_000_000)
+            .expect("delete over-budget note");
+        let trashed = tmp.path().join(&rel);
+        assert!(
+            trashed.is_file(),
+            "the just-deleted slot must not be pruned"
+        );
+        assert_eq!(vault.trash_size().0, 1);
+        assert!(vault.trash_size().1 > Vault::TRASH_MAX_BYTES);
+
+        // Undo still finds its target. Shrink the sparse test file first so
+        // the post-restore rescan does not read 100 MiB of zeroes.
+        fs::write(&trashed, "big").unwrap();
+        vault
+            .restore_note(&rel)
+            .expect("undo restores the newest slot");
+        assert!(tmp.path().join("Big.md").is_file());
+    }
+
+    #[test]
+    fn prune_keeps_a_lone_over_budget_newest_slot_and_frees_it_on_the_next_delete() {
+        let tmp = TempVault::new(&[("keep.md", "keep"), ("next.md", "next")]);
+        let mut vault = tmp.load();
+        fill(tmp.path(), 1, Some(Vault::TRASH_MAX_BYTES + 1));
+        let lone = tmp.path().join(Vault::TRASH_DIR).join("0000000001");
+        assert!(lone.is_dir());
+
+        vault.prune_trash();
+        assert!(
+            lone.is_dir(),
+            "the newest over-budget slot survives a standalone prune"
+        );
+
+        // The next delete protects its own slot and now frees the previous one.
+        let id = vault.resolve("next").expect("next");
+        let rel = vault
+            .delete_note_to_trash(id, 1_700_000_000)
+            .expect("next delete");
+        assert!(tmp.path().join(&rel).is_file());
+        assert!(!lone.exists(), "the older over-budget slot is pruned now");
+        assert_eq!(vault.trash_size().0, 1);
     }
 }
 
@@ -3592,6 +4187,47 @@ mod atomic_write_tests {
         let again = v.create_note_in("Atomic", "notes").unwrap();
         assert_eq!(again.file_name().unwrap(), "Atomic 2.md");
         assert!(temp_files(dir).is_empty(), "{:?}", temp_files(dir));
+    }
+
+    #[test]
+    fn concurrent_note_and_board_creates_never_overwrite_each_other() {
+        let tmp = TempVault::new(&[]);
+        let vault = std::sync::Arc::new(tmp.load());
+        let threads = 8;
+        let created: Vec<(PathBuf, PathBuf)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let vault = std::sync::Arc::clone(&vault);
+                    scope.spawn(move || {
+                        let note = vault.create_note_in("Race", "").unwrap();
+                        let board = vault.create_board_in("Race", "").unwrap();
+                        (note, board)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("create thread"))
+                .collect()
+        });
+        let mut notes: Vec<String> = created
+            .iter()
+            .map(|(note, _)| note.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let mut boards: Vec<String> = created
+            .iter()
+            .map(|(_, board)| board.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        notes.sort();
+        notes.dedup();
+        boards.sort();
+        boards.dedup();
+        assert_eq!(notes.len(), threads, "note names are unique: {notes:?}");
+        assert_eq!(boards.len(), threads, "board names are unique: {boards:?}");
+        for (note, board) in &created {
+            assert!(note.is_file() && !fs::read_to_string(note).unwrap().is_empty());
+            assert!(crate::Board::from_json(&fs::read_to_string(board).unwrap()).is_ok());
+        }
     }
 
     #[test]

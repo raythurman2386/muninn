@@ -51,16 +51,63 @@ pub(crate) const RECOVERY_MAX_AGE: f64 = 2.0;
 
 /// A file's `(modified, length)`, or `None` when it cannot be read.
 ///
-/// native: no filesystem entries in a browser build yet.
-#[cfg(feature = "native")]
+/// The path's owning [`VaultStore`] answers when one is registered, so a
+/// logical store's per-write stamp is the identity a document watcher sees.
+/// Only an unregistered path falls back to the native filesystem; a browser
+/// build has no filesystem fallback.
 pub(crate) fn file_state(path: &Path) -> Option<FileState> {
+    if let Some(store) = store_for(path) {
+        let meta = store.metadata(path).ok()?;
+        return Some((meta.modified, meta.len));
+    }
+    file_state_from_disk(path)
+}
+
+#[cfg(feature = "native")]
+fn file_state_from_disk(path: &Path) -> Option<FileState> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok(), meta.len()))
 }
 
 #[cfg(not(feature = "native"))]
-pub(crate) fn file_state(_path: &Path) -> Option<FileState> {
+fn file_state_from_disk(_path: &Path) -> Option<FileState> {
     None
+}
+
+/// Whether `path` exists, asking the store that owns it first.
+pub(crate) fn path_exists(path: &Path) -> bool {
+    if let Some(store) = store_for(path) {
+        return store.exists(path);
+    }
+    path_exists_on_disk(path)
+}
+
+#[cfg(feature = "native")]
+fn path_exists_on_disk(path: &Path) -> bool {
+    path.exists()
+}
+
+#[cfg(not(feature = "native"))]
+fn path_exists_on_disk(_path: &Path) -> bool {
+    false
+}
+
+/// Whether `path` is a directory, asking the store that owns it first.
+pub(crate) fn path_is_dir(path: &Path) -> bool {
+    if let Some(store) = store_for(path) {
+        return store.is_dir(path);
+    }
+    path_is_dir_on_disk(path)
+}
+
+#[cfg(feature = "native")]
+fn path_is_dir_on_disk(path: &Path) -> bool {
+    path.is_dir()
+}
+
+#[cfg(not(feature = "native"))]
+fn path_is_dir_on_disk(_path: &Path) -> bool {
+    false
 }
 
 /// Read a document file's text. Shared flows (a board's reload, a kanban's
@@ -140,16 +187,25 @@ pub(crate) fn inside_vault(root: &Path, path: &Path) -> bool {
     if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return false;
     }
+    // A logical store has no host paths or symlinks below its root, so the
+    // lexical check above is the whole containment rule for it.
+    if store_for(path).is_some_and(|store| !store.capabilities().local_path) {
+        return true;
+    }
     // A browser has no symlinks to follow, so the lexical check above is the
     // whole containment rule there.
     #[cfg(feature = "native")]
     {
-        let Ok(base) = std::fs::canonicalize(root) else {
+        let canonicalize = |probe: &Path| match store_for(probe) {
+            Some(store) => store.canonicalize(probe),
+            None => std::fs::canonicalize(probe),
+        };
+        let Ok(base) = canonicalize(root) else {
             return false;
         };
         let mut probe = path.to_path_buf();
         loop {
-            if let Ok(real) = std::fs::canonicalize(&probe) {
+            if let Ok(real) = canonicalize(&probe) {
                 return real.starts_with(&base);
             }
             if !probe.pop() {
@@ -275,7 +331,20 @@ impl<K: PartialEq> Rest<K> {
 /// Save copy's file: `Name (conflict STAMP).ext` beside `path`, or at the
 /// vault `root` when that folder is gone or outside it, with ` 2`, ` 3`…
 /// after the stamp until the name is free.
+#[cfg(test)]
 pub(crate) fn copy_path(root: &Path, path: &Path, stamp: &str) -> PathBuf {
+    let (stem, ext) = copy_stem_ext(path);
+    let folder = copy_folder(root, path);
+    let mut copy = folder.join(copy_name(&stem, stamp, &ext, 1));
+    let mut n = 2;
+    while path_exists(&copy) {
+        copy = folder.join(copy_name(&stem, stamp, &ext, n));
+        n += 1;
+    }
+    copy
+}
+
+fn copy_stem_ext(path: &Path) -> (String, String) {
     let stem = path.file_stem().map_or_else(
         || "Untitled".to_owned(),
         |s| s.to_string_lossy().into_owned(),
@@ -284,22 +353,47 @@ pub(crate) fn copy_path(root: &Path, path: &Path, stamp: &str) -> PathBuf {
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    #[cfg(feature = "native")]
-    let folder = path
-        .parent()
-        .filter(|p| p.is_dir() && inside_vault(root, p))
-        .map_or_else(|| root.to_path_buf(), PathBuf::from);
-    // No directory metadata in a browser: a conflict copy belongs at the
-    // vault root until the web sink learns to place siblings (slice 5).
-    #[cfg(not(feature = "native"))]
-    let folder = root.to_path_buf();
-    let mut copy = folder.join(format!("{stem} (conflict {stamp}){ext}"));
-    let mut n = 2;
-    while copy.exists() {
-        copy = folder.join(format!("{stem} (conflict {stamp} {n}){ext}"));
-        n += 1;
+    (stem, ext)
+}
+
+fn copy_folder(root: &Path, path: &Path) -> PathBuf {
+    path.parent()
+        .filter(|p| path_is_dir(p) && inside_vault(root, p))
+        .map_or_else(|| root.to_path_buf(), PathBuf::from)
+}
+
+fn copy_name(stem: &str, stamp: &str, ext: &str, n: usize) -> String {
+    if n <= 1 {
+        format!("{stem} (conflict {stamp}){ext}")
+    } else {
+        format!("{stem} (conflict {stamp} {n}){ext}")
     }
-    copy
+}
+
+/// Write `bytes` to a fresh conflict copy beside `path` (or at `root`) through
+/// `store`, using its exclusive create so an existing file — including one a
+/// racing writer adds after the name was chosen — is never replaced. If the
+/// chosen name is taken, the next numbered name is tried.
+pub(crate) fn save_new_copy(
+    store: &dyn VaultStore,
+    root: &Path,
+    path: &Path,
+    stamp: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    let (stem, ext) = copy_stem_ext(path);
+    let folder = copy_folder(root, path);
+    let mut n = 1usize;
+    loop {
+        let copy = folder.join(copy_name(&stem, stamp, &ext, n));
+        match store.create_new(&copy, bytes) {
+            Ok(()) => return Ok(copy),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                n = n.saturating_add(1);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// The close and quit rule: nothing is lost when the edits were `saved`, or
@@ -459,6 +553,57 @@ mod tests {
     }
 
     #[test]
+    fn a_store_backed_path_reads_metadata_and_containment_from_the_store() {
+        let root = PathBuf::from(format!("/muninn-doc-sync-meta-{}", std::process::id()));
+        let store = muninn_core::MemoryStore::new(root.clone());
+        store.put_file("Work/Board.excalidraw", b"{}");
+        let store: Arc<dyn VaultStore> = Arc::new(store);
+        register_store(&store);
+
+        let file = root.join("Work/Board.excalidraw");
+        assert_eq!(
+            file_state(&file).map(|(_, len)| len),
+            Some(2),
+            "the store's metadata answers the document state"
+        );
+        assert!(path_exists(&file));
+        assert!(path_is_dir(&root.join("Work")));
+        assert!(!path_exists(&root.join("Missing.excalidraw")));
+        assert!(
+            inside_vault(&root, &file),
+            "a logical store needs no host folder for containment"
+        );
+        assert!(!inside_vault(
+            &root,
+            &root.join("Work/../elsewhere.excalidraw")
+        ));
+    }
+
+    #[test]
+    fn conflict_copies_choose_and_create_through_the_store_without_overwriting() {
+        let root = PathBuf::from(format!("/muninn-doc-sync-copy-{}", std::process::id()));
+        let store = muninn_core::MemoryStore::new(root.clone());
+        store.put_file("Work/Board.md", b"board");
+        let store: Arc<dyn VaultStore> = Arc::new(store);
+        register_store(&store);
+
+        let file = root.join("Work/Board.md");
+        let first = save_new_copy(&*store, &root, &file, "20261112-120000", b"first")
+            .expect("first conflict copy");
+        assert_eq!(first, root.join("Work/Board (conflict 20261112-120000).md"));
+        assert_eq!(store.read_to_string(&first).unwrap(), "first");
+
+        let second = save_new_copy(&*store, &root, &file, "20261112-120000", b"second")
+            .expect("second conflict copy");
+        assert_eq!(
+            second,
+            root.join("Work/Board (conflict 20261112-120000 2).md")
+        );
+        assert_eq!(store.read_to_string(&first).unwrap(), "first");
+        assert_eq!(store.read_to_string(&second).unwrap(), "second");
+    }
+
+    #[test]
     fn plain_paths_inside_pass_and_dot_dot_or_absolute_fail() {
         let root = temp("plain");
         assert!(inside_vault(&root, &root.join("a/b.excalidraw")));
@@ -517,6 +662,32 @@ mod tests {
         );
         let gone = copy_path(&root, &root.join("Gone/Plan.excalidraw"), "s");
         assert_eq!(gone, root.join("Plan (conflict s).excalidraw"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_at_the_conflict_name_is_skipped_not_overwritten() {
+        let root = temp("dangling-copy");
+        std::fs::create_dir_all(root.join("Work")).unwrap();
+        let file = root.join("Work/Board.md");
+        std::fs::write(&file, "board").unwrap();
+        let link = root.join("Work/Board (conflict 20261112-120000).md");
+        std::os::unix::fs::symlink(root.join("missing-target.md"), &link).unwrap();
+        let store = muninn_core::FsStore::new(&root);
+        let copy = save_new_copy(&store, &root, &file, "20261112-120000", b"copy")
+            .expect("next numbered copy");
+        assert_eq!(
+            copy,
+            root.join("Work/Board (conflict 20261112-120000 2).md")
+        );
+        assert_eq!(std::fs::read(&copy).unwrap(), b"copy");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

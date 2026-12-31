@@ -223,6 +223,21 @@ pub trait VaultStore: Send + Sync {
     /// Replace `path` with `bytes` atomically.
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
 
+    /// Create `path` with `bytes`, failing with
+    /// [`io::ErrorKind::AlreadyExists`] when anything already names `path`.
+    ///
+    /// Unlike [`write_atomic`](VaultStore::write_atomic), this is an exclusive
+    /// create: a racing writer can never have its file replaced. The native
+    /// and memory stores implement it atomically (a complete file appears or
+    /// nothing does); other stores inherit a best-effort check-then-write
+    /// fallback so adding the method does not force every backend to change.
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.symlink_metadata(path).is_ok() {
+            return Err(already_exists(path));
+        }
+        self.write_atomic(path, bytes)
+    }
+
     /// Move `from` to `to`, replacing an existing file at `to` (POSIX rename).
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
@@ -258,6 +273,24 @@ pub trait VaultStore: Send + Sync {
 
     /// The store's canonical spelling of `path`. Errors when it does not exist.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+
+    /// The store's identity key for a vault path. Two paths that address one
+    /// entry must return the same key (for example two case spellings on a
+    /// case-insensitive store); distinct entries on a case-sensitive store
+    /// stay distinct. The default resolves an existing entry through
+    /// [`canonicalize`](VaultStore::canonicalize) and otherwise keeps the
+    /// vault-relative spelling with `/` separators.
+    fn path_identity(&self, path: &Path) -> String {
+        if let Ok(real) = self.canonicalize(path)
+            && let Ok(rel) = real.strip_prefix(self.root())
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        path.strip_prefix(self.root())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
 
     /// Whether `path` exists (following symbolic links).
     fn exists(&self, path: &Path) -> bool {
@@ -347,6 +380,70 @@ impl VaultStore for FsStore {
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         atomic_write(path, bytes)
+    }
+
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        // Write the complete bytes into a hidden sibling first, then hard-link
+        // the temp into the final name. `link(2)` is atomic and refuses an
+        // existing destination, so the final name never holds a partial file
+        // and never replaces a racing writer's file. Removing the temp leaves
+        // the new file with one link.
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(
+            ".muninn-create-{}-{counter}.tmp",
+            std::process::id()
+        ));
+        let result = (|| -> io::Result<()> {
+            {
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)?;
+                file.write_all(bytes)?;
+                file.flush()?;
+                file.sync_all()?;
+            }
+            match fs::hard_link(&temp, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&temp);
+                    sync_parent(dir);
+                    Ok(())
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+                Err(_) => {
+                    // Some filesystems (FAT/exFAT, some network shares) have
+                    // no hard links or no-replace publish. Fall back to an
+                    // exclusive create of the final name: it still refuses to
+                    // replace anything, but on these filesystems the final
+                    // name is visible while the bytes are written (a crash can
+                    // leave a partial new file). Removing the temp above is
+                    // skipped only here; that exposure is documented in
+                    // docs/compatibility.md.
+                    let mut file = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(path)?;
+                    let written = (|| -> io::Result<()> {
+                        file.write_all(bytes)?;
+                        file.flush()?;
+                        file.sync_all()
+                    })();
+                    if written.is_err() {
+                        let _ = fs::remove_file(path);
+                    }
+                    let _ = fs::remove_file(&temp);
+                    written?;
+                    sync_parent(dir);
+                    Ok(())
+                }
+            }
+        })();
+        if result.is_err() {
+            // Best-effort cleanup: report the original error, as atomic_write does.
+            let _ = fs::remove_file(&temp);
+        }
+        result
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -446,6 +543,99 @@ impl VaultStore for FsStore {
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         fs::canonicalize(path)
     }
+
+    fn path_identity(&self, path: &Path) -> String {
+        if let Ok(real) = self.canonicalize(path)
+            && let Ok(rel) = real.strip_prefix(self.root())
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        let rel = path
+            .strip_prefix(self.root())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if volume_is_case_insensitive(self.root()) {
+            rel.to_lowercase()
+        } else {
+            rel
+        }
+    }
+}
+
+fn toggle_ascii_case(name: &str) -> Option<String> {
+    let mut toggled = String::with_capacity(name.len());
+    let mut changed = false;
+    for c in name.chars() {
+        if c.is_ascii_lowercase() {
+            toggled.push(c.to_ascii_uppercase());
+            changed = true;
+        } else if c.is_ascii_uppercase() {
+            toggled.push(c.to_ascii_lowercase());
+            changed = true;
+        } else {
+            toggled.push(c);
+        }
+    }
+    changed.then_some(toggled)
+}
+
+/// Whether the filesystem serving `path` folds ASCII case. Prefer an existing
+/// entry *inside* the vault by canonicalizing a case-toggled sibling name
+/// without writing. An empty vault has no child to probe, so walk up its own
+/// existing path and probe the nearest case-bearing component instead.
+fn volume_is_case_insensitive(path: &Path) -> bool {
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !(kind.is_file() || kind.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(toggled) = toggle_ascii_case(name) else {
+                continue;
+            };
+            let original = path.join(name);
+            let Ok(real) = fs::canonicalize(&original) else {
+                continue;
+            };
+            return fs::canonicalize(path.join(toggled)).is_ok_and(|other| other == real);
+        }
+    }
+    probe_path_case_insensitive(path).unwrap_or(false)
+}
+
+/// Probe case folding without writing by canonicalizing a case-toggled
+/// spelling of `path` or one of its existing parents. `None` means no
+/// case-bearing component was available to probe; callers keep distinct
+/// lexical identities rather than merge paths on an unknown volume.
+fn probe_path_case_insensitive(path: &Path) -> Option<bool> {
+    let canonical = fs::canonicalize(path).ok()?;
+    for ancestor in canonical.ancestors() {
+        let Some(name) = ancestor.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(toggled) = toggle_ascii_case(name) else {
+            continue;
+        };
+        let Some(parent) = ancestor.parent() else {
+            continue;
+        };
+        match fs::canonicalize(parent.join(toggled)) {
+            Ok(other) => {
+                let original = fs::canonicalize(ancestor).ok()?;
+                return Some(original == other);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
+            Err(_) => continue,
+        }
+    }
+    None
 }
 
 /// The number of names a file has, where the platform can tell.
@@ -738,6 +928,28 @@ impl VaultStore for MemoryStore {
         Ok(())
     }
 
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let rel = self.rel_of(path)?;
+        let key = rel.to_lowercase();
+        let mut entries = self.entries();
+        if entries.files.contains_key(&key) || entries.dirs.contains_key(&key) {
+            return Err(already_exists(path));
+        }
+        let Some(display) = entries.existing_parent_display(&rel) else {
+            return Err(not_found(path));
+        };
+        let stamp = self.next_stamp();
+        entries.files.insert(
+            key,
+            MemoryFile {
+                rel: display,
+                bytes: bytes.to_vec(),
+                stamp,
+            },
+        );
+        Ok(())
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let from_rel = self.rel_of(from)?;
         let to_rel = self.rel_of(to)?;
@@ -1014,6 +1226,18 @@ impl VaultStore for MemoryStore {
         }
         Err(not_found(path))
     }
+
+    fn path_identity(&self, path: &Path) -> String {
+        self.rel_of(path)
+            .map(|rel| rel.to_lowercase())
+            .unwrap_or_else(|_| {
+                path.strip_prefix(&self.root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase()
+            })
+    }
 }
 
 /// Split a `/`-separated relative path into `(parent, name)`; the parent of a
@@ -1180,6 +1404,60 @@ mod tests {
             .into_iter()
             .map(|entry| entry.name.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn create_new_refuses_to_replace_an_existing_file_in_memory_and_on_disk() {
+        let memory = store();
+        let path = memory.root().join("New.md");
+        memory.create_new(&path, b"first").unwrap();
+        let error = memory.create_new(&path, b"second").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(memory.read_to_string(&path).unwrap(), "first");
+
+        let tmp = crate::testing::TempVault::new(&[]);
+        let disk = FsStore::new(tmp.path().to_path_buf());
+        let disk_path = disk.root().join("New.md");
+        disk.create_new(&disk_path, b"first").unwrap();
+        let error = disk.create_new(&disk_path, b"second").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(disk.read_to_string(&disk_path).unwrap(), "first");
+        let names: Vec<String> = disk
+            .read_dir(disk.root())
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["New.md"], "no create temp left behind: {names:?}");
+    }
+
+    #[test]
+    fn create_new_accepts_a_long_destination_name() {
+        let tmp = crate::testing::TempVault::new(&[]);
+        let disk = FsStore::new(tmp.path().to_path_buf());
+        let name = format!("{}.md", "n".repeat(240));
+        let path = disk.root().join(&name);
+        disk.create_new(&path, b"long").unwrap();
+        assert_eq!(disk.read_to_string(&path).unwrap(), "long");
+    }
+
+    #[test]
+    fn fs_store_missing_identities_follow_the_volume_case_rules() {
+        let tmp = crate::testing::TempVault::new(&[]);
+        let disk = FsStore::new(tmp.path().to_path_buf());
+        // Detect the volume through a probe, then remove it so the vault is
+        // empty again: missing paths must still follow the volume's case rules.
+        let probe = tmp.path().join("Probe.md");
+        fs::write(&probe, b"x").unwrap();
+        let insensitive = fs::metadata(tmp.path().join("PROBE.md")).is_ok();
+        fs::remove_file(&probe).unwrap();
+        let upper = disk.path_identity(&tmp.path().join("Foo.md"));
+        let lower = disk.path_identity(&tmp.path().join("foo.md"));
+        if insensitive {
+            assert_eq!(upper, lower, "case-insensitive volume shares identity");
+        } else {
+            assert_ne!(upper, lower, "case-sensitive volume keeps them distinct");
+        }
     }
 
     #[test]

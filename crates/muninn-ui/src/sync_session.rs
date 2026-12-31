@@ -9,6 +9,8 @@
 //! the Android host's `android-sync` feature. A browser build links neither and
 //! keeps its own wire-request builder in `muninn-web`.
 
+use std::collections::BTreeSet;
+
 use muninn_i18n::{
     Key as TextKey, sync_authentication_needed, sync_credentials_unavailable, sync_dirty_buffer,
     sync_file_error, sync_limit_exceeded, sync_listing_incomplete, sync_local_changed,
@@ -21,6 +23,7 @@ use muninn_sync::{
     RunRequest, TailnetRole, TailnetScope,
 };
 
+use crate::State;
 use crate::settings::{Settings, VaultSyncBinding};
 
 /// This vault's saved binding, optionally narrowed to one provider.
@@ -48,6 +51,59 @@ pub(crate) fn current_binding_mut<'a>(
         .vaults
         .iter_mut()
         .find(|binding| binding.identity == key && provider.is_none_or(|p| binding.provider == p))
+}
+
+/// Vault-relative paths of open buffers that hold unsaved changes or a
+/// conflict. A sync apply must never overwrite them; `sync_now` refuses to
+/// start while any is present, so this set is normally empty, but carrying it
+/// on [`RunRequest::protected`] keeps the protection explicit for every host
+/// that builds a run.
+pub(crate) fn protected_paths(state: &State) -> BTreeSet<RelativePath> {
+    fn add_path(
+        paths: &mut BTreeSet<RelativePath>,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) {
+        if let Some(rel) =
+            muninn_core::rel_path(path, root).and_then(|rel| RelativePath::parse(&rel).ok())
+        {
+            paths.insert(rel);
+        }
+    }
+
+    let mut paths = BTreeSet::new();
+    if let Some(note) = state
+        .conflict
+        .as_ref()
+        .and_then(|conflict| state.vault.notes.get(conflict.note_id))
+    {
+        add_path(&mut paths, &state.vault.root, &note.path);
+    }
+    if state.dirty()
+        && let Some(path) = &state.selected_path
+    {
+        add_path(&mut paths, &state.vault.root, path);
+    }
+    if state.board_dirty()
+        && let Some(open) = &state.board_open
+    {
+        add_path(&mut paths, &state.vault.root, &open.path);
+    }
+    if state.kanban_dirty()
+        && let Some(rel) = state.kanban.as_ref().map(|shown| shown.rel.as_str())
+        && let Ok(path) = RelativePath::parse(rel)
+    {
+        paths.insert(path);
+    }
+    // C-01: a dirty/conflicted draft parked by the Kanban navigation exception
+    // belongs to a note that is no longer selected, but sync must still never
+    // overwrite it.
+    for rel in state.parked_draft_rels() {
+        if let Ok(path) = RelativePath::parse(&rel) {
+            paths.insert(path);
+        }
+    }
+    paths
 }
 
 /// Build the one run a binding describes.
@@ -175,4 +231,56 @@ pub(crate) fn conflicts_status(conflicts: &[Conflict]) -> String {
         .map(|conflict| conflict.path.as_str())
         .collect();
     muninn_i18n::sync_conflicts(conflicts.len(), &names.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{remove_temp, temp_state};
+
+    #[test]
+    fn protected_paths_lists_dirty_open_buffers() {
+        let (mut state, root) = temp_state("protected");
+        assert!(protected_paths(&state).is_empty());
+        let id = state.vault.resolve("Note").expect("Note");
+        state.load_note(id, false);
+        state.editor.replace_text("edited");
+        assert!(state.dirty());
+        assert!(protected_paths(&state).contains(&RelativePath::parse("Note.md").unwrap()));
+        let saved = state.saved.clone();
+        state.editor.replace_text(saved);
+        assert!(protected_paths(&state).is_empty());
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn protected_paths_lists_parked_drafts() {
+        let (mut state, root) = temp_state("protected-parked");
+        std::fs::write(
+            root.join("Board.md"),
+            include_str!("../../muninn-core/tests/fixtures/kanban/edit-board.md"),
+        )
+        .unwrap();
+        state.reload(None);
+        let board = state.vault.resolve("Board").expect("Board");
+        let note = state.vault.resolve("Note").expect("Note");
+        state.open_kanban(board);
+        state.load_note(note, false);
+        state.editor.replace_text("unsaved draft");
+        state.conflict = Some(crate::ConflictState {
+            note_id: note,
+            expected: state.expected_disk,
+            observed: None,
+            reason: crate::ConflictReason::Modified,
+        });
+        state.load_note(board, false);
+        assert!(state.has_parked_drafts());
+        assert_eq!(state.parked_draft_rels(), vec!["Note.md".to_owned()]);
+        assert!(!state.dirty(), "the parked draft is not the active buffer");
+        assert!(
+            protected_paths(&state).contains(&RelativePath::parse("Note.md").unwrap()),
+            "parked drafts are protected from sync apply"
+        );
+        remove_temp(&root);
+    }
 }

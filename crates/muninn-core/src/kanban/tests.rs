@@ -1676,6 +1676,28 @@ fn new_kanban_is_refused_in_a_folder_that_links_out_of_the_vault() {
 }
 
 #[test]
+fn new_kanban_and_convert_use_the_vault_store_not_std_fs() {
+    let (store, vault) = crate::testing::memory_vault("/mem-kanban", &[("Blank.md", b" \n\t\n")]);
+    let path = vault.create_kanban_in("Plans").unwrap();
+    assert_eq!(path, PathBuf::from("/mem-kanban/Plans/Untitled Kanban.md"));
+    assert_eq!(
+        crate::VaultStore::read_to_string(&*store, &path).unwrap(),
+        read_fixture("new-kanban.md")
+    );
+
+    let trait_store: std::sync::Arc<dyn crate::VaultStore> = store.clone();
+    let mut vault = Vault::open(trait_store).unwrap();
+    let blank = vault.resolve("Blank").unwrap();
+    vault.convert_to_kanban(blank).unwrap();
+    assert!(vault.notes[blank].is_kanban());
+    let blank_path = crate::VaultStore::root(&*store).join("Blank.md");
+    assert_eq!(
+        crate::VaultStore::read_to_string(&*store, &blank_path).unwrap(),
+        read_fixture("new-kanban.md")
+    );
+}
+
+#[test]
 fn the_index_follows_a_new_kanban_and_a_convert() {
     let dir = TempVault::new(&[("Blank.md", " \n\t\n"), ("Plain.md", "# Plain\n")]);
     let vault = Vault::load(dir.path()).unwrap();

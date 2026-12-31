@@ -416,14 +416,23 @@ impl State {
     pub fn save_board(&mut self) -> bool {
         // Slice 6: text being typed is part of what is saved (quit, switch).
         self.commit_board_text();
-        let root = self.vault.root.clone();
-        let store = self.vault.store();
-        let Some(open) = &mut self.board_open else {
+        let Some(open) = &self.board_open else {
             return true;
         };
         if open.status != BoardStatus::Unsaved && !matches!(open.status, BoardStatus::Failed(_)) {
             return true;
         }
+        // Never write across a sync batch: the run may be applying files.
+        // A clean board still reports success above so quit/close does not
+        // mistake the refusal for an unsaved-document failure.
+        if self.sync_is_running() {
+            return false;
+        }
+        let root = self.vault.root.clone();
+        let store = self.vault.store();
+        let Some(open) = &mut self.board_open else {
+            return true;
+        };
         let result = write_board(open, &root, &*store);
         let saved = result.is_ok();
         open.status = match result {

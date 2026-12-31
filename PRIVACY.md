@@ -8,7 +8,7 @@ Muninn is a local-first notes app made by Raymond Thurman, doing business as Rav
 
 We do not host your notes on a Muninn server.
 
-On a computer, Muninn stores your notes as Markdown files in a folder you choose. You can read them with any editor, copy them, or keep them in version control.
+On a computer, Muninn stores your notes as Markdown files in a folder you choose. You can read them with any editor, copy them, or keep them in version control. Muninn also keeps local version-history snapshots and recovery copies in its app state directory (never in the vault); deleting that directory drops them, and locking a note removes its plaintext local history.
 
 On Android, notes live in the app's private storage on your phone by default. They are not a folder you can browse in the Files app. Uninstalling Muninn deletes that on-device vault. Android Auto Backup is off, so the system does not upload your notes. You can instead choose a folder of your own, described next.
 

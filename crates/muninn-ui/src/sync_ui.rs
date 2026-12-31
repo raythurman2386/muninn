@@ -902,7 +902,12 @@ impl State {
     }
 
     pub fn sync_now(&mut self) {
-        if self.dirty() || self.conflict.is_some() {
+        if self.dirty()
+            || self.conflict.is_some()
+            || self.board_dirty()
+            || self.kanban_dirty()
+            || self.has_parked_drafts()
+        {
             self.sync_ui.status = t(TextKey::SyncStatusSaveBeforeSync).to_owned();
             return;
         }
@@ -926,7 +931,7 @@ impl State {
             self.sync_ui.status = reason.clone();
             return;
         }
-        let request = match run_request(
+        let mut request = match run_request(
             &binding,
             self.vault.root.clone(),
             self.state_home.join("sync"),
@@ -937,6 +942,7 @@ impl State {
                 return;
             }
         };
+        request.protected = crate::sync_session::protected_paths(self);
         let (tx, rx) = mpsc::channel();
         self.sync_ui.inbox = Some(rx);
         self.sync_ui.phase = SyncPhase::Running;
@@ -1042,28 +1048,10 @@ impl State {
                 exclusions,
                 conflict_copies,
             }) => {
-                if let Some(binding) = self.current_binding_mut() {
-                    binding.last_head = head.clone();
-                    binding.last_success_unix_ms = Some(
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|duration| duration.as_millis() as u64)
-                            .unwrap_or(0),
-                    );
-                }
-                self.save_settings();
+                self.record_sync_success(&head);
                 self.sync_ui.status =
                     crate::sync_session::succeeded_status(&head, &exclusions, &conflict_copies);
-                if self.dirty() {
-                    self.sync_ui.status.push(' ');
-                    self.sync_ui
-                        .status
-                        .push_str(t(TextKey::SyncStatusNoteChangedWhileSyncing));
-                } else {
-                    let select = self.selected_path.clone();
-                    self.reload(select);
-                }
-                self.refresh_watch();
+                self.reindex_after_sync();
             }
             Ok(SyncReport::Conflicts { conflicts }) => {
                 // Not reached from the app (it keeps both by default), but
@@ -1072,6 +1060,44 @@ impl State {
             }
             Err(error) => self.sync_ui.status = error,
         }
+    }
+
+    fn record_sync_success(&mut self, head: &str) {
+        if let Some(binding) = self.current_binding_mut() {
+            binding.last_head = head.to_owned();
+            binding.last_success_unix_ms = Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as u64)
+                    .unwrap_or(0),
+            );
+        }
+        self.save_settings();
+    }
+
+    fn reindex_after_sync(&mut self) {
+        if self.dirty() || self.conflict.is_some() {
+            // The editor still holds unsaved text (or a conflict owns the next
+            // action). Do not reopen the vault or refresh the watcher baseline:
+            // leaving the baseline alone lets the watcher pick up downloaded
+            // changes once the buffer is clean, instead of hiding them.
+            self.note_changed_while_syncing();
+        } else if self.board_dirty() || self.kanban_dirty() {
+            // Refreshing the note index from disk catches up downloaded notes
+            // without replacing unsaved board or Kanban edits.
+            crate::web_sync::reindex_or_reload(self, true);
+            self.refresh_clean_selected_note();
+            self.note_changed_while_syncing();
+        } else {
+            crate::web_sync::reindex_or_reload(self, false);
+        }
+    }
+
+    fn note_changed_while_syncing(&mut self) {
+        self.sync_ui.status.push(' ');
+        self.sync_ui
+            .status
+            .push_str(t(TextKey::SyncStatusNoteChangedWhileSyncing));
     }
 
     fn current_binding(&self) -> Option<&VaultSyncBinding> {
@@ -1150,6 +1176,20 @@ mod tests {
         Key as TextKey, connected_as, last_sync, sign_in_failed, t, tailnet_hosting,
     };
     use std::fs;
+
+    #[test]
+    fn every_sync_surface_reports_when_a_run_is_in_flight() {
+        let (mut state, root) = temp_state("running-guard");
+        assert!(!state.sync_is_running());
+        state.sync_ui.phase = super::SyncPhase::Running;
+        assert!(state.sync_is_running());
+        state.sync_ui.phase = super::SyncPhase::Idle;
+        state.web_sync.phase = crate::web_sync::WebSyncPhase::Running;
+        assert!(state.sync_is_running());
+        state.web_sync.phase = crate::web_sync::WebSyncPhase::Idle;
+        assert!(!state.sync_is_running());
+        remove_temp(&root);
+    }
 
     /// A worker that panics or is killed closes its channel without a
     /// `Finished` message. `poll_sync` must leave the phase Idle (so Sync Now
@@ -2248,6 +2288,152 @@ mod tests {
         }));
         assert_eq!(state.sync_ui.status, last_sync("abc123"));
         assert_eq!(state.sync_ui.status, "Last successful sync abc123.");
+        remove_temp(&root);
+    }
+
+    fn succeeded(head: &str) -> Result<muninn_sync::SyncReport, String> {
+        Ok(muninn_sync::SyncReport::Succeeded {
+            head: head.to_owned(),
+            exclusions: Vec::new(),
+            conflict_copies: Vec::new(),
+        })
+    }
+
+    fn show_dirty_kanban(state: &mut State, root: &std::path::Path) {
+        fs::write(
+            root.join("Board.md"),
+            include_str!("../../muninn-core/tests/fixtures/kanban/edit-board.md"),
+        )
+        .unwrap();
+        state.reload(None);
+        let board = state.vault.resolve("Board").expect("Board");
+        state.open_kanban(board);
+        state.toggle_card_done(1, 0);
+        assert!(state.kanban_dirty());
+    }
+
+    #[test]
+    fn sync_now_refuses_while_a_parked_draft_exists() {
+        let (mut state, root) = temp_state("parked-sync");
+        show_dirty_kanban(&mut state, &root);
+        state.undo_kanban();
+        assert!(!state.kanban_dirty());
+        let board = state.vault.resolve("Board").expect("Board");
+        let note = state.vault.resolve("Note").expect("Note");
+        state.load_note(note, false);
+        state.editor.replace_text("unsaved draft");
+        state.conflict = Some(crate::ConflictState {
+            note_id: note,
+            expected: state.expected_disk,
+            observed: None,
+            reason: crate::ConflictReason::Modified,
+        });
+        state.load_note(board, false);
+        assert!(state.has_parked_drafts());
+        state.sync_now();
+        assert_eq!(state.sync_ui.status, t(TextKey::SyncStatusSaveBeforeSync));
+        assert!(!state.sync_busy(), "no run was started");
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn sync_finish_with_a_dirty_kanban_installs_downloaded_notes() {
+        let (mut state, root) = temp_state("finish-kanban");
+        show_dirty_kanban(&mut state, &root);
+        let edited = state
+            .kanban
+            .as_ref()
+            .and_then(|shown| shown.board.as_ref())
+            .map(|board| board.source().to_owned())
+            .expect("kanban source");
+        fs::write(root.join("Note.md"), "# Downloaded\n").unwrap();
+        state.finish_sync(succeeded("abc123"));
+        assert!(state.kanban_dirty(), "unsaved Kanban edits are kept");
+        assert_eq!(
+            state
+                .kanban
+                .as_ref()
+                .and_then(|shown| shown.board.as_ref())
+                .map(|board| board.source()),
+            Some(edited.as_str())
+        );
+        let note = state.vault.resolve("Note").expect("Note still indexed");
+        assert_eq!(
+            state.vault.notes[note].readable_source(),
+            Some("# Downloaded\n"),
+            "the downloaded note is in the refreshed index"
+        );
+        assert!(
+            state
+                .sync_ui
+                .status
+                .contains(t(TextKey::SyncStatusNoteChangedWhileSyncing))
+        );
+
+        state.load_note(note, false);
+        assert_eq!(
+            state.editor.text, "# Downloaded\n",
+            "opening the note shows the downloaded text"
+        );
+        state.editor.replace_text("# Downloaded\n\nedited\n");
+        assert!(state.save_now());
+        assert_eq!(
+            fs::read_to_string(root.join("Note.md")).unwrap(),
+            "# Downloaded\n\nedited\n",
+            "saving keeps the downloaded text plus the edit"
+        );
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn sync_finish_refreshes_a_clean_selected_note_when_kanban_is_dirty() {
+        let (mut state, root) = temp_state("finish-selected");
+        fs::write(
+            root.join("Board.md"),
+            include_str!("../../muninn-core/tests/fixtures/kanban/edit-board.md"),
+        )
+        .unwrap();
+        state.reload(None);
+        let board = state.vault.resolve("Board").expect("Board");
+        let note = state.vault.resolve("Note").expect("Note");
+        state.open_kanban(board);
+        state.load_note(note, false);
+        state.toggle_card_done(1, 0);
+        assert!(state.kanban_dirty());
+        let note_id = state.selected.expect("Note selected");
+        assert_eq!(note_id, note);
+        fs::write(root.join("Note.md"), "# Downloaded selected\n").unwrap();
+
+        state.finish_sync(succeeded("abc123"));
+        assert!(state.kanban_dirty(), "unsaved Kanban edits survive");
+        assert_eq!(state.editor.text, "# Downloaded selected\n");
+        assert_eq!(state.saved, "# Downloaded selected\n");
+        assert!(!state.dirty(), "the refreshed buffer matches disk");
+        state
+            .editor
+            .replace_text("# Downloaded selected\n\nedited\n");
+        assert!(state.save_now());
+        assert_eq!(
+            fs::read_to_string(root.join("Note.md")).unwrap(),
+            "# Downloaded selected\n\nedited\n"
+        );
+        remove_temp(&root);
+    }
+
+    #[test]
+    fn sync_finish_keeps_the_watcher_baseline_while_the_editor_is_dirty() {
+        let (mut state, root) = temp_state("finish-dirty-editor");
+        state.editor.replace_text("keep my draft");
+        assert!(state.dirty());
+        let baseline = state.watched.clone();
+        fs::write(root.join("Downloaded.md"), "# Downloaded\n").unwrap();
+        state.finish_sync(succeeded("abc123"));
+        assert_eq!(state.editor.text, "keep my draft");
+        assert_eq!(
+            state.watched, baseline,
+            "the watcher baseline is not advanced over downloaded changes"
+        );
+        assert!(state.vault.resolve("Downloaded").is_none());
         remove_temp(&root);
     }
 

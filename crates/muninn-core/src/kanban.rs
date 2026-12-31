@@ -41,7 +41,6 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -448,10 +447,10 @@ impl Vault {
     /// path. The folder is resolved as for a new board (`..` and hidden parts
     /// dropped, a folder resolving outside the vault refused).
     ///
-    /// Each name is claimed with an exclusive create, so a file that exists,
-    /// or appears while this runs, is never overwritten. The claimed file is
-    /// then filled through the atomic writer; if that fails, the empty claim
-    /// is removed. The index is not updated here: the caller reloads it.
+    /// Each name is created exclusively through the vault's store, so a file
+    /// that exists, or appears while this runs, is never overwritten and the
+    /// complete content lands in one step. The index is not updated here: the
+    /// caller reloads it.
     pub fn create_kanban_in(&self, folder: &str) -> io::Result<PathBuf> {
         let dir = self.new_file_dir(folder)?;
         let mut n = 1;
@@ -462,14 +461,8 @@ impl Vault {
                 format!("{NEW_KANBAN_TITLE} {n}.md")
             };
             let path = dir.join(name);
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => {
-                    if let Err(e) = atomic_write(&path, NEW_KANBAN.as_bytes()) {
-                        let _ = fs::remove_file(&path);
-                        return Err(e);
-                    }
-                    return Ok(path);
-                }
+            match self.store.create_new(&path, NEW_KANBAN.as_bytes()) {
+                Ok(()) => return Ok(path),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
                 Err(e) => return Err(e),
             }
@@ -485,7 +478,8 @@ impl Vault {
             .notes
             .get(id)
             .ok_or_else(|| invalid_input("no such note"))?;
-        if !note.source.trim().is_empty() || !fs::read_to_string(&note.path)?.trim().is_empty() {
+        let on_disk = self.store.read_to_string(&note.path)?;
+        if !note.source.trim().is_empty() || !on_disk.trim().is_empty() {
             return Err(invalid_input("only an empty note can become a kanban"));
         }
         self.write_note(id, NEW_KANBAN)

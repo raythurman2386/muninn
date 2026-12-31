@@ -29,6 +29,19 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
                 state.close_palette();
             }
         }
+        Layer::Trash => {
+            state.trash_open = on;
+            if !on {
+                state.trash_entries.clear();
+            }
+        }
+        Layer::History => {
+            state.history_browser = on.then(|| muninn_ui::HistoryBrowser {
+                rel: "Alpha.md".to_owned(),
+                versions: Vec::new(),
+                selected: 0,
+            });
+        }
         Layer::SettingsLanguageSelect => {
             if on {
                 state.settings_open = true;
@@ -41,6 +54,13 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
         Layer::Settings => state.settings_open = on,
         Layer::Help => state.help = on,
         Layer::VaultIndex => state.vault_index_open = on,
+        Layer::PropertiesEdit => {
+            if on {
+                assert!(state.open_properties_edit(), "Alpha is a readable note");
+            } else {
+                state.cancel_properties_edit();
+            }
+        }
         // #134: the prompt is written directly, so setting the layer does not
         // run `begin_lock_note` (which dismisses the palette and the menu).
         Layer::NoteLock => {
@@ -192,12 +212,15 @@ fn set_layer(state: &mut State, layer: Layer, on: bool) {
     }
 }
 
-const ESCAPE_ORDER: [Layer; 27] = [
+const ESCAPE_ORDER: [Layer; 30] = [
     Layer::Palette,
+    Layer::Trash,
+    Layer::History,
     Layer::SettingsLanguageSelect,
     Layer::Settings,
     Layer::Help,
     Layer::VaultIndex,
+    Layer::PropertiesEdit,
     Layer::NoteLock,
     Layer::Complete,
     Layer::Find,

@@ -441,7 +441,12 @@ impl State {
 
     /// Start one manual Drive sync on a worker thread.
     pub fn android_sync_now(&mut self) {
-        if self.dirty() || self.conflict.is_some() {
+        if self.dirty()
+            || self.conflict.is_some()
+            || self.board_dirty()
+            || self.kanban_dirty()
+            || self.has_parked_drafts()
+        {
             self.android_sync.status = t(TextKey::SyncStatusSaveBeforeSync).to_owned();
             return;
         }
@@ -569,11 +574,12 @@ impl State {
         if let Some(reason) = &self.settings.sync.disabled_reason {
             return Err(reason.clone());
         }
-        let request = run_request(
+        let mut request = run_request(
             &binding,
             self.vault.root.clone(),
             self.state_home.join("sync"),
         )?;
+        request.protected = crate::sync_session::protected_paths(self);
         let key = CredentialKey {
             provider: request.provider,
             binding: request.binding.clone(),
@@ -1967,6 +1973,144 @@ mod tests {
             .status_text(),
             "Google sign-in was cancelled."
         );
+    }
+
+    #[test]
+    fn android_sync_refuses_parked_drafts_and_protects_them() {
+        let _guard = test_guard();
+        let (mut state, base) = state();
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        install_hooks(
+            Arc::clone(&credentials),
+            offline_transport(),
+            scripted_authorize(Arc::clone(&calls), 60 * 60 * 1000),
+        );
+        state.android_sync.drive_store.replace_text("Muninn");
+        state.connect_android_sync();
+        wait_idle(&mut state);
+
+        fs::write(state.vault.root.join("Note.md"), "# Note\n").unwrap();
+        fs::write(
+            state.vault.root.join("Board.md"),
+            include_str!("../../muninn-core/tests/fixtures/kanban/edit-board.md"),
+        )
+        .unwrap();
+        state.reload(None);
+        let board = state.vault.resolve("Board").expect("Board");
+        let note = state.vault.resolve("Note").expect("Note");
+        state.open_kanban(board);
+        state.load_note(note, false);
+        state.editor.replace_text("# Note draft\n");
+        state.conflict = Some(crate::ConflictState {
+            note_id: note,
+            expected: state.expected_disk,
+            observed: None,
+            reason: crate::ConflictReason::Modified,
+        });
+        state.load_note(board, false);
+        assert!(state.has_parked_drafts());
+        assert!(!state.dirty(), "the parked draft is not active");
+        state.android_sync_now();
+        assert_eq!(
+            state.android_sync_status(),
+            t(TextKey::SyncStatusSaveBeforeSync)
+        );
+        assert_eq!(state.android_sync.phase, AndroidSyncPhase::Idle);
+        let prepared = state.prepare_android_sync().expect("prepared");
+        assert!(
+            prepared
+                .request
+                .protected
+                .contains(&muninn_sync::RelativePath::parse("Note.md").unwrap()),
+            "the parked draft is protected"
+        );
+
+        uninstall_for_tests();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn android_sync_refuses_dirty_board_and_kanban_and_protects_open_buffers() {
+        let _guard = test_guard();
+        let (mut state, base) = state();
+        let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        install_hooks(
+            Arc::clone(&credentials),
+            offline_transport(),
+            scripted_authorize(Arc::clone(&calls), 60 * 60 * 1000),
+        );
+        state.android_sync.drive_store.replace_text("Muninn");
+        state.connect_android_sync();
+        wait_idle(&mut state);
+
+        // A dirty Kanban blocks Sync Now and is carried in `protected`.
+        fs::write(
+            state.vault.root.join("Board.md"),
+            include_str!("../../muninn-core/tests/fixtures/kanban/edit-board.md"),
+        )
+        .unwrap();
+        state.reload(None);
+        let board_id = state.vault.resolve("Board").expect("Board");
+        state.open_kanban(board_id);
+        state.toggle_card_done(1, 0);
+        assert!(state.kanban_dirty());
+        state.android_sync_now();
+        assert_eq!(
+            state.android_sync_status(),
+            t(TextKey::SyncStatusSaveBeforeSync)
+        );
+        assert_eq!(state.android_sync.phase, AndroidSyncPhase::Idle);
+        let prepared = state.prepare_android_sync().expect("prepared");
+        assert!(
+            prepared
+                .request
+                .protected
+                .contains(&muninn_sync::RelativePath::parse("Board.md").unwrap()),
+            "the dirty kanban is protected"
+        );
+        state.undo_kanban();
+        assert!(!state.kanban_dirty());
+
+        // A dirty Board blocks Sync Now and is carried in `protected` too.
+        fs::write(
+            state.vault.root.join("Draw.excalidraw"),
+            include_str!("../../muninn-core/tests/fixtures/board/draw.excalidraw"),
+        )
+        .unwrap();
+        state.reload(None);
+        state.refresh_boards();
+        let draw = state.vault.root.join("Draw.excalidraw");
+        state.select_board(draw);
+        {
+            let open = state.board_open.as_mut().expect("board open");
+            open.model
+                .as_mut()
+                .expect("readable board")
+                .elements
+                .pop()
+                .expect("an element");
+            open.status = crate::BoardStatus::Unsaved;
+        }
+        assert!(state.board_dirty());
+        state.android_sync_now();
+        assert_eq!(
+            state.android_sync_status(),
+            t(TextKey::SyncStatusSaveBeforeSync)
+        );
+        assert_eq!(state.android_sync.phase, AndroidSyncPhase::Idle);
+        let prepared = state.prepare_android_sync().expect("prepared");
+        assert!(
+            prepared
+                .request
+                .protected
+                .contains(&muninn_sync::RelativePath::parse("Draw.excalidraw").unwrap()),
+            "the dirty board is protected"
+        );
+
+        uninstall_for_tests();
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

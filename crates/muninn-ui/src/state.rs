@@ -1,6 +1,6 @@
 //! Application state: the open vault, note, editor, graph and camera.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 #[cfg(feature = "native")]
 use std::ffi::OsString;
@@ -23,8 +23,10 @@ use std::time::{Duration, SystemTime};
 use muninn_sync::BrowserOpener as _;
 
 use muninn_core::{
-    KanbanView, NoteSource, ScanJob, Vault, VaultStore, atomic_copy, jump_offset, unclosed_link,
-    unclosed_tag,
+    CivilDate, CivilTime, Frontmatter, FrontmatterEditError, FrontmatterValue, HistoryStore,
+    HistoryVersion, HtmlOptions, HtmlTheme, KanbanView, NoteSource, ScanJob, StateHome, TrashEntry,
+    Vault, VaultStore, atomic_copy, jump_offset, remove_property,
+    render_vault_note_html_with_options, set_property, unclosed_link, unclosed_tag,
 };
 use muninn_graph::{Camera as GraphCamera, Graph, WORLD, cards_fit};
 use muninn_i18n::{
@@ -44,7 +46,7 @@ use muninn_i18n::{
 // Native-only: the desktop opener's failure wording.
 #[cfg(feature = "native")]
 use muninn_i18n::{not_a_file, path_gone};
-use rune::{Drag, Key, KeyEvent, Phase, TextEdit};
+use rune::{Drag, FileDialogOptions, Key, KeyEvent, Phase, TextEdit};
 
 use crate::accent::AccentChoice;
 use crate::camera::{Camera, CameraGlide};
@@ -54,8 +56,9 @@ use crate::recovery::{RecoveryEntry, RecoverySlot, RecoveryStore, state_home};
 #[cfg(feature = "native")]
 use crate::self_update::{Downloader, SelfUpdateMessage, detect_verifiers, perform};
 use crate::settings::{
-    Density, GraphEffectIntensity, GraphEffects, LanguageChoice, PropertiesVisibility,
-    ReduceMotion, Settings, ThemeMode, clamp_note_template, config_home,
+    DEFAULT_DAILY_NOTES_FOLDER, DEFAULT_TEMPLATES_FOLDER, Density, GraphEffectIntensity,
+    GraphEffects, LanguageChoice, PropertiesVisibility, ReduceMotion, Settings, ThemeMode,
+    clamp_note_template, config_home, normalise_note_folder,
 };
 use crate::watch::{self, VaultSnapshot};
 
@@ -179,6 +182,41 @@ pub struct LockPrompt {
     pub error: Option<TextKey>,
 }
 
+/// One row of the flat Properties editor modal.
+pub struct PropertyEditRow {
+    /// The editable key field (unused for a read-only row).
+    pub key: TextEdit,
+    /// The editable scalar value field (unused for a read-only row).
+    pub value: TextEdit,
+    /// The key as read from the note, or `None` for a newly added row.
+    pub original_key: Option<String>,
+    /// The parsed value as loaded, for change detection.
+    pub original_value: String,
+    /// An unsupported/nested YAML shape shown read-only and preserved.
+    pub read_only: bool,
+    /// Original YAML lines for a read-only row, as written.
+    pub raw: String,
+    /// Marked for removal on Save; kept in the list so Undo can restore it.
+    pub remove: bool,
+}
+
+/// State for the accessible Properties editor modal.
+///
+/// The edit works on the current readable editor buffer, not a separate
+/// parser document: Save splices all changed flat keys into that text with
+/// the byte-preserving core helpers, then writes it through the guarded
+/// atomic vault path in one step. Unsupported shapes stay untouched.
+pub struct PropertiesEdit {
+    /// The note the modal was opened for.
+    pub id: usize,
+    pub rows: Vec<PropertyEditRow>,
+    pub error: Option<TextKey>,
+    /// Keyed trigger that receives focus when the modal closes.
+    pub return_key: Option<String>,
+    pub return_editor_focus: bool,
+    pub return_search_focus: bool,
+}
+
 /// A note file's on-disk identity: `(mtime, length)`.
 pub type DiskState = (Option<SystemTime>, u64);
 
@@ -268,6 +306,36 @@ impl ConflictState {
     }
 }
 
+/// C-01: an unsaved buffer parked by path when the user navigates to another
+/// note. It keeps everything needed to restore the draft, including its saved
+/// baseline, guarded-write identity and pending conflict, even when the file
+/// on disk changed while the note was out of the editor.
+#[derive(Clone, Debug)]
+struct ParkedDraft {
+    text: String,
+    saved: String,
+    expected_disk: Option<DiskState>,
+    conflict: Option<ConflictState>,
+    dirty_at: Option<f64>,
+    /// The note was a locked envelope when the draft was parked. Such a draft
+    /// must never be written to RecoveryStore as plaintext.
+    locked: bool,
+    /// This draft has a banner row even though RecoveryStore has no sidecar
+    /// for it (the save failed or the note was locked). The row is merged back
+    /// after every recovery scan until the draft is restored or discarded.
+    retained_recovery: bool,
+}
+
+/// H-03: one unlocked note's session plaintext plus the exact envelope source
+/// it was opened from. Reinstalling across a reopen is only valid while the
+/// note's new disk source still equals `envelope`; an external replacement
+/// must invalidate both the overlay and the session.
+struct UnlockedOverlay {
+    rel: String,
+    text: String,
+    envelope: String,
+}
+
 /// The last note moved to the vault-local trash this session.
 ///
 /// `trash_rel` is vault-relative (`.muninn-trash/<timestamp>/<original path>`)
@@ -278,6 +346,79 @@ pub struct TrashUndo {
     /// Human label shown in the status bar (`Alpha` or `folder/Alpha`).
     pub label: String,
     pub trash_rel: String,
+}
+
+/// One per-note export format and the catalog keys its dialog and status use.
+#[derive(Clone, Copy)]
+struct NoteExportSpec {
+    html: bool,
+    extension: &'static str,
+    dialog_title: TextKey,
+    filter_label: TextKey,
+    filter_extensions: &'static [&'static str],
+    success_key: TextKey,
+}
+
+const EXPORT_MARKDOWN: NoteExportSpec = NoteExportSpec {
+    html: false,
+    extension: "md",
+    dialog_title: TextKey::ExportDialogTitleMarkdown,
+    filter_label: TextKey::ExportFilterMarkdown,
+    filter_extensions: &["md"],
+    success_key: TextKey::StatusNoteExportedMarkdown,
+};
+
+const EXPORT_HTML: NoteExportSpec = NoteExportSpec {
+    html: true,
+    extension: "html",
+    dialog_title: TextKey::ExportDialogTitleHtml,
+    filter_label: TextKey::ExportFilterHtml,
+    filter_extensions: &["html"],
+    success_key: TextKey::StatusNoteExportedHtml,
+};
+
+/// The bytes for one note export, refusing unknown or locked-closed notes so
+/// an envelope can never leave as plaintext.
+fn note_export_bytes(vault: &Vault, id: usize, spec: NoteExportSpec) -> Result<Vec<u8>, TextKey> {
+    let Some(note) = vault.notes.get(id) else {
+        return Err(TextKey::ErrorExportNoNote);
+    };
+    let locked = note.is_locked();
+    let Some(source) = note.readable_source() else {
+        return Err(if locked {
+            TextKey::ErrorExportLocked
+        } else {
+            TextKey::ErrorExportNoNote
+        });
+    };
+    if !spec.html {
+        return Ok(source.as_bytes().to_vec());
+    }
+    render_vault_note_html_with_options(
+        vault,
+        id,
+        HtmlOptions {
+            frontmatter: true,
+            theme: HtmlTheme::Auto,
+        },
+    )
+    .map(String::into_bytes)
+    .ok_or(if locked {
+        TextKey::ErrorExportLocked
+    } else {
+        TextKey::ErrorExportNoNote
+    })
+}
+
+/// Add the contextual per-note export actions for a readable selected note.
+fn push_note_export_actions(
+    actions: &mut Vec<PaletteAction>,
+    selected_note: Option<&muninn_core::Note>,
+) {
+    if selected_note.is_some_and(|note| note.readable_source().is_some()) {
+        actions.push(PaletteAction::ExportNoteMarkdown);
+        actions.push(PaletteAction::ExportNoteHtml);
+    }
 }
 
 /// Which coordinate space a [`BurnMark`] is measured in. See
@@ -476,6 +617,53 @@ fn quiet_batch(nodes: usize) -> usize {
     }
 }
 
+/// Count prose words in Markdown source: skip YAML frontmatter, fenced code
+/// blocks and URL targets, and ignore Markdown punctuation around words.
+fn prose_word_count(text: &str) -> usize {
+    let body_start = Frontmatter::parse(text).body_start();
+    let body = text.get(body_start..).unwrap_or(text);
+    let mut words = 0usize;
+    let mut fence: Option<&str> = None;
+    for raw_line in body.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            fence = Some("```");
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            fence = Some("~~~");
+            continue;
+        }
+        for raw in line.split_whitespace() {
+            if let Some(at) = raw.find("](") {
+                let label = raw[..at]
+                    .trim_matches(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'));
+                if label.chars().any(char::is_alphanumeric) {
+                    words += 1;
+                }
+                continue;
+            }
+            if raw.contains("://") || raw.starts_with("www.") || raw.starts_with("mailto:") {
+                continue;
+            }
+            let word = raw.trim_matches(|c: char| {
+                !(c.is_alphanumeric() || c == '_' || c == '-' || c == '’' || c == '\'')
+            });
+            if word.chars().any(char::is_alphanumeric) {
+                words += 1;
+            }
+        }
+    }
+    words
+}
+
 /// M2 EDT-02: how many notes keep their editor state (text, caret and Rune's
 /// undo stack). Rune bounds one note's history at 128 steps or 1 MiB, so this
 /// caps the aggregate snapshot cache at about 24 MiB worst case while covering
@@ -614,6 +802,52 @@ impl AppPrivateVault {
     }
 }
 
+/// The open local version history modal for one note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryBrowser {
+    /// Vault-relative note path the listed versions belong to.
+    pub rel: String,
+    /// Snapshots of `rel`, newest first (the order `HistoryStore::list` uses).
+    pub versions: Vec<HistoryVersion>,
+    /// Highlighted row, clamped to the list. Zero when the list is empty.
+    pub selected: usize,
+}
+
+/// The per-vault local history backend. The home keeps the browser's
+/// `now_secs` clock (the desktop uses the trait default), and the store is
+/// rebuilt on every vault switch, store install and import install so records
+/// from two vaults never mix.
+struct HistoryBackend {
+    home: Arc<dyn StateHome>,
+    store: HistoryStore,
+}
+
+/// Build the native or registered state home for this vault and open its
+/// history store. A browser with no registered state home returns `None`, and
+/// every history call is then a quiet no-op.
+fn build_history_backend(state_home: &Path, vault_root: &Path) -> Option<HistoryBackend> {
+    #[cfg(feature = "native")]
+    let home: Option<Arc<dyn StateHome>> = Some(Arc::new(
+        crate::history_home::NativeStateHome::new(state_home),
+    ));
+    #[cfg(not(feature = "native"))]
+    let home: Option<Arc<dyn StateHome>> = {
+        let _ = state_home;
+        crate::state_home::registered()
+    };
+    history_backend_from_home(home, vault_root)
+}
+
+fn history_backend_from_home(
+    home: Option<Arc<dyn StateHome>>,
+    vault_root: &Path,
+) -> Option<HistoryBackend> {
+    let home = home?;
+    let vault_id = crate::recovery::vault_id(vault_root);
+    let store = HistoryStore::new(Arc::clone(&home), &vault_id).ok()?;
+    Some(HistoryBackend { home, store })
+}
+
 pub struct State {
     pub vault: Vault,
     pub selected: Option<usize>,
@@ -626,6 +860,10 @@ pub struct State {
     note_editors: HashMap<PathBuf, TextEdit>,
     /// Least-recently-used order for [`State::note_editors`].
     note_editors_order: Vec<PathBuf>,
+    /// C-01: dirty or conflicted buffers parked by path when navigation moved
+    /// to another note. They are restored on return and cleared with the note
+    /// or session that owned them.
+    parked_drafts: HashMap<PathBuf, ParkedDraft>,
     /// The text last read from or written to disk.
     pub saved: String,
     pub search: TextEdit,
@@ -927,11 +1165,18 @@ pub struct State {
     /// Inline name field for a note being created. Empty/cancel creates nothing.
     pub new_note_prompt: Option<NamePrompt>,
     pub new_note_field: TextEdit,
+    /// Vault-relative template note chosen for the pending `new_note_prompt`,
+    /// if it was opened from the template picker rather than the plain New note.
+    pub(crate) new_note_template: Option<String>,
     /// Inline rename field for a note.
     pub rename_prompt: Option<RenamePrompt>,
     pub rename_field: TextEdit,
     /// Per-note encryption (#134): the open lock/unlock password prompt.
     pub lock_prompt: Option<LockPrompt>,
+    /// The open flat Properties editor modal, if any.
+    pub(crate) properties_edit: Option<PropertiesEdit>,
+    /// #561: whether the Read links rail's Outline section is collapsed.
+    pub outline_collapsed: bool,
     /// #43: a board being renamed, and its inline name field.
     pub board_rename: Option<crate::BoardRename>,
     pub board_rename_field: TextEdit,
@@ -978,6 +1223,13 @@ pub struct State {
     /// Theme muted text in linear RGB, for the calmer cold edges and
     /// neighbour borders.
     pub fx_muted: std::cell::Cell<[f32; 3]>,
+    /// Version history for this vault (state directory, never the vault).
+    /// `None` when a browser has no registered state home; history calls then
+    /// stay a no-op instead of panicking.
+    history_backend: Option<HistoryBackend>,
+    /// Locked notes whose pre-lock plaintext history could not be removed;
+    /// the palette offers a retry until cleanup succeeds.
+    pub(crate) pending_history_cleanup: BTreeSet<String>,
     /// SAF-05 recovery files for this vault (XDG state, never the vault).
     pub(crate) recovery: RecoveryStore,
     /// Per-note encryption (#133): the notes unlocked in this window, each with
@@ -1047,6 +1299,18 @@ pub struct State {
     /// vault. Rebuilt while open on vault changes; empty and free while closed.
     pub vault_index_open: bool,
     pub vault_index_rows: Vec<crate::vault_index::VaultIndexRow>,
+    /// Trash browser modal is open.
+    pub trash_open: bool,
+    /// Cached trash entries shown in the Trash modal, newest deletion first.
+    pub trash_entries: Vec<TrashEntry>,
+    /// Focus targets remembered when the Trash modal opened, restored on close.
+    trash_return_editor: bool,
+    trash_return_search: bool,
+    /// Version history browser modal, when open.
+    pub history_browser: Option<HistoryBrowser>,
+    /// Focus targets remembered when the version history modal opened.
+    history_return_editor: bool,
+    history_return_search: bool,
     /// The Settings page's selected tab. Ephemeral: never persisted, and
     /// reset to the first tab whenever Settings opens.
     pub settings_tab: crate::overlay::SettingsTab,
@@ -1071,6 +1335,8 @@ pub struct State {
     pub palette: Option<PaletteState>,
     /// The palette's persistent input field; focused while it is open.
     pub palette_field: TextEdit,
+    /// The palette is showing the template picker instead of actions/notes.
+    pub(crate) template_picker: bool,
     /// Editor/search focus at the moment the palette opened, restored on Esc.
     pub(crate) palette_focus: (bool, bool),
     /// The Settings Vaults path field. On a phone host with
@@ -1421,6 +1687,7 @@ impl State {
         // vault id (canonicalization succeeds then). A symlinked path would
         // otherwise write copies under one id and look for them under another.
         let recovery = RecoveryStore::at(&state_home, &root);
+        let history_backend = build_history_backend(&state_home, &root);
         let mut recovered = recovery.scan();
         // A locked note never keeps a plaintext recovery copy (#132); the
         // chunked path sweeps again once the real vault is installed.
@@ -1434,6 +1701,7 @@ impl State {
             editor: TextEdit::new(""),
             note_editors: HashMap::new(),
             note_editors_order: Vec::new(),
+            parked_drafts: HashMap::new(),
             saved: String::new(),
             search: TextEdit::new(""),
             note_tag_filter: None,
@@ -1573,9 +1841,12 @@ impl State {
             focus_caret_seen: None,
             new_note_prompt: None,
             new_note_field: TextEdit::new(""),
+            new_note_template: None,
             rename_prompt: None,
             rename_field: TextEdit::new(""),
             lock_prompt: None,
+            properties_edit: None,
+            outline_collapsed: false,
             board_rename: None,
             board_rename_field: TextEdit::new(""),
             new_folder_prompt: None,
@@ -1594,6 +1865,8 @@ impl State {
             note_list_rect: rune::Live::new([0.0; 4]),
             fx_accent: std::cell::Cell::new([0.35, 0.55, 0.95]),
             fx_muted: std::cell::Cell::new([0.45, 0.48, 0.55]),
+            history_backend,
+            pending_history_cleanup: BTreeSet::new(),
             recovery,
             lock_sessions: NoteSessions::default(),
             lock_revs: LockRevs::at(&state_home, &root),
@@ -1624,6 +1897,13 @@ impl State {
             settings_open: false,
             vault_index_open: false,
             vault_index_rows: Vec::new(),
+            trash_open: false,
+            trash_entries: Vec::new(),
+            trash_return_editor: false,
+            trash_return_search: false,
+            history_browser: None,
+            history_return_editor: false,
+            history_return_search: false,
             settings_tab: crate::overlay::SettingsTab::Vaults,
             language_select_open: false,
             settings_return_editor: false,
@@ -1635,6 +1915,7 @@ impl State {
             insert_month_names_field,
             palette: None,
             palette_field: TextEdit::new(""),
+            template_picker: false,
             palette_focus: (false, false),
             vault_field: TextEdit::new(""),
             app_private_vaults: None,
@@ -2750,8 +3031,12 @@ impl State {
     /// password prompt that belonged to the old vault. `self.error` explains a
     /// refusal.
     fn prepare_vault_switch(&mut self) -> bool {
-        self.flush();
-        if self.dirty() {
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeSwitch) {
+            return false;
+        }
+        // C-01: parked dirty buffers belong to this vault; switching vaults
+        // would drop them, so refuse until they are resolved too.
+        if !self.parked_drafts.is_empty() {
             self.error = Some(t(TextKey::ErrorSaveNoteBeforeSwitch).to_owned());
             return false;
         }
@@ -2797,6 +3082,7 @@ impl State {
         // OPFS, a folder): the new store must answer board and note reads for
         // its root, as a rescan or store install does in install_scanned_vault.
         crate::doc_sync::register_store(&self.vault.store());
+        self.prune_note_lists();
         self.list_sidebar_boards();
         self.log_open(started);
         self.selected = None;
@@ -2805,6 +3091,7 @@ impl State {
         self.history_index = 0;
         self.note_editors.clear();
         self.note_editors_order.clear();
+        self.parked_drafts.clear();
         self.graph = Graph::new(&self.vault);
         self.graph_cards_changed();
         self.cam = Camera::new();
@@ -2818,6 +3105,14 @@ impl State {
         self.expected_disk = None;
         self.dirty_at = None;
         self.trash_undo = None;
+        self.trash_open = false;
+        self.trash_entries.clear();
+        self.trash_return_editor = false;
+        self.trash_return_search = false;
+        self.history_browser = None;
+        self.history_return_editor = false;
+        self.history_return_search = false;
+        self.pending_history_cleanup.clear();
         self.startup_error = None;
         self.error = None;
         self.welcome = false;
@@ -2825,6 +3120,9 @@ impl State {
         let recovery = RecoveryStore::at(&self.state_home, &self.vault.root);
         self.recovered = recovery.scan();
         self.recovery = recovery;
+        // Version history is keyed by the vault id, so a switch reopens it
+        // under the new root's id and drops any browser open for the old one.
+        self.history_backend = build_history_backend(&self.state_home, &self.vault.root);
         // Per-note encryption (#133): an unlocked note belongs to the
         // vault it was opened from, and its high-water record is that
         // vault's too.
@@ -2920,6 +3218,21 @@ impl State {
         self.palette.as_ref().map_or(0, |palette| palette.selected)
     }
 
+    /// Whether the selected note can open the Properties editor: a readable,
+    /// unlocked plain note on Write/Read with no page or modal over it.
+    fn can_edit_properties(&self) -> bool {
+        self.mode.is_note_mode()
+            && !self.settings_open
+            && !self.help
+            && !self.vault_index_open
+            && !self.broken_panel
+            && !self.trash_open
+            && self
+                .selected
+                .and_then(|id| self.vault.notes.get(id))
+                .is_some_and(|note| note.readable_source().is_some() && !note.is_locked())
+    }
+
     /// The palette's current rows: actions and notes, searched by one query.
     ///
     /// An empty query deliberately shows only the fixed action list and notes
@@ -2931,6 +3244,57 @@ impl State {
         self.palette_items_with_hits().0
     }
 
+    /// The palette's action rows for the current note and mode, in order.
+    fn palette_actions(&self, selected_note: Option<&muninn_core::Note>) -> Vec<PaletteAction> {
+        let mut actions = PaletteAction::ALL.to_vec();
+        // #240 slice 6e / #468: export/import exist only where a host
+        // registered its archive destination (the browser's download, the
+        // phone's SAF pickers, or desktop's native file dialogs), so a browser
+        // tab that never mounted storage does not offer dead rows.
+        if crate::vault_transfer::available() {
+            actions.push(PaletteAction::ExportVault);
+            actions.push(PaletteAction::ImportVault);
+        }
+        if self.can_convert_to_kanban() {
+            actions.push(PaletteAction::ConvertToKanban);
+        }
+        if !self.pending_history_cleanup.is_empty() {
+            actions.push(PaletteAction::RetryHistoryCleanup);
+        }
+        // The pin and copy rows live in ALL so the palette's fixed action order
+        // stays stable, but a contextual command is only offered when valid.
+        actions.retain(|action| match action {
+            PaletteAction::TogglePin => selected_note.is_some(),
+            PaletteAction::CopyNoteAsMarkdown => selected_note
+                .is_some_and(|note| note.readable_source().is_some() && !note.is_locked()),
+            PaletteAction::EditProperties => self.can_edit_properties(),
+            PaletteAction::OpenHistory => selected_note.is_some() && self.history_backend.is_some(),
+            _ => true,
+        });
+        // #433: Insert date/time are note commands, so they are offered only
+        // on a note page with a readable note. Preview switches to Write;
+        // Graph, Board and Kanban have no Write buffer to insert into.
+        if self.mode.is_note_mode()
+            && selected_note.is_some_and(|note| note.readable_source().is_some())
+        {
+            actions.push(PaletteAction::InsertDate);
+            actions.push(PaletteAction::InsertTime);
+            push_note_export_actions(&mut actions, selected_note);
+        }
+        // #134: lock/unlock is note-specific, so it is offered only while the
+        // selected note can take it. A locked note that is unlocked in this
+        // window can be locked again; only a locked note with no session asks
+        // for its password.
+        match selected_note {
+            Some(note) if note.readable_source().is_none() => {
+                actions.push(PaletteAction::UnlockNote);
+            }
+            Some(_) => actions.push(PaletteAction::LockNote),
+            None => {}
+        }
+        actions
+    }
+
     /// Palette rows plus the image-hit snapshot they index into, so a view
     /// build filters and builds snippets once instead of once per image row.
     pub(crate) fn palette_items_with_hits(
@@ -2940,41 +3304,21 @@ impl State {
             return (Vec::new(), Vec::new());
         }
         let query = self.palette_field.text.trim().to_lowercase();
-        let mut actions = PaletteAction::ALL.to_vec();
-        // #240 slice 6e / #468: export/import exist only where a host
-        // registered its archive destination (the browser's download, the
-        // phone's SAF pickers), so the desktop palette (and a browser tab that
-        // never mounted storage) does not offer dead rows.
-        if crate::vault_transfer::available() {
-            actions.push(PaletteAction::ExportVault);
-            actions.push(PaletteAction::ImportVault);
+        if self.template_picker {
+            let items = self
+                .template_notes()
+                .into_iter()
+                .filter(|(title, rel)| {
+                    query.is_empty()
+                        || title.to_lowercase().contains(&query)
+                        || rel.to_lowercase().contains(&query)
+                })
+                .map(|(_, rel)| PaletteItem::Template(rel))
+                .collect();
+            return (items, Vec::new());
         }
-        if self.can_convert_to_kanban() {
-            actions.push(PaletteAction::ConvertToKanban);
-        }
-        // #433: Insert date/time are note commands, so they are offered only
-        // on a note page with a readable note. Preview switches to Write;
-        // Graph, Board and Kanban have no Write buffer to insert into.
-        if self.mode.is_note_mode()
-            && self
-                .selected
-                .and_then(|id| self.vault.notes.get(id))
-                .is_some_and(|note| note.readable_source().is_some())
-        {
-            actions.push(PaletteAction::InsertDate);
-            actions.push(PaletteAction::InsertTime);
-        }
-        // #134: lock/unlock is note-specific, so it is offered only while the
-        // selected note can take it. A locked note that is unlocked in this
-        // window can be locked again; only a locked note with no session asks
-        // for its password.
-        match self.selected.and_then(|id| self.vault.notes.get(id)) {
-            Some(note) if note.readable_source().is_none() => {
-                actions.push(PaletteAction::UnlockNote);
-            }
-            Some(_) => actions.push(PaletteAction::LockNote),
-            None => {}
-        }
+        let selected_note = self.selected.and_then(|id| self.vault.notes.get(id));
+        let actions = self.palette_actions(selected_note);
         // Kanban slice 3: every kanban note by name (the index caches which
         // notes are kanbans), filtered by the query like the actions.
         // Kanban is closed for a locked note (v1), even while this session
@@ -2995,7 +3339,7 @@ impl State {
             items.extend(kanbans);
         } else {
             items.extend(
-                self.search_results_for(&query)
+                self.palette_note_ids(&query)
                     .into_iter()
                     .map(PaletteItem::Note),
             );
@@ -3012,25 +3356,64 @@ impl State {
         (items, image_hits)
     }
 
-    /// Newest-first notes from this session's history, de-duplicated.
-    fn recent_note_ids(&self) -> Vec<usize> {
-        let Some(last) = self.history.len().checked_sub(1) else {
+    /// Notes matching a palette query: fuzzy title/path quick-open hits first,
+    /// then structured search-v2 body/operator hits, with pinned matches ahead
+    /// of the rest and duplicates dropped.
+    fn palette_note_ids(&self, query: &str) -> Vec<usize> {
+        if query.is_empty() {
             return Vec::new();
-        };
+        }
         let mut seen = HashSet::new();
         let mut ids = Vec::new();
-        for entry in self.history[..=self.history_index.min(last)].iter().rev() {
-            let Some(id) = self.note_at_path(&entry.path) else {
-                continue;
-            };
-            if seen.insert(id) {
-                ids.push(id);
-                if ids.len() == PALETTE_RECENT_MAX {
-                    break;
-                }
+        for hit in self.vault.quick_open(query) {
+            if seen.insert(hit.id) {
+                ids.push(hit.id);
             }
         }
+        for hit in self.vault.search_v2(query) {
+            if seen.insert(hit.id) {
+                ids.push(hit.id);
+            }
+        }
+        let pinned: HashSet<usize> = self.pinned_note_ids().into_iter().collect();
+        if !pinned.is_empty() {
+            let (mut ahead, mut rest): (Vec<usize>, Vec<usize>) =
+                ids.into_iter().partition(|id| pinned.contains(id));
+            ahead.append(&mut rest);
+            ids = ahead;
+        }
         ids
+    }
+
+    /// Newest-first notes for the empty palette: pinned notes first, then the
+    /// vault's persistent recent list, then this session's history, deduped.
+    fn recent_note_ids(&self) -> Vec<usize> {
+        let vault = self.current_vault_key();
+        let persisted: Vec<usize> = self
+            .settings
+            .recents_for(&vault)
+            .iter()
+            .filter_map(|rel| self.note_by_rel(rel))
+            .collect();
+        let history = self
+            .history
+            .len()
+            .checked_sub(1)
+            .into_iter()
+            .flat_map(|last| {
+                self.history[..=self.history_index.min(last)]
+                    .iter()
+                    .rev()
+                    .filter_map(|entry| self.note_at_path(&entry.path))
+            });
+        let mut seen = HashSet::new();
+        self.pinned_note_ids()
+            .into_iter()
+            .chain(persisted)
+            .chain(history)
+            .filter(|id| seen.insert(*id))
+            .take(PALETTE_RECENT_MAX)
+            .collect()
     }
 
     /// Keep the highlight inside the current list and reset it when the query
@@ -3115,6 +3498,7 @@ impl State {
                     self.open_image_hit(&hit);
                 }
             }
+            PaletteItem::Template(rel) => self.begin_new_note_from_template(&rel),
         }
         // Rune rescues focus when the modal's field unmounts; a poll-time
         // `tx.blur()` is too early for that. Drop it here, in the key/press
@@ -3125,6 +3509,13 @@ impl State {
     }
 
     fn palette_run_action(&mut self, action: PaletteAction, tx: &mut rune::Tx) {
+        if self.palette_run_plain_action(action) {
+            return;
+        }
+        self.palette_run_tx_action(action, tx);
+    }
+
+    fn palette_run_plain_action(&mut self, action: PaletteAction) -> bool {
         match action {
             PaletteAction::OpenLocalGraph => self.open_local_graph(),
             PaletteAction::SwitchVault => {
@@ -3137,23 +3528,12 @@ impl State {
             PaletteAction::OpenSettings => self.open_settings(),
             PaletteAction::OpenVaultIndex => self.open_vault_index(),
             PaletteAction::NewNote => self.new_note(),
-            // native: document import opens a desktop file dialog.
-            #[cfg(feature = "native")]
-            PaletteAction::ImportDocument => self.open_import_document(tx),
             PaletteAction::TogglePreview => self.toggle_preview(),
             PaletteAction::ToggleGraph => self.toggle_graph(),
             PaletteAction::ToggleBoard => self.toggle_board(),
             PaletteAction::ToggleKanban => self.toggle_kanban(),
             PaletteAction::ToggleFocusMode => self.toggle_focus_mode(),
             PaletteAction::NewKanban => self.new_kanban(),
-            PaletteAction::ExportVault => {
-                // The host opens its own save target: a browser download or a
-                // single-file SAF picker, both through the frame's transaction.
-                self.export_vault(tx);
-            }
-            PaletteAction::ImportVault => {
-                self.import_vault(tx);
-            }
             PaletteAction::ConvertToKanban => self.convert_to_kanban(),
             PaletteAction::LockNote => {
                 if let Some(id) = self.selected {
@@ -3167,7 +3547,241 @@ impl State {
             }
             PaletteAction::InsertDate => crate::insert_date::insert_date(self),
             PaletteAction::InsertTime => crate::insert_date::insert_time(self),
+            PaletteAction::EditProperties => {
+                self.open_properties_edit();
+            }
+            PaletteAction::OpenDailyNote => self.open_daily_note(),
+            PaletteAction::RetryHistoryCleanup => {
+                self.retry_history_cleanup();
+            }
+            PaletteAction::NewFromTemplate => self.open_template_picker(),
+            PaletteAction::TogglePin => {
+                if let Some(id) = self.selected {
+                    self.toggle_pin(id);
+                }
+            }
+            PaletteAction::OpenHelp => self.open_help(),
+            PaletteAction::OpenSettingsVaults => {
+                self.open_settings_tab(crate::overlay::SettingsTab::Vaults);
+            }
+            PaletteAction::OpenSettingsEditor => {
+                self.open_settings_tab(crate::overlay::SettingsTab::Editor);
+            }
+            PaletteAction::OpenSettingsAppearance => {
+                self.open_settings_tab(crate::overlay::SettingsTab::Appearance);
+            }
+            _ => return false,
         }
+        true
+    }
+
+    fn palette_run_tx_action(&mut self, action: PaletteAction, tx: &mut rune::Tx) {
+        match action {
+            // native: document import opens a desktop file dialog.
+            #[cfg(feature = "native")]
+            PaletteAction::ImportDocument => self.open_import_document(tx),
+            PaletteAction::ExportVault => {
+                // The host opens its own save target: a browser download or a
+                // single-file SAF picker, both through the frame's transaction.
+                self.export_vault(tx);
+            }
+            PaletteAction::ImportVault => {
+                self.import_vault(tx);
+            }
+            PaletteAction::ToggleSidebar => {
+                self.toggle_sidebar();
+                if self.reduced_motion() {
+                    tx.instant();
+                }
+            }
+            PaletteAction::CopyNoteAsMarkdown => {
+                self.copy_note_as_markdown(tx);
+            }
+            PaletteAction::ExportNoteMarkdown
+            | PaletteAction::ExportNoteHtml
+            | PaletteAction::OpenTrash
+            | PaletteAction::OpenHistory => self.run_export_or_trash(action, tx),
+            _ => {}
+        }
+    }
+
+    fn run_export_or_trash(&mut self, action: PaletteAction, tx: &mut rune::Tx) {
+        match action {
+            PaletteAction::ExportNoteMarkdown => self.export_note_markdown(tx),
+            PaletteAction::ExportNoteHtml => self.export_note_html(tx),
+            PaletteAction::OpenTrash => self.open_trash(),
+            PaletteAction::OpenHistory => self.open_history(),
+            _ => {}
+        }
+    }
+
+    /// Open the template picker as a modal palette listing `.md` notes under
+    /// the configured templates folder. The palette's own input, arrows, Enter,
+    /// click and Escape supply the picker's keyboard and pointer controls.
+    pub fn open_template_picker(&mut self) {
+        self.open_palette();
+        self.template_picker = true;
+        // Escape returns to the note editor when the picker sits over Write,
+        // even when it was entered from the command palette's action list.
+        if self.mode == Mode::Editor && self.selected.is_some() {
+            self.palette_focus = (true, false);
+        }
+    }
+
+    /// Copy the selected plain, unlocked note's Markdown to the clipboard.
+    /// Locked notes are refused so their plaintext never reaches the clipboard
+    /// from this action. Returns whether text was copied.
+    pub fn copy_note_as_markdown(&mut self, tx: &mut rune::Tx) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        let Some(note) = self.vault.notes.get(id) else {
+            return false;
+        };
+        if note.is_locked() || note.readable_source().is_none() {
+            return false;
+        }
+        let text = self.editor.text.clone();
+        tx.copy(text);
+        self.notice = Some(t(TextKey::StatusNoteCopied).to_owned());
+        true
+    }
+
+    /// Sanitise a note title into a safe export file name (`<stem>.<ext>`).
+    ///
+    /// Path separators, Windows-forbidden characters and control characters
+    /// are stripped; trailing dots/spaces are trimmed; an empty result uses
+    /// the catalogued fallback title.
+    #[must_use]
+    pub fn export_file_name(title: &str, extension: &str) -> String {
+        let cleaned: String = title
+            .chars()
+            .filter(|ch| {
+                !ch.is_control()
+                    && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            })
+            .collect();
+        let stem = cleaned.trim().trim_end_matches(['.', ' ']).trim();
+        let stem = if stem.is_empty() || stem == "." || stem == ".." {
+            t(TextKey::ExportFallbackTitle)
+        } else {
+            stem
+        };
+        format!("{stem}.{extension}")
+    }
+
+    /// The Markdown bytes exported for note `id`: its readable source, or an
+    /// error key for a missing or locked-closed note.
+    pub fn export_note_markdown_bytes(&self, id: usize) -> Result<Vec<u8>, TextKey> {
+        note_export_bytes(&self.vault, id, EXPORT_MARKDOWN)
+    }
+
+    /// The offline single-file HTML document exported for note `id`, or an
+    /// error key for a missing or locked-closed note.
+    pub fn export_note_html_bytes(&self, id: usize) -> Result<Vec<u8>, TextKey> {
+        note_export_bytes(&self.vault, id, EXPORT_HTML)
+    }
+
+    fn begin_export_note(&mut self, tx: &mut rune::Tx, spec: NoteExportSpec) {
+        if !self.mode.is_note_mode() {
+            self.notice = None;
+            self.error = Some(t(TextKey::ErrorExportNoNote).to_owned());
+            return;
+        }
+        let Some(id) = self.selected else {
+            self.notice = None;
+            self.error = Some(t(TextKey::ErrorExportNoNote).to_owned());
+            return;
+        };
+        let Some(note) = self.vault.notes.get(id) else {
+            self.notice = None;
+            self.error = Some(t(TextKey::ErrorExportNoNote).to_owned());
+            return;
+        };
+        if note.readable_source().is_none() {
+            let key = if note.is_locked() {
+                TextKey::ErrorExportLocked
+            } else {
+                TextKey::ErrorExportNoNote
+            };
+            self.notice = None;
+            self.error = Some(t(key).to_owned());
+            return;
+        }
+        // Export the current saved file: flush first and refuse over a conflict
+        // or failed save, so the exported bytes match what the user sees.
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeExport) {
+            return;
+        }
+        let Some(note) = self.vault.notes.get(id) else {
+            self.notice = None;
+            self.error = Some(t(TextKey::ErrorExportNoNote).to_owned());
+            return;
+        };
+        if note.readable_source().is_none() {
+            self.notice = None;
+            self.error = Some(t(TextKey::ErrorExportLocked).to_owned());
+            return;
+        }
+        let title = note.title.clone();
+        // Bind the export to this vault and this note before the picker opens:
+        // a vault switch or a disk reload while the picker is pending must not
+        // substitute a same-named note from another vault.
+        let bytes = match note_export_bytes(&self.vault, id, spec) {
+            Ok(bytes) => bytes,
+            Err(key) => {
+                self.notice = None;
+                self.error = Some(t(key).to_owned());
+                return;
+            }
+        };
+        let file_name = Self::export_file_name(&title, spec.extension);
+        let options = FileDialogOptions {
+            title: t(spec.dialog_title).to_owned(),
+            file_name: Some(file_name),
+            ..Default::default()
+        }
+        .filter(t(spec.filter_label), spec.filter_extensions);
+        tx.pick_save_file(options, move |state: &mut State, result, tx| {
+            let handle = match result {
+                Ok(Some(handle)) => handle,
+                // The person closed the picker: nothing happened, say nothing.
+                Ok(None) => return,
+                Err(error) => {
+                    eprintln!("muninn: the note export save picker failed: {error}");
+                    state.notice = None;
+                    state.error = Some(t(TextKey::ErrorExportNote).to_owned());
+                    tx.instant();
+                    return;
+                }
+            };
+            match handle.write_bytes(&bytes) {
+                Ok(()) => {
+                    state.error = None;
+                    state.notice = Some(t(spec.success_key).to_owned());
+                    tx.instant();
+                }
+                Err(error) => {
+                    eprintln!("muninn: could not write the exported note: {error}");
+                    state.notice = None;
+                    state.error = Some(t(TextKey::ErrorExportNote).to_owned());
+                    tx.instant();
+                }
+            }
+        });
+    }
+
+    /// Open Rune's save dialog and export the selected readable note as raw
+    /// Markdown. Locked-closed notes are refused; an unlocked locked note
+    /// exports its session plaintext overlay.
+    pub fn export_note_markdown(&mut self, tx: &mut rune::Tx) {
+        self.begin_export_note(tx, EXPORT_MARKDOWN);
+    }
+
+    /// Open Rune's save dialog and export the selected readable note as a
+    /// single-file offline HTML document (attachment paths are vault-root-relative).
+    pub fn export_note_html(&mut self, tx: &mut rune::Tx) {
+        self.begin_export_note(tx, EXPORT_HTML);
     }
 
     /// Dismiss the first-run welcome banner without creating a note.
@@ -3194,6 +3808,27 @@ impl State {
         }
     }
 
+    /// C-01: park the current dirty/conflicted editor buffer by path before
+    /// navigating away. The buffer, its saved baseline, guarded-write identity
+    /// and conflict travel together, so returning restores the exact draft
+    /// even if the disk file changed meanwhile.
+    fn park_current_draft(&mut self, path: PathBuf) {
+        let locked = self
+            .selected
+            .and_then(|id| self.vault.notes.get(id))
+            .is_some_and(|note| note.is_locked());
+        let draft = ParkedDraft {
+            text: self.editor.text.clone(),
+            saved: self.saved.clone(),
+            expected_disk: self.expected_disk,
+            conflict: self.conflict.take(),
+            dirty_at: self.dirty_at,
+            locked,
+            retained_recovery: false,
+        };
+        self.parked_drafts.insert(path, draft);
+    }
+
     /// Take the snapshot for `path`, but only when its text still matches the
     /// bytes the vault is about to show. A mismatch means the file changed
     /// under us (external edit, conflict resolution, a discarded dirty buffer),
@@ -3209,14 +3844,16 @@ impl State {
         let Some(from) = from.filter(|old| *old != to) else {
             return;
         };
-        let Some(snapshot) = self.note_editors.remove(from) else {
-            return;
-        };
-        self.note_editors.insert(to.clone(), snapshot);
-        for path in &mut self.note_editors_order {
-            if path.as_path() == from.as_path() {
-                *path = to.clone();
+        if let Some(snapshot) = self.note_editors.remove(from) {
+            self.note_editors.insert(to.clone(), snapshot);
+            for path in &mut self.note_editors_order {
+                if path.as_path() == from.as_path() {
+                    *path = to.clone();
+                }
             }
+        }
+        if let Some(draft) = self.parked_drafts.remove(from) {
+            self.parked_drafts.insert(to.clone(), draft);
         }
     }
 
@@ -3224,6 +3861,7 @@ impl State {
     fn forget_editor(&mut self, path: &PathBuf) {
         self.note_editors.remove(path);
         self.note_editors_order.retain(|p| p != path);
+        self.parked_drafts.remove(path);
     }
 
     /// Drop snapshots whose files are no longer in the vault: deleted notes and
@@ -3234,28 +3872,168 @@ impl State {
         self.note_editors_order.retain(|path| live.contains(path));
     }
 
+    /// C-01: is `id`'s note holding a dirty/conflicted parked draft? A rename,
+    /// move or delete of such a note is refused rather than orphaning the
+    /// draft under its old path.
+    fn parked_draft_blocks_note(&self, id: usize) -> bool {
+        self.vault
+            .notes
+            .get(id)
+            .is_some_and(|note| self.parked_drafts.contains_key(&note.path))
+    }
+
+    /// C-01: does any parked draft live inside `folder` (or the vault root)?
+    fn parked_draft_blocks_folder(&self, folder: &str) -> bool {
+        let folder = folder.trim_matches('/');
+        let base = if folder.is_empty() {
+            self.vault.root.clone()
+        } else {
+            self.vault.root.join(folder)
+        };
+        self.parked_drafts
+            .keys()
+            .any(|path| path.starts_with(&base))
+    }
+
+    /// Vault-relative paths of every parked draft, for sync protection and
+    /// tests. Sorted so callers see a deterministic set.
+    #[must_use]
+    #[cfg(any(feature = "native", feature = "android-sync"))]
+    pub(crate) fn parked_draft_rels(&self) -> Vec<String> {
+        let mut rels: Vec<String> = self
+            .parked_drafts
+            .keys()
+            .map(|path| {
+                muninn_core::rel_path(path, &self.vault.root)
+                    .unwrap_or_else(|| muninn_core::slash_path(path))
+            })
+            .collect();
+        rels.sort();
+        rels
+    }
+
+    /// Whether any dirty or conflicted buffer is currently parked.
+    #[must_use]
+    pub(crate) fn has_parked_drafts(&self) -> bool {
+        !self.parked_drafts.is_empty()
+    }
+
+    fn remove_parked_draft_rel(&mut self, rel: &str) {
+        let root = &self.vault.root;
+        self.parked_drafts
+            .retain(|path, _| muninn_core::rel_path(path, root).as_deref() != Some(rel));
+    }
+
+    fn parked_draft_for_rel(&self, rel: &str) -> Option<(PathBuf, ParkedDraft)> {
+        self.parked_drafts
+            .iter()
+            .find(|(path, _)| muninn_core::rel_path(path, &self.vault.root).as_deref() == Some(rel))
+            .map(|(path, draft)| (path.clone(), draft.clone()))
+    }
+
+    fn has_retained_recovery(&self, rel: &str) -> bool {
+        self.parked_drafts.iter().any(|(path, draft)| {
+            draft.retained_recovery
+                && muninn_core::rel_path(path, &self.vault.root).as_deref() == Some(rel)
+        })
+    }
+
+    /// Rebuild the banner rows from disk and merge every memory-only retained
+    /// draft back in. A later successful recovery save must not make an earlier
+    /// locked/failed draft unreachable to Dismiss or Restore.
+    fn refresh_recovered_rows(&mut self) {
+        let mut rows = self.recovery.scan();
+        let ts = self.now.max(0.0) as u64;
+        let retained: Vec<String> = self
+            .parked_drafts
+            .iter()
+            .filter(|(_, draft)| draft.retained_recovery)
+            .filter_map(|(path, _)| muninn_core::rel_path(path, &self.vault.root))
+            .collect();
+        for rel in retained {
+            if !rows
+                .iter()
+                .any(|entry| entry.rel == rel && entry.slot == RecoverySlot::Editor)
+            {
+                rows.push(RecoveryEntry {
+                    rel,
+                    ts,
+                    slot: RecoverySlot::Editor,
+                });
+            }
+        }
+        rows.sort_by(|a, b| {
+            a.ts.cmp(&b.ts)
+                .then_with(|| a.rel.cmp(&b.rel))
+                .then_with(|| a.slot.cmp(&b.slot))
+        });
+        self.recovered = rows;
+    }
+
     pub fn load_note(&mut self, id: usize, focus: bool) {
+        if self.selected == Some(id) {
+            // #372: a pick from the phone drawer loads the note behind it;
+            // dismiss the drawer and the Links sheet so the page is actually on
+            // screen.
+            self.close_phone_surfaces_for_navigation();
+            // Opening or switching notes is the next note action: a pending
+            // Undo toast expires here (the file stays in the trash).
+            self.trash_undo = None;
+            if focus && self.mode == Mode::Editor {
+                self.focus_editor();
+            }
+            return;
+        }
+        // C-01: try the normal guarded save first. If the buffer still cannot
+        // be saved (pending conflict, IO failure, sync, locked note), refuse
+        // plain note navigation; the one exception is the Kanban page's own
+        // Save copy, which deliberately selects the new copy while parking the
+        // dirty Write buffer for its original note.
+        self.flush();
+        let unresolved = self.dirty() || self.conflict.is_some();
+        if unresolved {
+            let target_shown_kanban = self.vault.notes.get(id).is_some_and(|note| {
+                self.kanban
+                    .as_ref()
+                    .is_some_and(|shown| shown.rel == note.rel)
+            });
+            if !target_shown_kanban {
+                self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+                self.log_event("save-refused", "load-note refused: unsaved changes");
+                return;
+            }
+        }
         // #372: a pick from the phone drawer loads the note behind it; dismiss
         // the drawer and the Links sheet so the page is actually on screen.
         self.close_phone_surfaces_for_navigation();
         // Opening or switching notes is the next note action: a pending Undo
         // toast expires here (the file stays in the trash).
         self.trash_undo = None;
-        if self.selected == Some(id) {
-            if focus && self.mode == Mode::Editor {
-                self.focus_editor();
-            }
-            return;
-        }
         // Remember where the caret was in the note we are leaving before the
         // editor starts showing the next one.
         self.sync_history_caret();
-        self.flush();
         // M2 EDT-02: keep the note's text, caret and Rune undo stack for the
         // next visit. Stashing after `flush` means a successful autosave has
         // already made the snapshot match the file the vault will reload.
         self.stash_editor();
+        let parked_unsaved = unresolved;
+        if unresolved {
+            let Some(path) = self.selected_path.clone() else {
+                return;
+            };
+            self.park_current_draft(path);
+            // Clear the active view so `load_note_at` can perform the swap;
+            // the parked draft carries the conflict and dirty state instead.
+            self.selected = None;
+            self.selected_path = None;
+            self.expected_disk = None;
+            self.dirty_at = None;
+            self.conflict = None;
+        }
         self.load_note_at(id, focus);
+        if parked_unsaved && self.error.is_none() {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+        }
         if let Some(path) = self.selected_path.clone() {
             self.record_history(path);
         }
@@ -3265,36 +4043,46 @@ impl State {
     /// navigation. History-recording callers push afterwards; Back/Forward
     /// call this directly so moving through history does not rewrite it.
     fn load_note_at(&mut self, id: usize, focus: bool) {
-        self.clear_complete();
-        self.pending_heading = None;
-        self.pending_top = false;
+        // C-01: an unresolved dirty buffer or pending conflict is never
+        // replaced by a note swap. Callers flush first; this is the last guard
+        // for same-note reloads and any future caller.
+        if self.dirty() || self.conflict.is_some() {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            return;
+        }
         let note = &self.vault.notes[id];
         // Per-note encryption (#134): a locked note's readable text is the
         // session overlay when it has one. Without it the file on disk is the
         // envelope, which is not the note's text: the buffer starts empty and
         // the view shows the locked-note page instead of the editor.
         let (source, path) = (note.readable_source().map(str::to_owned), note.path.clone());
-        if let Some(source) = source {
-            // M2 EDT-02: a revisited note comes back with its text, caret and
-            // undo stack. Fresh or externally changed notes start with empty
-            // history.
-            if let Some(mut snapshot) = self.take_editor(&path, &source) {
-                snapshot.focused = false;
-                self.editor = snapshot;
-            } else {
-                self.editor.replace_text(source.clone());
-                // Open at the top; a new note moves the caret to its end when it is created.
-                self.editor.anchor = 0;
-                self.editor.focus = 0;
-            }
-            self.saved = source;
+        if source.is_none() && self.parked_drafts.contains_key(&path) {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            self.log_event(
+                "save-refused",
+                "load-note refused: parked draft belongs to a locked note",
+            );
+            return;
+        }
+        self.cancel_properties_edit();
+        self.clear_complete();
+        self.pending_heading = None;
+        self.pending_top = false;
+        // C-01: a dirty/conflicted draft parked from this path comes back with
+        // its exact buffer, saved baseline, disk identity and conflict. A
+        // locked note without a session refused above rather than dropping
+        // its parked draft or showing it past the lock page.
+        let parked = self
+            .parked_drafts
+            .remove(&path)
+            .filter(|_| source.is_some());
+        let restored_draft = parked.is_some();
+        if let Some(draft) = parked {
+            self.restore_parked_draft(id, &path, draft);
+        } else if let Some(source) = source {
+            self.restore_note_source(&path, source);
         } else {
-            // No plaintext in this session: the envelope must never reach the
-            // buffer, and a parked snapshot would bring back the plaintext of
-            // a session that already ended.
-            self.forget_editor(&path);
-            self.editor = TextEdit::new("");
-            self.saved.clear();
+            self.reset_locked_note_buffer(&path);
         }
         self.selected = Some(id);
         self.selected_path = Some(path);
@@ -3302,14 +4090,79 @@ impl State {
         // #303: Local draws the new note's neighbourhood as cards; Global's
         // labelled cards follow the new selection.
         self.graph_cards_changed();
-        self.dirty_at = None;
         self.error = None;
+        if !restored_draft {
+            self.refresh_disk_state_after_load(id);
+        }
+        if focus && self.mode == Mode::Editor {
+            self.focus_editor();
+        }
+        self.sync_kanban_after_load(id);
+        // LIF-01: session restore is path-based, so record the note as soon as
+        // it is showing. History navigation and recovery also land here.
+        self.prune_note_lists();
+        if let Some(rel) = self.vault.notes.get(id).map(|note| note.rel.clone()) {
+            self.record_recent_note(&rel);
+        }
+        self.save_settings();
+    }
+
+    fn restore_parked_draft(&mut self, id: usize, path: &PathBuf, draft: ParkedDraft) {
+        let snapshot = self
+            .note_editors
+            .remove(path)
+            .filter(|snapshot| snapshot.text == draft.text);
+        if let Some(mut snapshot) = snapshot {
+            snapshot.focused = false;
+            self.editor = snapshot;
+        } else {
+            self.editor.replace_text(draft.text.clone());
+            self.editor.anchor = 0;
+            self.editor.focus = 0;
+        }
+        self.saved = draft.saved;
+        self.expected_disk = draft.expected_disk;
+        self.dirty_at = draft.dirty_at;
+        self.conflict = draft.conflict.map(|mut conflict| {
+            conflict.note_id = id;
+            conflict
+        });
+    }
+
+    fn restore_note_source(&mut self, path: &PathBuf, source: String) {
+        // M2 EDT-02: a revisited note comes back with its text, caret and
+        // undo stack. Fresh or externally changed notes start with empty
+        // history.
+        if let Some(mut snapshot) = self.take_editor(path, &source) {
+            snapshot.focused = false;
+            self.editor = snapshot;
+        } else {
+            self.editor.replace_text(source.clone());
+            // Open at the top; a new note moves the caret to its end when it is created.
+            self.editor.anchor = 0;
+            self.editor.focus = 0;
+        }
+        self.saved = source;
+    }
+
+    fn reset_locked_note_buffer(&mut self, path: &PathBuf) {
+        // No plaintext in this session: the envelope must never reach the
+        // buffer, and a parked snapshot would bring back the plaintext of
+        // a session that already ended.
+        self.forget_editor(path);
+        self.editor = TextEdit::new("");
+        self.saved.clear();
+    }
+
+    fn refresh_disk_state_after_load(&mut self, id: usize) {
+        self.dirty_at = None;
         self.conflict = None;
         match self.vault.disk_state(id) {
             Ok(state) => self.expected_disk = Some(state),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // The index still lists it but the file vanished. Surface the
-                // same conflict the save path would, instead of writing blind.
+                // The index still lists it but the file vanished. Surface
+                // the same conflict the save path would, instead of
+                // writing blind.
                 self.expected_disk = None;
                 self.conflict = Some(ConflictState {
                     note_id: id,
@@ -3324,28 +4177,26 @@ impl State {
                 self.error = Some(could_not_read_note_state(e));
             }
         }
-        if focus && self.mode == Mode::Editor {
-            self.focus_editor();
-        }
+    }
+
+    fn sync_kanban_after_load(&mut self, id: usize) {
         // Kanban slice 2: Back/Forward and reloads on the Kanban page show
         // the newly selected kanban, or keep the last one.
-        if self.mode == Mode::Kanban {
-            // Per-note encryption (#134, v1): a locked note has nothing the
-            // page may parse or save, so drop a board it was showing and do
-            // not read this note. The lock page (or the empty state) shows.
-            let rel = self.vault.notes[id].rel.clone();
-            let readable = self.vault.notes[id].readable_source().is_some();
-            if !readable {
-                if self.kanban.as_ref().is_some_and(|shown| shown.rel == rel) {
-                    self.clear_kanban();
-                }
-            } else {
-                self.refresh_kanban();
-            }
+        if self.mode != Mode::Kanban {
+            return;
         }
-        // LIF-01: session restore is path-based, so record the note as soon as
-        // it is showing. History navigation and recovery also land here.
-        self.save_settings();
+        // Per-note encryption (#134, v1): a locked note has nothing the
+        // page may parse or save, so drop a board it was showing and do
+        // not read this note. The lock page (or the empty state) shows.
+        let rel = self.vault.notes[id].rel.clone();
+        let readable = self.vault.notes[id].readable_source().is_some();
+        if !readable {
+            if self.kanban.as_ref().is_some_and(|shown| shown.rel == rel) {
+                self.clear_kanban();
+            }
+        } else {
+            self.refresh_kanban();
+        }
     }
 
     pub fn open_from_list(&mut self, id: usize) {
@@ -3514,14 +4365,21 @@ impl State {
                 (entry.path.clone(), entry.caret)
             };
             if let Some(id) = self.note_at_path(&path) {
-                self.history_index = cursor as usize;
                 if self.selected != Some(id) {
+                    // C-01: flush before moving the history cursor or replacing
+                    // the editor; a refused save leaves the current note,
+                    // cursor and caret exactly where they were.
+                    if !self.flush_or_refuse() {
+                        return false;
+                    }
+                    self.history_index = cursor as usize;
                     // History lands on a note behind the vault index page; the
                     // page would cover the editor it just loaded.
                     self.close_vault_index();
-                    self.flush();
                     self.stash_editor();
                     self.load_note_at(id, true);
+                } else {
+                    self.history_index = cursor as usize;
                 }
                 let caret = floor_char_boundary(&self.editor.text, caret);
                 self.editor.anchor = caret;
@@ -3595,12 +4453,29 @@ impl State {
         self.search_results()
     }
 
-    /// Rank notes for an arbitrary query. The sidebar passes its field and the
-    /// command palette passes its own, so both share one title-first order
-    /// without either field borrowing the other's text.
+    /// Rank notes for an arbitrary query. A non-empty query uses the structured
+    /// search-v2 index (operators, diacritics, ranked snippets); an empty one
+    /// keeps the all-notes title order the sidebar has always shown.
     #[must_use]
     pub fn search_results_for(&self, query: &str) -> Vec<usize> {
-        self.vault.search(query)
+        if query.trim().is_empty() {
+            return self.vault.search("");
+        }
+        self.vault
+            .search_v2(query)
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect()
+    }
+
+    /// Structured search-v2 hits (ids, snippets and highlight ranges) for a
+    /// non-empty query. Empty returns no snippets.
+    #[must_use]
+    pub fn search_hits_for(&self, query: &str) -> Vec<muninn_core::SearchResult> {
+        if query.trim().is_empty() {
+            return Vec::new();
+        }
+        self.vault.search_v2(query)
     }
 
     /// Image hits for `query`. Empty when OCR is off or the cache is empty.
@@ -3683,7 +4558,18 @@ impl State {
     // ---- M2 EDT-01: find in the open note -----------------------------------
 
     /// Cmd/Ctrl+F: open the find bar, or refocus it when it is already open.
+    ///
+    /// Find works on the Write buffer. In Read (Preview) it switches to Write
+    /// first, preserving any existing query/matches; Graph and Board also have
+    /// no visible Write buffer, so they switch to Write too. A Kanban page has
+    /// its own Find bar and never opens the note bar.
     pub fn open_find(&mut self) {
+        if matches!(self.mode, Mode::Preview | Mode::Graph | Mode::Board) {
+            self.set_mode(Mode::Editor);
+        }
+        if self.mode != Mode::Editor {
+            return;
+        }
         self.clear_complete();
         if let Some(find) = self.find.as_mut() {
             find.field.focused = true;
@@ -4210,11 +5096,13 @@ impl State {
     /// M2 EDT-05: Enter inside the editor.
     ///
     /// An unclosed `[[` is closed first (`]]`, caret left inside), matching the
-    /// completion flow that the user is still typing. Then a Markdown list
-    /// item continues its marker with the same indentation (numbered items
-    /// advance by one); Enter on an empty item removes the marker and ends the
-    /// list. Everywhere else it inserts a plain newline, as Rune's plain field
-    /// did before.
+    /// completion flow that the user is still typing. Task list items continue
+    /// with a fresh unchecked box and the same bullet/indentation, blockquotes
+    /// continue with their `>` prefix, and ordinary Markdown list items
+    /// continue their marker with the same indentation (numbered items advance
+    /// by one); Enter on an empty marker removes it and ends the block.
+    /// Everywhere else it inserts a plain newline, as Rune's plain field did
+    /// before.
     pub fn editor_enter(&mut self) {
         let (anchor, focus) = self.editor.range();
         if anchor != focus {
@@ -4233,33 +5121,52 @@ impl State {
             .find('\n')
             .map_or(self.editor.text.len(), |at| caret + at);
         let line = self.editor.text[line_start..line_end].to_owned();
-        let Some((indent_len, marker_len, next_marker)) = list_prefix(&line) else {
-            self.editor.insert("\n");
-            return;
-        };
-        let content_start = line_start + indent_len + marker_len;
-        // Enter before the marker is an ordinary paragraph break.
-        if caret < content_start {
-            self.editor.insert("\n");
+        if enter_task_line(&mut self.editor, &line, line_start, line_end, caret)
+            || enter_quote_line(&mut self.editor, &line, line_start, line_end, caret)
+            || enter_list_line(&mut self.editor, &line, line_start, line_end, caret)
+        {
             return;
         }
-        if self.editor.text[content_start..line_end].trim().is_empty() {
-            // Empty item: drop the marker (and its indent) and stay on a blank
-            // line. That is how a Markdown list ends without a trailing item.
-            self.editor.set_selection(line_start, content_start);
-            self.editor.insert("");
-            self.editor.anchor = line_start;
-            self.editor.focus = line_start;
-            return;
-        }
-        let indent = &line[..indent_len];
-        self.editor.insert(&format!("\n{indent}{next_marker}"));
+        self.editor.insert("\n");
     }
 
     /// M2 EDT-05: Tab indents by four spaces at the caret (replacing any
     /// selection) instead of moving focus out of the note.
     pub fn editor_tab(&mut self) {
         self.editor.insert("    ");
+    }
+
+    /// Shift+Tab outdents the caret's line by one level: a leading tab or up
+    /// to four leading spaces, never below column zero. List items lose their
+    /// marker indentation the same way.
+    pub fn editor_shift_tab(&mut self) {
+        let caret = floor_char_boundary(&self.editor.text, self.editor.focus);
+        let line_start = self.editor.text[..caret].rfind('\n').map_or(0, |at| at + 1);
+        let rest = &self.editor.text[line_start..];
+        let remove_len = if rest.starts_with('\t') {
+            1
+        } else {
+            rest.bytes().take_while(|&byte| byte == b' ').count().min(4)
+        };
+        if remove_len == 0 {
+            return;
+        }
+        let remove_end = line_start + remove_len;
+        let adjust = |pos: usize| -> usize {
+            if pos >= remove_end {
+                pos - remove_len
+            } else if pos > line_start {
+                line_start
+            } else {
+                pos
+            }
+        };
+        let anchor = adjust(self.editor.anchor);
+        let focus = adjust(self.editor.focus);
+        self.editor.set_selection(line_start, remove_end);
+        self.editor.insert("");
+        let len = self.editor.text.len();
+        self.editor.set_selection(anchor.min(len), focus.min(len));
     }
 
     /// #111: paste into the Write editor.
@@ -4380,6 +5287,365 @@ impl State {
     /// Collapse or expand the Read properties section for this session (#561).
     pub fn toggle_properties_collapsed(&mut self) {
         self.properties_collapsed = !self.properties_collapsed;
+    }
+
+    /// Collapse or expand the Read links rail's Outline section for this session.
+    pub fn toggle_outline_collapsed(&mut self) {
+        self.outline_collapsed = !self.outline_collapsed;
+    }
+
+    /// Open the flat Properties editor for the selected readable note.
+    ///
+    /// Refuses locked notes (sealing a property edit again needs the lock flow)
+    /// and notes outside Write/Read with a catalogued error in [`State::error`].
+    pub fn open_properties_edit(&mut self) -> bool {
+        self.menu = None;
+        self.error = None;
+        let Some(id) = self.selected else {
+            self.error = Some(t(TextKey::PropertiesErrorNoNote).to_owned());
+            return false;
+        };
+        if !self.mode.is_note_mode() {
+            self.error = Some(t(TextKey::PropertiesErrorNoNote).to_owned());
+            return false;
+        }
+        let Some(note) = self.vault.notes.get(id) else {
+            self.error = Some(t(TextKey::PropertiesErrorNoNote).to_owned());
+            return false;
+        };
+        if note.is_locked() {
+            self.error = Some(t(TextKey::PropertiesErrorLocked).to_owned());
+            return false;
+        }
+        if note.readable_source().is_none() {
+            self.error = Some(t(TextKey::PropertiesErrorNoNote).to_owned());
+            return false;
+        }
+        let rows = property_edit_rows(&self.editor.text);
+        let has_rows = !rows.is_empty();
+        let return_key = if self.mode == Mode::Preview && has_rows {
+            Some("properties-edit-button".to_owned())
+        } else if self.mode == Mode::Editor {
+            Some("editor".to_owned())
+        } else {
+            None
+        };
+        let return_editor_focus = self.mode == Mode::Editor;
+        if let Some(find) = self.find.as_mut() {
+            find.field.focused = false;
+        }
+        self.editor.focused = false;
+        self.search.focused = false;
+        let mut edit = PropertiesEdit {
+            id,
+            rows,
+            error: None,
+            return_key,
+            return_editor_focus,
+            return_search_focus: false,
+        };
+        if let Some(row) = edit
+            .rows
+            .iter_mut()
+            .find(|row| !row.read_only && !row.remove)
+        {
+            row.key.focused = true;
+        }
+        self.properties_edit = Some(edit);
+        true
+    }
+
+    /// Escape or Cancel: close the Properties editor and restore text focus.
+    pub fn cancel_properties_edit(&mut self) {
+        let Some(edit) = self.properties_edit.take() else {
+            return;
+        };
+        self.editor.focused = edit.return_editor_focus && self.mode == Mode::Editor;
+        self.search.focused = edit.return_search_focus && self.mode.is_note_mode();
+        self.error = None;
+    }
+
+    /// Whether the Properties editor modal is open.
+    #[must_use]
+    pub fn properties_edit_open(&self) -> bool {
+        self.properties_edit.is_some()
+    }
+
+    /// Whether the open Properties modal has edits not yet saved.
+    pub(crate) fn properties_edit_pending(&self) -> bool {
+        let Some(edit) = self.properties_edit.as_ref() else {
+            return false;
+        };
+        edit.rows.iter().any(|row| {
+            if row.read_only {
+                return false;
+            }
+            match row.original_key.as_deref() {
+                Some(original) => {
+                    row.remove || row.key.text != original || row.value.text != row.original_value
+                }
+                None => !row.key.text.is_empty() || !row.value.text.is_empty(),
+            }
+        })
+    }
+
+    /// The catalog key of the Properties editor's current inline error.
+    #[must_use]
+    pub fn properties_edit_error(&self) -> Option<TextKey> {
+        self.properties_edit.as_ref().and_then(|edit| edit.error)
+    }
+
+    /// Number of rows currently shown in the Properties editor.
+    #[must_use]
+    pub fn property_row_count(&self) -> usize {
+        self.properties_edit
+            .as_ref()
+            .map_or(0, |edit| edit.rows.len())
+    }
+
+    /// Whether row `index` is an unsupported read-only YAML shape.
+    #[must_use]
+    pub fn property_row_is_read_only(&self, index: usize) -> bool {
+        self.properties_edit
+            .as_ref()
+            .and_then(|edit| edit.rows.get(index))
+            .is_some_and(|row| row.read_only)
+    }
+
+    /// Original YAML text for a read-only row, if that is what `index` is.
+    #[must_use]
+    pub fn property_row_raw(&self, index: usize) -> Option<&str> {
+        self.properties_edit
+            .as_ref()
+            .and_then(|edit| edit.rows.get(index))
+            .filter(|row| row.read_only)
+            .map(|row| row.raw.as_str())
+    }
+
+    /// Key and value text of row `index`, for tests and the modal view.
+    #[must_use]
+    pub fn property_row_text(&self, index: usize) -> Option<(String, String)> {
+        self.properties_edit
+            .as_ref()
+            .and_then(|edit| edit.rows.get(index))
+            .map(|row| (row.key.text.clone(), row.value.text.clone()))
+    }
+
+    /// Append an empty new-property row and focus its key field.
+    pub fn add_property_row(&mut self) {
+        let Some(edit) = self.properties_edit.as_mut() else {
+            return;
+        };
+        for row in &mut edit.rows {
+            row.key.focused = false;
+            row.value.focused = false;
+        }
+        let mut key = TextEdit::new("");
+        key.focused = true;
+        edit.rows.push(PropertyEditRow {
+            key,
+            value: TextEdit::new(""),
+            original_key: None,
+            original_value: String::new(),
+            read_only: false,
+            raw: String::new(),
+            remove: false,
+        });
+    }
+
+    /// Append a new-property row with `key` and `value` already typed.
+    pub fn add_property_row_with(&mut self, key: &str, value: &str) -> bool {
+        if self.properties_edit.is_none() {
+            return false;
+        }
+        self.add_property_row();
+        self.set_property_row(self.property_row_count().saturating_sub(1), key, value)
+    }
+
+    /// Replace the key and value fields of row `index`. Read-only rows refuse.
+    pub fn set_property_row(&mut self, index: usize, key: &str, value: &str) -> bool {
+        let Some(edit) = self.properties_edit.as_mut() else {
+            return false;
+        };
+        let Some(row) = edit.rows.get_mut(index) else {
+            return false;
+        };
+        if row.read_only {
+            return false;
+        }
+        row.key.replace_text(key);
+        row.value.replace_text(value);
+        row.key.focused = false;
+        row.value.focused = false;
+        true
+    }
+
+    /// Mark row `index` for removal, or restore a row already marked.
+    pub fn set_property_row_removed(&mut self, index: usize, removed: bool) -> bool {
+        let Some(edit) = self.properties_edit.as_mut() else {
+            return false;
+        };
+        let Some(row) = edit.rows.get_mut(index) else {
+            return false;
+        };
+        if row.read_only {
+            return false;
+        }
+        row.remove = removed;
+        true
+    }
+
+    /// Mark an editable row for removal (new rows disappear on Save).
+    pub fn remove_property_row(&mut self, index: usize) -> bool {
+        self.set_property_row_removed(index, true)
+    }
+
+    /// Restore a row previously marked for removal.
+    pub fn restore_property_row(&mut self, index: usize) -> bool {
+        self.set_property_row_removed(index, false)
+    }
+
+    fn fail_properties_edit(&mut self, key: TextKey) -> bool {
+        self.error = Some(t(key).to_owned());
+        if let Some(edit) = self.properties_edit.as_mut() {
+            edit.error = Some(key);
+        }
+        false
+    }
+
+    /// Save the Properties editor: splice all changed rows into the current
+    /// readable editor text with the core byte-preserving helpers, then write
+    /// it once through the guarded atomic vault path.
+    ///
+    /// A clean or dirty editor buffer is handled the same way: the splice is
+    /// applied to the current buffer text and saved once, so a dirty draft is
+    /// never overwritten. Invalid keys, duplicate targets, unsupported shapes,
+    /// a closed/opened lock state, a pending conflict, a running sync or a
+    /// failed guarded write all leave the editor and the file untouched.
+    fn property_edit_target_error(&self, id: usize) -> Option<TextKey> {
+        if self.selected != Some(id) {
+            return Some(TextKey::PropertiesErrorNoNote);
+        }
+        let Some(note) = self.vault.notes.get(id) else {
+            return Some(TextKey::PropertiesErrorNoNote);
+        };
+        if note.is_locked() {
+            return Some(TextKey::PropertiesErrorLocked);
+        }
+        if note.readable_source().is_none() {
+            return Some(TextKey::PropertiesErrorNoNote);
+        }
+        if self.sync_running() {
+            return Some(TextKey::PropertiesErrorSync);
+        }
+        if self.conflict.is_some() {
+            return Some(TextKey::PropertiesErrorConflict);
+        }
+        None
+    }
+
+    fn write_property_edit(&mut self, id: usize, text: String) -> bool {
+        let expected = match self.expected_disk {
+            Some(state) => state,
+            None => match self.vault.disk_state(id) {
+                Ok(state) => {
+                    self.expected_disk = Some(state);
+                    state
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.raise_conflict(id, ConflictReason::Deleted, None);
+                    return self.fail_properties_edit(TextKey::PropertiesErrorConflict);
+                }
+                Err(_) => {
+                    return self.fail_properties_edit(TextKey::PropertiesErrorSaveFailed);
+                }
+            },
+        };
+        let preimage = self.history_preimage(id);
+        match self.vault.write_note_if_unmodified(id, &text, expected) {
+            Ok(true) => {
+                self.record_history_preimage(preimage);
+                let old_anchor = self.editor.anchor;
+                let old_focus = self.editor.focus;
+                self.editor.replace_text(text.clone());
+                let len = self.editor.text.len();
+                self.editor
+                    .set_selection(old_anchor.min(len), old_focus.min(len));
+                self.saved = text;
+                self.last_save = Some(self.now);
+                self.dirty_at = None;
+                self.error = None;
+                self.expected_disk = self.vault.disk_state(id).ok();
+                self.graph.sync(&self.vault);
+                self.graph_cards_changed();
+                if let Some(rel) = self.selected_rel().map(str::to_owned) {
+                    self.after_save(&rel);
+                }
+                self.refresh_watch();
+                self.cancel_properties_edit();
+                true
+            }
+            Ok(false) => {
+                let observed = self.vault.disk_state(id).ok();
+                self.raise_conflict(id, ConflictReason::Modified, observed);
+                self.fail_properties_edit(TextKey::PropertiesErrorConflict)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.raise_conflict(id, ConflictReason::Deleted, None);
+                self.fail_properties_edit(TextKey::PropertiesErrorConflict)
+            }
+            Err(error) => {
+                self.log_save_failure(&error);
+                if let Some(edit) = self.properties_edit.as_mut() {
+                    edit.error = Some(TextKey::PropertiesErrorSaveFailed);
+                }
+                self.error = Some(could_not_save(error));
+                false
+            }
+        }
+    }
+
+    /// Save the Properties editor: splice all changed rows into the current
+    /// readable editor text with the core byte-preserving helpers, then write
+    /// it once through the guarded atomic vault path.
+    ///
+    /// A clean or dirty editor buffer is handled the same way: the splice is
+    /// applied to the current buffer text and saved once, so a dirty draft is
+    /// never overwritten. Invalid keys, duplicate targets, unsupported shapes,
+    /// a closed/opened lock state, a pending conflict, a running sync or a
+    /// failed guarded write all leave the editor and the file untouched.
+    pub fn submit_properties_edit(&mut self) -> bool {
+        let Some(edit) = self.properties_edit.as_ref() else {
+            return false;
+        };
+        let id = edit.id;
+        let specs: Vec<PropertyEditSpec> = edit
+            .rows
+            .iter()
+            .map(|row| PropertyEditSpec {
+                original_key: row.original_key.clone(),
+                key: row.key.text.clone(),
+                value: row.value.text.clone(),
+                original_value: row.original_value.clone(),
+                read_only: row.read_only,
+                remove: row.remove,
+            })
+            .collect();
+        if let Some(error) = self.property_edit_target_error(id) {
+            return self.fail_properties_edit(error);
+        }
+        if let Some(error) = property_edit_validation_error(&specs) {
+            return self.fail_properties_edit(error);
+        }
+        let text = match apply_property_edits(&specs, &self.editor.text) {
+            Ok(text) => text,
+            Err(error) => return self.fail_properties_edit(error),
+        };
+        if text == self.editor.text {
+            self.cancel_properties_edit();
+            return true;
+        }
+        self.write_property_edit(id, text)
     }
 
     /// Content spacing at the current density. Comfortable returns `base`
@@ -5292,14 +6558,45 @@ impl State {
         self.selected.is_some() && self.editor.text != self.saved
     }
 
+    /// Prose words in the open note: body text after YAML frontmatter, with
+    /// fenced code blocks and bare/inline URL targets excluded. Markdown
+    /// syntax characters attached to a word do not create extra words.
     #[must_use]
     pub fn words(&self) -> usize {
-        self.editor.text.split_whitespace().count()
+        prose_word_count(&self.editor.text)
+    }
+
+    /// Estimated reading time in whole minutes at about 200 words per minute
+    /// (an empty note is 0 minutes; any prose is at least 1).
+    #[must_use]
+    pub fn reading_minutes(&self) -> usize {
+        let words = self.words();
+        if words == 0 { 0 } else { words.div_ceil(200) }
     }
 
     #[must_use]
     pub fn link_total(&self) -> usize {
         self.vault.notes.iter().map(|n| n.links.len()).sum()
+    }
+
+    /// Whether any host's sync engine currently owns the vault for a batch.
+    /// M-06 uses this to refuse lock writes that would race the provider.
+    fn sync_running(&self) -> bool {
+        #[cfg(feature = "native")]
+        if self.sync_ui.phase.is_running() {
+            return true;
+        }
+        if self.web_sync.phase.is_running() {
+            return true;
+        }
+        #[cfg(feature = "android-sync")]
+        if matches!(
+            self.android_sync.phase,
+            crate::android_sync::AndroidSyncPhase::Running
+        ) {
+            return true;
+        }
+        false
     }
 
     /// Write the open note if its text changed, and refresh the vault's links.
@@ -5331,19 +6628,9 @@ impl State {
         }
         let expected = match self.expected_disk {
             Some(state) => state,
-            None => match self.vault.disk_state(id) {
-                Ok(state) => {
-                    self.expected_disk = Some(state);
-                    state
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.raise_conflict(id, ConflictReason::Deleted, None);
-                    return true;
-                }
-                Err(e) => {
-                    self.error = Some(could_not_save(e));
-                    return false;
-                }
+            None => match self.ensure_save_disk(id) {
+                Ok(state) => state,
+                Err(done) => return done,
             },
         };
         // Per-note encryption (#133): a locked note's buffer is plaintext in
@@ -5352,9 +6639,9 @@ impl State {
         // the new body in the same reindex. With no session (locked again) or
         // a failed seal nothing is written and the buffer stays dirty; #134
         // says why in the status bar.
-        let envelope = if self.vault.notes[id].is_locked() {
+        let sealed = if self.vault.notes[id].is_locked() {
             match self.seal_for_write(id, &text) {
-                Some(envelope) => Some(envelope),
+                Some(sealed) => Some(sealed),
                 None => {
                     self.error = Some(t(TextKey::LockRefusedSave).to_owned());
                     return false;
@@ -5363,24 +6650,19 @@ impl State {
         } else {
             None
         };
-        let written = match envelope.as_deref() {
-            Some(envelope) => self
+        // Record the exact current disk bytes (the envelope for a locked
+        // note) before overwriting; a failed write never records a snapshot.
+        let preimage = self.history_preimage(id);
+        let written = match sealed.as_ref() {
+            Some((envelope, _)) => self
                 .vault
                 .write_locked_note_if_unmodified(id, envelope, &text, expected),
             None => self.vault.write_note_if_unmodified(id, &text, expected),
         };
         match written {
             Ok(true) => {
-                // `saved` stays the plaintext buffer, so dirty detection keeps
-                // working: an unlocked note is compared with what was typed,
-                // not with the envelope it was sealed into.
-                self.saved = text;
-                self.last_save = Some(self.now);
-                self.dirty_at = None;
-                self.error = None;
-                self.expected_disk = self.vault.disk_state(id).ok();
-                self.graph.sync(&self.vault);
-                self.graph_cards_changed();
+                self.record_history_preimage(preimage);
+                self.record_saved_note(id, text, sealed);
                 if let Some(rel) = self.selected_rel().map(str::to_owned) {
                     self.after_save(&rel);
                 }
@@ -5406,6 +6688,48 @@ impl State {
                 false
             }
         }
+    }
+
+    fn ensure_save_disk(&mut self, id: usize) -> Result<DiskState, bool> {
+        match self.vault.disk_state(id) {
+            Ok(state) => {
+                self.expected_disk = Some(state);
+                Ok(state)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.raise_conflict(id, ConflictReason::Deleted, None);
+                Err(true)
+            }
+            Err(e) => {
+                self.error = Some(could_not_save(e));
+                Err(false)
+            }
+        }
+    }
+
+    fn note_rel(&self, id: usize) -> Option<String> {
+        self.vault.notes.get(id).map(|note| note.rel.clone())
+    }
+
+    fn record_saved_note(&mut self, id: usize, text: String, sealed: Option<(String, u64)>) {
+        // H-01: the session sealed a new revision and it is now on disk, so
+        // raise the local rollback mark before the session key can be released
+        // by a lock, expiry or restart.
+        if let Some((_, rev)) = sealed
+            && let Some(rel) = self.note_rel(id)
+        {
+            self.record_lock_rev(&rel, rev);
+        }
+        // `saved` stays the plaintext buffer, so dirty detection keeps working:
+        // an unlocked note is compared with what was typed, not with the
+        // envelope it was sealed into.
+        self.saved = text;
+        self.last_save = Some(self.now);
+        self.dirty_at = None;
+        self.error = None;
+        self.expected_disk = self.vault.disk_state(id).ok();
+        self.graph.sync(&self.vault);
+        self.graph_cards_changed();
     }
 
     /// TRU-01: user-initiated retry after an IO error. Resets the autosave
@@ -5449,7 +6773,23 @@ impl State {
     /// recovery copy unless the note is locked: a locked note never writes a
     /// plaintext sidecar (#132), so its unsaved edits would be lost. In that
     /// case the quit is refused and [`State::error`] says why.
+    ///
+    /// C-01: parked drafts (the only copy of a dirty buffer left by Kanban
+    /// Save-copy navigation) follow the same rule: every plain draft is saved
+    /// or kept in its recovery copy, while a parked locked draft must save
+    /// (never a plaintext recovery file) or the quit is refused.
     fn flush_note_before_quit(&mut self) -> bool {
+        let active = self.flush_active_note_before_quit();
+        let active_error = if active { None } else { self.error.take() };
+        let parked = self.flush_parked_drafts_before_quit();
+        if !active {
+            self.error = active_error;
+            return false;
+        }
+        parked
+    }
+
+    fn flush_active_note_before_quit(&mut self) -> bool {
         let was_dirty = self.dirty();
         self.save_now();
         if !was_dirty || !self.dirty() {
@@ -5471,6 +6811,106 @@ impl State {
             Err(error) => {
                 self.error = Some(could_not_persist_recovery(error));
                 false
+            }
+        }
+    }
+
+    fn flush_parked_drafts_before_quit(&mut self) -> bool {
+        let paths: Vec<PathBuf> = self.parked_drafts.keys().cloned().collect();
+        let mut preserved = true;
+        for path in paths {
+            let Some(draft) = self.parked_drafts.get(&path).cloned() else {
+                continue;
+            };
+            let rel = muninn_core::rel_path(&path, &self.vault.root)
+                .unwrap_or_else(|| muninn_core::slash_path(&path));
+            if draft.conflict.is_none() && draft.text == draft.saved {
+                self.parked_drafts.remove(&path);
+                continue;
+            }
+            let note_id = self
+                .vault
+                .notes
+                .iter()
+                .find(|note| note.path == path || note.rel == rel)
+                .map(|note| note.id);
+            let locked = draft.locked || note_id.is_some_and(|id| self.vault.notes[id].is_locked());
+            if note_id.is_some_and(|id| self.save_parked_draft(id, &rel, &draft)) {
+                self.parked_drafts.remove(&path);
+                self.clear_recovery(&rel);
+                continue;
+            }
+            if locked {
+                self.error = Some(t(TextKey::LockRefusedSave).to_owned());
+                self.log_event(
+                    "lock",
+                    &format!("quit refused: a parked locked draft for {rel} cannot be saved"),
+                );
+                preserved = false;
+                continue;
+            }
+            match self.recovery.save(&rel, &draft.text) {
+                Ok(()) => {
+                    self.log_event(
+                        "recovery",
+                        &format!("parked dirty note kept in its recovery copy on quit: {rel}"),
+                    );
+                }
+                Err(error) => {
+                    self.error = Some(could_not_persist_recovery(error));
+                    preserved = false;
+                }
+            }
+        }
+        preserved
+    }
+
+    /// Save one parked draft through the same guarded write the open-note save
+    /// uses, including sealing when the note is locked and has a session.
+    /// Returns `false` for a pending conflict, a stale disk identity, a lock
+    /// without a session, or an IO failure so the caller can fall back to a
+    /// plaintext recovery copy (or refuse a locked draft).
+    fn save_parked_draft(&mut self, id: usize, rel: &str, draft: &ParkedDraft) -> bool {
+        if draft.conflict.is_some() || draft.text == draft.saved {
+            return false;
+        }
+        let Some(expected) = draft
+            .expected_disk
+            .or_else(|| self.vault.disk_state(id).ok())
+        else {
+            return false;
+        };
+        let preimage = self.history_preimage(id);
+        if self
+            .vault
+            .notes
+            .get(id)
+            .is_some_and(|note| note.is_locked())
+        {
+            let Some((envelope, rev)) = self.seal_for_write(id, &draft.text) else {
+                return false;
+            };
+            match self
+                .vault
+                .write_locked_note_if_unmodified(id, &envelope, &draft.text, expected)
+            {
+                Ok(true) => {
+                    self.record_history_preimage(preimage);
+                    self.record_lock_rev(rel, rev);
+                    true
+                }
+                Ok(false) | Err(_) => false,
+            }
+        } else {
+            match self
+                .vault
+                .write_note_if_unmodified(id, &draft.text, expected)
+            {
+                Ok(true) => {
+                    self.record_history_preimage(preimage);
+                    true
+                }
+                Ok(false) | Err(_) => false,
             }
         }
     }
@@ -5712,26 +7152,36 @@ impl State {
             .map(|key| key.seal(text))
     }
 
-    /// [`State::seal_note`] for a write: the envelope, or `None` when the note
-    /// has no session or the seal failed.
+    /// [`State::seal_note`] for a write: the envelope plus the revision it was
+    /// sealed at, or `None` when the note has no session or the seal failed.
     ///
     /// The caller must not write `text` in that case: it would replace a locked
     /// note's envelope with its plaintext. The failure is logged by note key
     /// only; the user-facing message ships with the lock UI.
-    fn seal_for_write(&mut self, id: usize, text: &str) -> Option<String> {
-        match self.seal_note(id, text) {
-            Some(Ok(envelope)) => Some(envelope),
-            Some(Err(error)) => {
-                self.log_event("seal-failed", &format!("{}: {error}", self.note_key(id)));
+    fn seal_for_write(&mut self, id: usize, text: &str) -> Option<(String, u64)> {
+        let rel = self.vault.notes.get(id)?.rel.clone();
+        let now = self.now;
+        let sealed = match self.lock_sessions.get_mut(&rel, now) {
+            Some(key) => key
+                .seal(text)
+                .map(|envelope| (envelope, key.rev()))
+                .map_err(|error| error.to_string()),
+            None => Err("no unlocked session".to_owned()),
+        };
+        match sealed {
+            Ok(sealed) => Some(sealed),
+            Err(error) => {
+                self.log_event("seal-failed", &format!("{rel}: {error}"));
                 None
             }
-            None => {
-                self.log_event(
-                    "seal-failed",
-                    &format!("{}: no unlocked session", self.note_key(id)),
-                );
-                None
-            }
+        }
+    }
+
+    /// H-01: raise the local rollback mark after a sealed write succeeds. A
+    /// persistence failure is logged and the in-memory mark still only rises.
+    fn record_lock_rev(&mut self, rel: &str, rev: u64) {
+        if let Err(error) = self.lock_revs.record(rel, rev) {
+            self.log_event("lock-revs-record-failed", &format!("{rel}: {error}"));
         }
     }
 
@@ -5765,6 +7215,11 @@ impl State {
     fn begin_lock_prompt(&mut self, id: usize, kind: LockPromptKind) {
         self.menu = None;
         self.load_note(id, false);
+        // C-01: if the current buffer could not be saved, `load_note` refused
+        // the swap; do not open a prompt that would act on the wrong note.
+        if self.selected != Some(id) {
+            return;
+        }
         self.dismiss_palette();
         let mut password = TextEdit::new("").secure();
         password.focused = true;
@@ -5835,9 +7290,21 @@ impl State {
     /// Seal the editor buffer (never the plaintext on disk) and show the note
     /// locked again.
     fn apply_lock_note(&mut self, id: usize, password: &str) {
-        // A save first keeps any ordinary edits; sealing happens on the buffer
-        // the editor holds, which is exactly what `flush` just wrote.
-        self.flush();
+        // M-06: a lock writes an envelope to the vault. Never do that across a
+        // running sync batch; keep the prompt open so the user can retry after
+        // the run ends.
+        if self.sync_running() {
+            self.log_event("lock", "refused: sync is running");
+            self.lock_prompt_error(TextKey::SyncStatusWaitForRun);
+            return;
+        }
+        // C-01: save first, and refuse the lock if the buffer could not be
+        // saved (a conflict or IO error must not be overwritten by sealing the
+        // in-memory text over the file's guarded state).
+        if !self.flush_or_refuse_with(TextKey::LockRefusedSave) {
+            self.lock_prompt_error(TextKey::LockRefusedSave);
+            return;
+        }
         let Some(note_id) = self
             .vault
             .notes
@@ -5870,12 +7337,44 @@ impl State {
                 // session/key/overlay and the buffer, then show the locked page.
                 self.forget_unlocked_note(id);
                 self.load_note_at(id, false);
+                // Locking must not leave the pre-lock plaintext versions in
+                // local history; later saves record envelope snapshots again.
+                // A failed cleanup keeps the encrypted file but warns honestly
+                // and records the note for a palette retry.
+                let mut cleanup_failed = false;
+                if let Some(rel) = self.note_rel(id) {
+                    match self.clear_history_after_lock(&rel) {
+                        Ok(_) => {
+                            self.pending_history_cleanup.remove(&rel);
+                        }
+                        Err(error) => {
+                            cleanup_failed = true;
+                            self.log_event(
+                                "history-failed",
+                                &format!("{rel}: lock cleanup failed: {error}"),
+                            );
+                            self.pending_history_cleanup.insert(rel);
+                        }
+                    }
+                }
+                self.refresh_history();
                 self.graph.sync(&self.vault);
                 self.graph_cards_changed();
                 self.refresh_watch();
                 self.lock_prompt = None;
-                self.error = None;
-                self.log_event("lock", &format!("{}: locked", self.note_key(id)));
+                if cleanup_failed {
+                    self.error = Some(t(TextKey::LockHistoryCleanupFailed).to_owned());
+                    self.log_event(
+                        "lock",
+                        &format!(
+                            "{}: locked; plaintext history cleanup failed",
+                            self.note_key(id)
+                        ),
+                    );
+                } else {
+                    self.error = None;
+                    self.log_event("lock", &format!("{}: locked", self.note_key(id)));
+                }
             }
             Ok(false) => {
                 // Another writer changed the file first; nothing was written.
@@ -6019,6 +7518,15 @@ impl State {
         {
             self.lock_sessions.touch(&rel, now);
         }
+        let parked_dirty: Vec<String> = self
+            .parked_drafts
+            .iter()
+            .filter(|(_, draft)| draft.text != draft.saved || draft.conflict.is_some())
+            .filter_map(|(path, _)| muninn_core::rel_path(path, &self.vault.root))
+            .collect();
+        for rel in parked_dirty {
+            self.lock_sessions.touch(&rel, now);
+        }
         let expired = self.lock_sessions.expire(now);
         if expired.is_empty() {
             return false;
@@ -6027,6 +7535,11 @@ impl State {
             // `expire` already dropped the key; only the buffers are left.
             if let Some(id) = self.note_id(rel) {
                 self.purge_unlocked_buffer(id);
+            } else {
+                // The note may have vanished while a parked draft of its
+                // plaintext remained; drop that too when the session ends.
+                let path = self.vault.root.join(rel);
+                self.forget_editor(&path);
             }
         }
         #[cfg(feature = "native")]
@@ -6046,7 +7559,14 @@ impl State {
             .map(|entry| (entry.rel.clone(), entry.slot))
             .collect();
         for (rel, slot) in entries {
+            // Only an Editor row that represents a memory-only retained draft
+            // owns its parked draft. Dismissing an unrelated Kanban copy for
+            // the same note must leave a newer parked Write buffer alone.
+            let retained = slot == RecoverySlot::Editor && self.has_retained_recovery(&rel);
             self.clear_recovery_slot(&rel, slot);
+            if retained {
+                self.remove_parked_draft_rel(&rel);
+            }
         }
         self.recovered.clear();
         true
@@ -6054,8 +7574,12 @@ impl State {
 
     /// Throw away the recovery copies for `rel` (and their banner rows).
     pub fn discard_recovery(&mut self, rel: &str) -> bool {
+        let retained = self.has_retained_recovery(rel);
         self.clear_recovery_slot(rel, RecoverySlot::Editor);
         self.clear_recovery_slot(rel, RecoverySlot::Kanban);
+        if retained {
+            self.remove_parked_draft_rel(rel);
+        }
         true
     }
 
@@ -6094,6 +7618,18 @@ impl State {
                 }
             };
         }
+        let parked_draft = self.parked_draft_for_rel(rel);
+        if let Some((_, draft)) = &parked_draft
+            && draft.locked
+        {
+            self.error = Some(t(TextKey::LockRefusedSave).to_owned());
+            return false;
+        }
+        if let Some((_, draft)) = &parked_draft
+            && self.vault.notes.iter().all(|note| note.rel != rel)
+        {
+            return self.restore_missing_note_text(rel, &draft.text);
+        }
         // Per-note encryption (#133): a banner row can outlive a note that
         // another writer locked during this session, and its `.txt` is the
         // plaintext buffer. Never restore it into the vault or the editor;
@@ -6108,6 +7644,12 @@ impl State {
         if crate::board_safety::is_board_rel(rel) {
             return self.restore_board_recovery(rel);
         }
+        let existing_id = self.vault.notes.iter().find(|n| n.rel == rel).map(|n| n.id);
+        if parked_draft.is_some()
+            && let Some(id) = existing_id
+        {
+            return self.restore_parked_recovery_note(rel, id);
+        }
         // A kanban note's editor copy opens on the Kanban page when that is
         // the only copy (the slot both used to share). When the page already
         // has its own copy, this text is Write's buffer: it goes into the
@@ -6119,7 +7661,7 @@ impl State {
         {
             return self.restore_kanban_recovery(rel, &text, RecoverySlot::Editor);
         }
-        let Some(id) = self.vault.notes.iter().find(|n| n.rel == rel).map(|n| n.id) else {
+        let Some(id) = existing_id else {
             return self.restore_missing_note(rel);
         };
         // Read the copy before flushing: a flush of the same note may save the
@@ -6132,14 +7674,19 @@ impl State {
             }
         };
         // Never silently replace a different dirty buffer that is still open.
-        self.flush();
-        if self.dirty() {
-            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeRestore) {
             return false;
         }
         let path = self.vault.notes[id].path.clone();
-        let source =
-            fs::read_to_string(&path).unwrap_or_else(|_| self.vault.notes[id].source.clone());
+        // An explicit restore replaces any older parked draft of this note.
+        self.parked_drafts.remove(&path);
+        // H-02: the note body comes from the vault's store, not std::fs, so a
+        // logical browser/SAF vault restores against its real bytes.
+        let source = self
+            .vault
+            .store()
+            .read_to_string(&path)
+            .unwrap_or_else(|_| self.vault.notes[id].source.clone());
         self.selected = Some(id);
         self.selected_path = Some(path);
         self.graph_cards_changed();
@@ -6164,6 +7711,33 @@ impl State {
         // restored buffer recoverable until it is saved again.
         let buffer = self.editor.text.clone();
         if let Err(e) = self.recovery.save(rel, &buffer) {
+            self.error = Some(could_not_persist_recovery(e));
+        }
+        self.log_event("recovery", &format!("restored {rel}"));
+        self.recovered
+            .retain(|entry| !(entry.rel == rel && entry.slot == RecoverySlot::Editor));
+        true
+    }
+
+    /// Restore a draft held only in `parked_drafts` after its note reappeared
+    /// in the index. Opening goes through the normal guarded note swap so a
+    /// different unsaved buffer is never replaced.
+    fn restore_parked_recovery_note(&mut self, rel: &str, id: usize) -> bool {
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeRestore) {
+            return false;
+        }
+        let target = self.vault.notes[id].path.clone();
+        self.load_note_at(id, false);
+        if self.selected != Some(id) || self.parked_drafts.contains_key(&target) {
+            return false;
+        }
+        let text = self.editor.text.clone();
+        self.recovery_rel = Some(rel.to_owned());
+        self.recovery_text = Some(text.clone());
+        self.recovery_at = None;
+        self.recovery_written_at = Some(self.now);
+        self.recovery_pending_text = None;
+        if let Err(e) = self.recovery.save(rel, &text) {
             self.error = Some(could_not_persist_recovery(e));
         }
         self.log_event("recovery", &format!("restored {rel}"));
@@ -6203,25 +7777,81 @@ impl State {
                 return false;
             }
         };
+        self.restore_missing_note_text(rel, &text)
+    }
+
+    fn restore_missing_note_text(&mut self, rel: &str, text: &str) -> bool {
+        // C-01: rebuilding a missing note ends in a reload; refuse if the open
+        // buffer could not be saved so the recovery copy is not wasted.
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeRestore) {
+            return false;
+        }
         if !safe_rel(rel) {
             self.error = Some(refusing_unsafe_recovery_path(rel));
             return false;
         }
         let path = self.vault.root.join(rel);
+        // H-02: a sidecar's rel is untrusted (it lives in the state dir).
+        // Refuse paths outside the vault, including through a symlinked folder
+        // on a local filesystem, before creating folders or the note.
+        if !self.restore_path_inside_vault(&path) {
+            self.error = Some(refusing_unsafe_recovery_path(rel));
+            return false;
+        }
+        let store = self.vault.store();
         if let Some(parent) = path.parent()
-            && let Err(e) = fs::create_dir_all(parent)
+            && let Err(e) = store.create_dir_all(parent)
         {
             self.error = Some(could_not_recreate_note_folder(e));
             return false;
         }
-        if let Err(e) = fs::write(&path, &text) {
-            self.error = Some(could_not_recreate_note(e));
+        // `create_dir_all` may have followed a symlink planted inside the
+        // vault; check containment again now that the parents exist.
+        if !self.restore_path_inside_vault(&path) {
+            self.error = Some(refusing_unsafe_recovery_path(rel));
+            return false;
+        }
+        if let Err(e) = store.create_new(&path, text.as_bytes()) {
+            self.error = Some(if e.kind() == io::ErrorKind::AlreadyExists {
+                muninn_i18n::already_exists(rel)
+            } else {
+                could_not_recreate_note(e)
+            });
             return false;
         }
         // The text is on disk now, so this copy has served its purpose.
         self.clear_recovery(rel);
+        // An explicit recovery restore supersedes any older parked draft for
+        // this path, so the reload shows the restored text.
+        self.remove_parked_draft_rel(rel);
         self.reload(Some(path));
         true
+    }
+
+    /// H-02: is `path` safely below the vault root for a recovery restore?
+    ///
+    /// Lexically it must be a normal relative path. A local filesystem store
+    /// additionally resolves symlinks through `doc_sync::inside_vault`; a
+    /// logical store has no host symlinks, so the lexical rule is complete
+    /// (matching `doc_sync`'s browser branch) and must not be sent to the
+    /// native filesystem's `canonicalize` on a synthetic root.
+    fn restore_path_inside_vault(&self, path: &Path) -> bool {
+        let root = &self.vault.root;
+        let Ok(rel) = path.strip_prefix(root) else {
+            return false;
+        };
+        if rel.as_os_str().is_empty()
+            || !rel
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return false;
+        }
+        if self.vault.store().capabilities().local_path {
+            crate::doc_sync::inside_vault(root, path)
+        } else {
+            true
+        }
     }
 
     // ---- SAF-03: external-change watcher (metadata polling) ------------------
@@ -6296,6 +7926,12 @@ impl State {
             self.watched = Some(snapshot);
             return false;
         }
+        if self.properties_edit_pending() {
+            // Keep the pending Properties rows on screen; retry after the modal
+            // is saved or cancelled instead of discarding them under the user.
+            self.watched = Some(previous);
+            return false;
+        }
         if let Some(id) = self.selected {
             let rel = self.vault.notes[id].rel.clone();
             let before = previous.note(&rel);
@@ -6342,6 +7978,19 @@ impl State {
         let Some(conflict) = self.conflict.take() else {
             return false;
         };
+        // The editor buffer must belong to the note the conflict names; never
+        // write one note's text into another note's file.
+        let buffer_matches = self.selected == Some(conflict.note_id)
+            && self.vault.notes.get(conflict.note_id).is_some_and(|note| {
+                self.selected_path
+                    .as_ref()
+                    .is_some_and(|path| path == &note.path)
+            });
+        if !buffer_matches {
+            self.conflict = Some(conflict);
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            return false;
+        }
         let text = self.editor.text.clone();
         // Per-note encryption (#133): keeping the buffer of a locked note
         // means writing a fresh envelope, never the plaintext. Without a
@@ -6351,9 +8000,16 @@ impl State {
             .notes
             .get(conflict.note_id)
             .is_some_and(|note| note.is_locked());
-        let envelope = if locked {
+        // M-06: never write a conflict resolution across a running sync batch,
+        // least of all a sealed envelope the sync snapshot could race.
+        if self.sync_running() {
+            self.error = Some(t(TextKey::SyncStatusWaitForRun).to_owned());
+            self.conflict = Some(conflict);
+            return false;
+        }
+        let sealed = if locked {
             match self.seal_for_write(conflict.note_id, &text) {
-                Some(envelope) => Some(envelope),
+                Some(sealed) => Some(sealed),
                 None => {
                     self.conflict = Some(conflict);
                     return false;
@@ -6362,31 +8018,32 @@ impl State {
         } else {
             None
         };
-        let written = match envelope.as_deref() {
+        self.write_conflict_keep_mine(conflict, text, sealed)
+    }
+
+    fn write_conflict_keep_mine(
+        &mut self,
+        conflict: ConflictState,
+        text: String,
+        sealed: Option<(String, u64)>,
+    ) -> bool {
+        let id = conflict.note_id;
+        // The other writer's bytes (an envelope for a locked note) are the
+        // preimage of this overwrite; record them only when it lands.
+        let preimage = self.history_preimage(id);
+        let written = match sealed.as_ref() {
             // The sealed write also installs the exact plaintext as the
             // session overlay, so the index reflects this conflict resolution.
-            Some(envelope) => self
-                .vault
-                .write_locked_note(conflict.note_id, envelope, &text),
-            None => self.vault.write_note(conflict.note_id, &text),
+            Some((envelope, _)) => self.vault.write_locked_note(id, envelope, &text),
+            None => self.vault.write_note(id, &text),
         };
         match written {
             Ok(()) => {
+                self.record_history_preimage(preimage);
+                self.record_saved_note(id, text, sealed);
                 // Plaintext, as after a sealed autosave: dirty detection keeps
                 // comparing the buffer with what the user typed.
-                self.saved = text;
-                self.last_save = Some(self.now);
-                self.dirty_at = None;
-                self.error = None;
-                self.expected_disk = self.vault.disk_state(conflict.note_id).ok();
-                self.graph.sync(&self.vault);
-                self.graph_cards_changed();
-                if let Some(rel) = self
-                    .vault
-                    .notes
-                    .get(conflict.note_id)
-                    .map(|n| n.rel.clone())
-                {
+                if let Some(rel) = self.note_rel(id) {
                     self.clear_recovery(&rel);
                 }
                 self.refresh_watch();
@@ -6460,15 +8117,10 @@ impl State {
         let title = format!("{} (conflict {})", note.title, conflict_stamp());
         let folder = note.folder().to_owned();
         let original = note.path.clone();
-        let path = match self.vault.create_note_in(&title, &folder) {
-            Ok(path) => path,
-            Err(e) => {
-                self.error = Some(could_not_save_copy(e));
-                self.conflict = Some(conflict);
-                return false;
-            }
-        };
-        if let Err(e) = fs::write(&path, mine) {
+        // H-02/M-01: write the full typed body through the vault's atomic store
+        // in one step. Creating the default stub first and then writing it with
+        // std::fs bypassed OPFS/SAF and could leave an empty orphan copy.
+        if let Err(e) = self.vault.create_note_with_body_in(&title, &folder, &mine) {
             self.error = Some(could_not_save_copy(e));
             self.conflict = Some(conflict);
             return false;
@@ -6505,7 +8157,10 @@ impl State {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, t(TextKey::NoteNoLongerIndexed))
             })?;
-        let source = fs::read_to_string(&path)?;
+        // H-02: read through the vault's store so conflict "Load theirs" works
+        // on logical (OPFS/SAF) vaults instead of calling std::fs on a path the
+        // host cannot open.
+        let source = self.vault.store().read_to_string(&path)?;
         // EDT-02: resolving a conflict by loading the disk bytes discards the
         // buffer's undo stack; the parked snapshot must go with it.
         self.forget_editor(&path);
@@ -6570,20 +8225,264 @@ impl State {
         self.dirty_at = None;
     }
 
+    /// H-03: snapshot the plaintext overlay of every locked note that has a
+    /// live session in this window. The vault holds overlays in memory only,
+    /// so a reopen built from disk envelopes would otherwise lose them while
+    /// `lock_sessions` still believes the notes are unlocked.
+    fn unlocked_overlays(&self) -> Vec<UnlockedOverlay> {
+        self.vault
+            .notes
+            .iter()
+            .filter(|note| note.is_locked() && self.lock_sessions.contains(&note.rel))
+            .filter_map(|note| {
+                note.readable_source().map(|text| UnlockedOverlay {
+                    rel: note.rel.clone(),
+                    text: text.to_owned(),
+                    envelope: note.source.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// H-03: reinstall the snapshotted overlays on a freshly opened vault and
+    /// drop sessions for notes that no longer exist, are no longer locked, or
+    /// whose stored envelope changed while unlocked. Only notes whose new disk
+    /// source still equals the original envelope keep their overlay/session.
+    fn reinstall_unlocked_overlays(&mut self, overlays: Vec<UnlockedOverlay>) {
+        let live_locked: HashSet<String> = self
+            .vault
+            .notes
+            .iter()
+            .filter(|note| note.is_locked())
+            .map(|note| note.rel.clone())
+            .collect();
+        self.lock_sessions
+            .retain_rels(|rel| live_locked.contains(rel));
+        for overlay in overlays {
+            if !self.lock_sessions.contains(&overlay.rel) {
+                continue;
+            }
+            let matched = self
+                .vault
+                .notes
+                .iter()
+                .find(|note| {
+                    note.rel == overlay.rel && note.is_locked() && note.source == overlay.envelope
+                })
+                .map(|note| note.id);
+            if let Some(id) = matched {
+                self.vault.set_unlocked_source(id, overlay.text);
+                continue;
+            }
+            let path = self
+                .vault
+                .notes
+                .iter()
+                .find(|note| note.rel == overlay.rel)
+                .map(|note| note.path.clone())
+                .unwrap_or_else(|| self.vault.root.join(&overlay.rel));
+            self.lock_sessions.remove(&overlay.rel);
+            self.forget_editor(&path);
+            self.clear_recovery(&overlay.rel);
+            self.log_event(
+                "lock",
+                &format!("{}: overlay dropped after envelope change", overlay.rel),
+            );
+        }
+    }
+
+    /// H-04: after a reopen replaced the positional note ids, point `selected`
+    /// (and a pending conflict) back at the same note by path/rel. If the note
+    /// vanished, clear the selection and editor so the stale id can never
+    /// address a different file.
+    fn rebind_selected_after_reopen(
+        &mut self,
+        selected_rel: Option<String>,
+        selected_path: Option<PathBuf>,
+        conflict_rel: Option<String>,
+        selected_locked: bool,
+    ) {
+        let id = selected_rel
+            .as_deref()
+            .and_then(|rel| {
+                self.vault
+                    .notes
+                    .iter()
+                    .find(|note| note.rel == rel)
+                    .map(|note| note.id)
+            })
+            .or_else(|| {
+                selected_path.as_ref().and_then(|path| {
+                    self.vault
+                        .notes
+                        .iter()
+                        .find(|note| &note.path == path)
+                        .map(|note| note.id)
+                })
+            });
+        match id {
+            Some(id) => {
+                self.selected = Some(id);
+                self.selected_path = Some(self.vault.notes[id].path.clone());
+                if self.conflict.is_some() {
+                    let new_conflict = conflict_rel.as_deref().and_then(|rel| {
+                        self.vault
+                            .notes
+                            .iter()
+                            .find(|note| note.rel == rel)
+                            .map(|note| note.id)
+                    });
+                    match new_conflict {
+                        Some(note_id) => {
+                            if let Some(conflict) = self.conflict.as_mut() {
+                                conflict.note_id = note_id;
+                            }
+                        }
+                        None => {
+                            self.conflict = None;
+                            self.dirty_at = None;
+                        }
+                    }
+                }
+            }
+            None => {
+                let has_open = self.selected.is_some() || self.selected_path.is_some();
+                let preserve_unsaved = self.selected.is_some()
+                    && (self.editor.text != self.saved || self.conflict.is_some());
+                let mut saved_recovery = false;
+                let mut retained_draft: Option<(PathBuf, ParkedDraft)> = None;
+                if has_open && preserve_unsaved {
+                    let rel = selected_rel.clone().or_else(|| {
+                        selected_path
+                            .as_ref()
+                            .and_then(|path| muninn_core::rel_path(path, &self.vault.root))
+                    });
+                    let path = selected_path
+                        .clone()
+                        .or_else(|| rel.as_ref().map(|rel| self.vault.root.join(rel)));
+                    let mut draft = ParkedDraft {
+                        text: self.editor.text.clone(),
+                        saved: self.saved.clone(),
+                        expected_disk: self.expected_disk,
+                        conflict: self.conflict.clone(),
+                        dirty_at: self.dirty_at,
+                        locked: selected_locked,
+                        retained_recovery: false,
+                    };
+                    // A locked note's plaintext draft must never go to the
+                    // recovery store. An unlocked one goes there when possible;
+                    // if reading/writing the store fails, keep the draft in
+                    // path-keyed memory and expose it through the recovery
+                    // banner/action instead of clearing it silently.
+                    let mut retain = selected_locked;
+                    if !selected_locked {
+                        if let Some(rel) = rel.as_deref() {
+                            match self.recovery.save(rel, &draft.text) {
+                                Ok(()) => saved_recovery = true,
+                                Err(error) => {
+                                    self.error = Some(could_not_persist_recovery(error));
+                                    retain = true;
+                                }
+                            }
+                        } else {
+                            retain = true;
+                        }
+                    }
+                    draft.retained_recovery = retain;
+                    if retain && let Some(path) = path {
+                        retained_draft = Some((path, draft));
+                    }
+                }
+                if has_open {
+                    self.clear_open_note();
+                } else {
+                    self.conflict = None;
+                    self.dirty_at = None;
+                }
+                let mut retained_saved = false;
+                if let Some((path, draft)) = retained_draft {
+                    self.parked_drafts.insert(path, draft);
+                    retained_saved = true;
+                }
+                if saved_recovery || retained_saved {
+                    self.refresh_recovered_rows();
+                }
+            }
+        }
+    }
+
     /// Re-scan the vault without changing what the editor shows or selects.
+    ///
+    /// H-03/H-04: the reopened vault is a fresh index from disk envelopes, so
+    /// live unlocked-note overlays are snapshotted and reinstalled, and the
+    /// positional selection (and conflict note id) is rebound by path/rel
+    /// instead of being left pointing at whatever note now owns the old id.
+    /// `refresh_index_only` keeps the editor buffer, so a clean selected note
+    /// whose file changed during the run would still show and save the
+    /// pre-sync text. Reload just that clean editor from the refreshed index.
+    pub(crate) fn refresh_clean_selected_note(&mut self) {
+        if self.conflict.is_some() || self.dirty() {
+            return;
+        }
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(note) = self.vault.notes.get(id) else {
+            return;
+        };
+        let changed = note
+            .readable_source()
+            .is_some_and(|source| source != self.saved);
+        if !changed || note.is_locked() {
+            return;
+        }
+        if let Err(error) = self.load_disk_into_editor(id) {
+            self.error = Some(muninn_i18n::could_not_reload_note(error));
+        }
+    }
+
     pub(crate) fn refresh_index_only(&mut self) {
         // Re-read through the vault's own store: an `FsStore` is the same
         // filesystem walk as before, while a browser vault keeps its OPFS
         // mirror instead of falling back to a native root.
+        let overlays = self.unlocked_overlays();
+        let selected_rel = self
+            .selected
+            .and_then(|id| self.vault.notes.get(id))
+            .map(|note| note.rel.clone());
+        let selected_path = self.selected_path.clone().or_else(|| {
+            self.selected
+                .and_then(|id| self.vault.notes.get(id))
+                .map(|note| note.path.clone())
+        });
+        let conflict_rel = self
+            .conflict
+            .as_ref()
+            .and_then(|conflict| self.vault.notes.get(conflict.note_id))
+            .map(|note| note.rel.clone());
+        let selected_locked = self
+            .selected
+            .and_then(|id| self.vault.notes.get(id))
+            .is_some_and(|note| note.is_locked());
         if let Ok(vault) = Vault::open(self.vault.store()) {
             self.vault = vault;
             self.clear_preview_images();
             crate::doc_sync::register_store(&self.vault.store());
+            self.reinstall_unlocked_overlays(overlays);
+            self.rebind_selected_after_reopen(
+                selected_rel,
+                selected_path,
+                conflict_rel,
+                selected_locked,
+            );
+            self.prune_editors();
             self.list_sidebar_boards();
             self.graph.sync(&self.vault);
             self.graph_cards_changed();
             self.refresh_watch();
             self.refresh_vault_index();
+            self.refresh_trash();
+            self.refresh_history();
         }
     }
 
@@ -6595,8 +8494,7 @@ impl State {
     /// vault and buffer untouched. A vault over [`SCAN_SYNC_LIMIT`] uses the
     /// chunked startup scan instead of reading every body on this frame.
     pub(crate) fn rescan_vault_index_from_disk(&mut self) {
-        self.flush();
-        if self.dirty() {
+        if !self.flush_or_refuse() {
             return;
         }
         if self.vault.notes.len() > SCAN_SYNC_LIMIT {
@@ -6643,8 +8541,43 @@ impl State {
         self.save_now();
     }
 
+    /// C-01: save the open note and report whether it is clean enough to
+    /// navigate away from or mutate the vault under. A conflict, a running
+    /// sync, a lock refusal or an IO failure leaves the buffer dirty; the
+    /// caller must then refuse its action instead of replacing or reloading
+    /// the editor. `why` is the catalogued refusal shown in the status bar so
+    /// the user knows why nothing happened; a pending conflict bar stays up.
+    fn flush_or_refuse_with(&mut self, why: TextKey) -> bool {
+        self.flush();
+        if !self.dirty() && self.conflict.is_none() {
+            return true;
+        }
+        self.error = Some(t(why).to_owned());
+        self.log_event("save-refused", why.id());
+        false
+    }
+
+    /// C-01's default refusal for navigation and note mutations. The current
+    /// buffer and any conflict remain untouched for the user to resolve.
+    fn flush_or_refuse(&mut self) -> bool {
+        self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeRestore)
+    }
+
     pub(crate) fn reload(&mut self, select: Option<PathBuf>) {
+        // C-01: a reopen replaces the editor and index. Never do that over a
+        // buffer that could not be saved; callers such as board rename and the
+        // watcher rely on this guard to keep the dirty buffer/conflict intact.
+        if self.properties_edit_pending() {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            return;
+        }
+        if !self.flush_or_refuse() {
+            return;
+        }
         let path = select.or_else(|| self.selected_path.clone());
+        // H-03: keep unlocked plaintext overlays across the disk-envelope
+        // reopen; the fresh vault starts with no overlays.
+        let overlays = self.unlocked_overlays();
         // EDT-02: park the editor before the selection resets below; a same-note
         // reload replaces it only if the reloaded text still matches.
         self.stash_editor();
@@ -6655,6 +8588,7 @@ impl State {
                 self.vault = v;
                 self.clear_preview_images();
                 crate::doc_sync::register_store(&self.vault.store());
+                self.reinstall_unlocked_overlays(overlays);
                 self.list_sidebar_boards();
                 self.graph.sync(&self.vault);
                 self.graph_cards_changed();
@@ -6668,6 +8602,7 @@ impl State {
                 self.sync_history_caret();
                 self.selected = None;
                 self.selected_path = None;
+                self.prune_note_lists();
                 let id = path
                     .and_then(|p| self.vault.notes.iter().find(|n| n.path == p).map(|n| n.id))
                     .or_else(|| self.vault.notes.first().map(|n| n.id));
@@ -6676,12 +8611,15 @@ impl State {
                 } else {
                     self.editor.replace_text("");
                     self.saved.clear();
+                    self.save_settings();
                 }
                 self.prune_editors();
                 self.needs_fit = true;
                 self.search.focused = false;
                 self.refresh_watch();
                 self.refresh_vault_index();
+                self.refresh_trash();
+                self.refresh_history();
                 #[cfg(feature = "ocr")]
                 self.note_ocr_images_changed();
             }
@@ -6852,14 +8790,74 @@ impl State {
             self.error = Some(t(TextKey::ErrorSaveBoardBeforeRescan).to_owned());
             return false;
         }
+        // C-01: installing a fresh index resets the editor below; never do
+        // that while the open note still has unsaved edits (unless the caller
+        // already saved them through the guarded flush).
+        if !self.flush_or_refuse() {
+            self.restore_after_scan = None;
+            self.scan_field.focused = false;
+            return false;
+        }
+        // H-03: snapshot unlocked plaintext overlays before the fresh index
+        // replaces the vault that carries them.
+        let overlays = self.unlocked_overlays();
+        let (selected_rel, selected_path, had_selection) = self.scanned_selection();
+        self.reset_installed_vault(vault, overlays, same_vault);
+        let restore = self.restore_after_scan.take();
+        let id = self.rebind_scan_selection(
+            selected_rel.as_deref(),
+            selected_path.as_ref(),
+            had_selection,
+            restore,
+        );
+        if let Some(id) = id {
+            self.load_note(id, false);
+        } else {
+            self.clear_open_note();
+        }
+        self.finish_scanned_vault_install();
+        true
+    }
+
+    fn scanned_selection(&self) -> (Option<String>, Option<PathBuf>, bool) {
+        // H-04: keep the open note by path/rel across a re-index, just like a
+        // reload, instead of letting its positional id land on another file.
+        let selected_rel = self
+            .selected
+            .and_then(|id| self.vault.notes.get(id))
+            .map(|note| note.rel.clone());
+        let selected_path = self.selected_path.clone().or_else(|| {
+            self.selected
+                .and_then(|id| self.vault.notes.get(id))
+                .map(|note| note.path.clone())
+        });
+        let had_selection = selected_rel.is_some() || selected_path.is_some();
+        (selected_rel, selected_path, had_selection)
+    }
+
+    fn reset_installed_vault(
+        &mut self,
+        vault: Vault,
+        overlays: Vec<UnlockedOverlay>,
+        same_vault: bool,
+    ) {
         #[cfg(feature = "native")]
         self.cancel_imports_for_switch();
         self.vault = vault;
         self.clear_preview_images();
+        // A rescan, store switch or import install replaces the bytes behind
+        // the read seam. Re-key the vault's version history to the installed
+        // root as well, so records cannot bleed between vaults.
+        self.history_backend = build_history_backend(&self.state_home, &self.vault.root);
+        self.history_browser = None;
+        self.history_return_editor = false;
+        self.history_return_search = false;
         // A rescan or a browser store install replaces the bytes behind the
         // read seam too. The newest store for a root wins, and the old entry is
         // a weak handle that drops with the vault it belonged to.
         crate::doc_sync::register_store(&self.vault.store());
+        self.reinstall_unlocked_overlays(overlays);
+        self.prune_note_lists();
         self.list_sidebar_boards();
         self.scan_field.focused = false;
         self.startup_error = None;
@@ -6894,10 +8892,19 @@ impl State {
         if !same_vault {
             self.clear_boards();
             self.clear_kanban();
+            self.parked_drafts.clear();
         }
         self.refresh_boards();
-        let restore = self.restore_after_scan.take();
-        let id = restore
+    }
+
+    fn rebind_scan_selection(
+        &self,
+        selected_rel: Option<&str>,
+        selected_path: Option<&PathBuf>,
+        had_selection: bool,
+        restore: Option<String>,
+    ) -> Option<usize> {
+        let rebound = selected_rel
             .and_then(|rel| {
                 self.vault
                     .notes
@@ -6905,12 +8912,35 @@ impl State {
                     .find(|note| note.rel == rel)
                     .map(|note| note.id)
             })
-            .or_else(|| self.vault.notes.first().map(|note| note.id));
-        if let Some(id) = id {
-            self.load_note(id, false);
-        } else {
-            self.clear_open_note();
-        }
+            .or_else(|| {
+                selected_path.and_then(|path| {
+                    self.vault
+                        .notes
+                        .iter()
+                        .find(|note| &note.path == path)
+                        .map(|note| note.id)
+                })
+            });
+        rebound.or_else(|| {
+            if had_selection {
+                // The previously open note vanished in the new index; do not
+                // silently select another file under its old id.
+                None
+            } else {
+                restore
+                    .and_then(|rel| {
+                        self.vault
+                            .notes
+                            .iter()
+                            .find(|note| note.rel == rel)
+                            .map(|note| note.id)
+                    })
+                    .or_else(|| self.vault.notes.first().map(|note| note.id))
+            }
+        })
+    }
+
+    fn finish_scanned_vault_install(&mut self) {
         // #287: mirror the synchronous startup path, which focuses the
         // editor for the restored session (State::build calls
         // focus_editor when the mode is Editor). Without this a vault
@@ -6938,7 +8968,6 @@ impl State {
             self.reflect_sync_binding();
             self.resume_tailnet_host();
         }
-        true
     }
 
     /// Install a vault built from caller-supplied bytes instead of a folder
@@ -6995,18 +9024,28 @@ impl State {
     }
 
     /// Open the inline name field for `folder`, expanding it so the field
-    /// stays visible.
+    /// stays visible. A plain New note never inherits an earlier template pick.
     pub fn begin_new_note(&mut self, folder: &str) {
         // #439: the index page is a surface over the note; creating one has to
         // leave it so the inline field and the new note are on screen.
         self.close_vault_index();
         self.begin_inline_prompt();
+        self.new_note_template = None;
         self.collapsed.remove(folder);
         self.new_note_field.replace_text("");
         self.new_note_field.focused = true;
         self.new_note_prompt = Some(NamePrompt {
             folder: folder.to_owned(),
         });
+    }
+
+    /// Choose a file template from the picker and open the normal new-note
+    /// title prompt; submission creates the note from that template in the
+    /// current folder.
+    pub fn begin_new_note_from_template(&mut self, template_rel: &str) {
+        let folder = self.current_folder();
+        self.begin_new_note(&folder);
+        self.new_note_template = Some(template_rel.to_owned());
     }
 
     /// Shared start for the sidebar's inline fields: close the pointer menu and
@@ -7028,13 +9067,16 @@ impl State {
             return;
         };
         let Some(name) = finish_name_field(&mut self.new_note_field) else {
+            self.new_note_template = None;
             return;
         };
-        self.create_note_named_in(&name, &prompt.folder);
+        let template = self.new_note_template.take();
+        self.create_note_with_template(&name, &prompt.folder, template.as_deref());
     }
 
     pub fn cancel_new_note(&mut self) {
         self.new_note_prompt = None;
+        self.new_note_template = None;
         self.new_note_field.focused = false;
     }
 
@@ -7073,7 +9115,10 @@ impl State {
         let Some(name) = finish_name_field(&mut self.rename_field) else {
             return;
         };
-        self.flush();
+        if !self.flush_or_refuse() {
+            self.rename_prompt = Some(prompt);
+            return;
+        }
         // SAF-06: count inbound links before mutating; the rewrite itself reads
         // the pre-mutation resolution so duplicate bare titles stay correct.
         let referrers = self.vault.link_referrers(prompt.id).len();
@@ -7111,6 +9156,15 @@ impl State {
     }
 
     fn apply_rename(&mut self, id: usize, name: &str, rewrite: bool) {
+        // C-01: the confirm dialog can outlive the flush that opened it; never
+        // mutate the vault or reload over a buffer that is still dirty.
+        if !self.flush_or_refuse() {
+            return;
+        }
+        if self.parked_draft_blocks_note(id) {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            return;
+        }
         if self
             .vault
             .notes
@@ -7134,19 +9188,19 @@ impl State {
         let skipped = self
             .unsaved_kanban_id()
             .filter(|kid| inbound.iter().any(|(from, _)| from == kid));
+        let preimage = self.history_preimage(id);
         match self.vault.rename_note(id, name) {
             Ok(path) => {
-                self.error = None;
-                if let Some(old) = old_rel.as_deref()
-                    && let Some(new_rel) = self
-                        .vault
-                        .notes
-                        .get(id)
-                        .map(|note| note.rel.clone())
-                        .filter(|rel| rel != old)
-                {
-                    self.retarget_open_kanban(old, &new_rel, id);
+                let new_rel = self.vault.notes.get(id).map(|note| note.rel.clone());
+                if let (Some(old), Some(new)) = (old_rel.as_deref(), new_rel.as_deref()) {
+                    self.migrate_history_note(old, new);
+                    self.retarget_note_lists_note(old, new);
+                    self.retarget_open_kanban(old, new, id);
+                    self.record_history_preimage_at(preimage, new);
+                } else {
+                    self.record_history_preimage(preimage);
                 }
+                self.error = None;
                 let failures = if rewrite {
                     let stem = self
                         .vault
@@ -7207,6 +9261,13 @@ impl State {
     /// follows it; a failure there is logged, never turned into a failed
     /// rename.
     fn apply_rename_locked(&mut self, id: usize, name: &str, rewrite: bool) {
+        // M-06: a locked rename re-encrypts and writes the envelope; refuse
+        // while a sync batch owns the vault.
+        if self.sync_running() {
+            self.log_event("lock-rename", "refused: sync is running");
+            self.error = Some(t(TextKey::SyncStatusWaitForRun).to_owned());
+            return;
+        }
         let was_selected = self.selected == Some(id);
         let old_path = was_selected.then(|| self.selected_path.clone()).flatten();
         let Some(note) = self.vault.notes.get(id) else {
@@ -7248,6 +9309,7 @@ impl State {
                 return;
             }
         };
+        let preimage = self.history_preimage(id);
         let path = match self.vault.rename_note(id, name) {
             Ok(path) => path,
             Err(error) => {
@@ -7274,6 +9336,9 @@ impl State {
             .get(id)
             .map(|note| note.rel.clone())
             .unwrap_or(new_rel);
+        self.migrate_history_note(&old_rel, &new_rel);
+        self.retarget_note_lists_note(&old_rel, &new_rel);
+        self.record_history_preimage_at(preimage, &new_rel);
         if let Err(error) = key.rebind(&new_id) {
             self.log_event("lock-rename-rebind-failed", &format!("{new_rel}: {error}"));
         }
@@ -7417,6 +9482,21 @@ impl State {
         let Some(target) = self.delete_confirm.take() else {
             return;
         };
+        // C-01: deleting a note or folder reloads the vault, so the open
+        // buffer must be saved first. Refuse the deletion rather than drop it.
+        if !self.flush_or_refuse() {
+            self.delete_confirm = Some(target);
+            return;
+        }
+        let blocked = match &target {
+            DeleteConfirm::Note(id) => self.parked_draft_blocks_note(*id),
+            DeleteConfirm::Folder(folder) => self.parked_draft_blocks_folder(folder),
+        };
+        if blocked {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            self.delete_confirm = Some(target);
+            return;
+        }
         match target {
             DeleteConfirm::Note(id) => {
                 let Some(label) = self
@@ -7428,36 +9508,11 @@ impl State {
                     return;
                 };
                 let was_selected = self.selected == Some(id);
-                self.flush();
-                // Record where to burn before the reload throws the graph ids
-                // and the row order away. Graph mode burns the node's world
-                // footprint; every other page deletes from the notes sidebar,
-                // so it burns the note's own row at its last drawn window rect
-                // (#135). Board elements, Kanban cards and folders are not note
-                // rows and do not come through here: they stay out of scope.
-                // Off and Reduce motion skip the burn on every surface, as
-                // before.
-                let burn = if self.graph_effects() == GraphEffects::Off || self.reduced_motion() {
-                    None
-                } else if self.mode == Mode::Graph {
-                    crate::graph_view::node_footprint(self, id)
-                        .map(|(pos, size)| BurnMark {
-                            rel: self.vault.notes[id].rel.clone(),
-                            label: label.clone(),
-                            pos,
-                            size,
-                            started: self.now,
-                            space: BurnSpace::Graph,
-                        })
-                        // A note the graph filters out (Local scope, a query)
-                        // has no node to burn, but its sidebar row is drawn on
-                        // the Graph page too.
-                        .or_else(|| self.note_row_burn(id, &label))
-                } else {
-                    self.note_row_burn(id, &label)
-                };
+                let burn = self.delete_burn_mark(id, &label);
+                let preimage = self.history_preimage(id);
                 match self.vault.delete_note_to_trash(id, unix_now()) {
                     Ok(trash_rel) => {
+                        self.record_history_preimage(preimage);
                         self.error = None;
                         self.log_event("trash", &trash_rel);
                         if was_selected {
@@ -7485,6 +9540,36 @@ impl State {
         }
     }
 
+    fn delete_burn_mark(&self, id: usize, label: &str) -> Option<BurnMark> {
+        // Record where to burn before the reload throws the graph ids
+        // and the row order away. Graph mode burns the node's world
+        // footprint; every other page deletes from the notes sidebar,
+        // so it burns the note's own row at its last drawn window rect
+        // (#135). Board elements, Kanban cards and folders are not note
+        // rows and do not come through here: they stay out of scope.
+        // Off and Reduce motion skip the burn on every surface, as
+        // before.
+        if self.graph_effects() == GraphEffects::Off || self.reduced_motion() {
+            None
+        } else if self.mode == Mode::Graph {
+            crate::graph_view::node_footprint(self, id)
+                .map(|(pos, size)| BurnMark {
+                    rel: self.vault.notes[id].rel.clone(),
+                    label: label.to_owned(),
+                    pos,
+                    size,
+                    started: self.now,
+                    space: BurnSpace::Graph,
+                })
+                // A note the graph filters out (Local scope, a query)
+                // has no node to burn, but its sidebar row is drawn on
+                // the Graph page too.
+                .or_else(|| self.note_row_burn(id, label))
+        } else {
+            self.note_row_burn(id, label)
+        }
+    }
+
     /// Restore the last trashed note and reload. Fails (keeping the toast) if
     /// a note with the same path was recreated after the delete; restoring
     /// never overwrites.
@@ -7492,6 +9577,12 @@ impl State {
         let Some(undo) = self.trash_undo.take() else {
             return false;
         };
+        // C-01: Undo reloads the vault to show the restored note; refuse it
+        // when the current buffer could not be saved.
+        if !self.flush_or_refuse() {
+            self.trash_undo = Some(undo);
+            return false;
+        }
         match self.vault.restore_note(&undo.trash_rel) {
             Ok(path) => {
                 self.error = None;
@@ -7524,13 +9615,667 @@ impl State {
                 self.error = None;
                 self.notice = Some(t(TextKey::StatusTrashEmptied).to_owned());
                 self.log_event("trash-empty", &format!("files={files} bytes={bytes}"));
+                self.refresh_trash();
                 true
             }
             Err(e) => {
                 self.error = Some(could_not_empty_trash(e));
+                self.refresh_trash();
                 false
             }
         }
+    }
+
+    // ---- Competitive R3: local version history -------------------------------
+
+    /// Whether this session has a usable version-history store. A browser tab
+    /// with no registered state home reports `false`; the desktop always has
+    /// its XDG state directory.
+    #[must_use]
+    pub fn history_available(&self) -> bool {
+        self.history_backend.is_some()
+    }
+
+    /// Whether the version history modal is open.
+    #[must_use]
+    pub fn history_open(&self) -> bool {
+        self.history_browser.is_some()
+    }
+
+    /// The note path the open history modal is showing, if any.
+    #[must_use]
+    pub fn history_rel(&self) -> Option<&str> {
+        self.history_browser
+            .as_ref()
+            .map(|modal| modal.rel.as_str())
+    }
+
+    /// The listed versions of the open history modal, newest first.
+    #[must_use]
+    pub fn history_entries(&self) -> &[HistoryVersion] {
+        match self.history_browser.as_ref() {
+            Some(modal) => modal.versions.as_slice(),
+            None => &[],
+        }
+    }
+
+    /// The highlighted history row, clamped while the modal is open.
+    #[must_use]
+    pub fn history_selected(&self) -> Option<usize> {
+        self.history_browser.as_ref().map(|modal| modal.selected)
+    }
+
+    /// The raw snapshot bytes of one history version of `rel`, or `None` when
+    /// the store is disabled or the version was pruned.
+    #[must_use]
+    pub fn history_version_bytes(&self, rel: &str, version: &HistoryVersion) -> Option<Vec<u8>> {
+        self.history_backend
+            .as_ref()
+            .and_then(|backend| backend.store.read(rel, version))
+    }
+
+    /// All versions recorded for `rel`, newest first. Empty when history is
+    /// disabled or the note has never been snapshotted.
+    #[must_use]
+    pub fn history_versions(&self, rel: &str) -> Vec<HistoryVersion> {
+        self.history_backend
+            .as_ref()
+            .map(|backend| backend.store.list(rel))
+            .unwrap_or_default()
+    }
+
+    fn record_history_bytes(&self, rel: &str, bytes: &[u8]) {
+        let Some(backend) = self.history_backend.as_ref() else {
+            return;
+        };
+        let now = backend.home.now_secs();
+        if let Err(error) = backend.store.record(rel, bytes, now) {
+            // History is best-effort: a read-only state home never blocks a
+            // save, but the failure is visible in the session log.
+            self.log_event("history-failed", &format!("{rel}: {error}"));
+        }
+    }
+
+    /// Follow a note's history when the note is renamed or moved.
+    fn migrate_history_note(&mut self, old_rel: &str, new_rel: &str) {
+        if old_rel == new_rel {
+            return;
+        }
+        let Some(backend) = self.history_backend.as_ref() else {
+            return;
+        };
+        match backend.store.rename_note(old_rel, new_rel) {
+            Ok(_) => self.retarget_pending_history_cleanup_note(old_rel, new_rel),
+            Err(error) => {
+                // The rename can publish the new keys and then fail removing
+                // the old ones. Keep both paths pending when this note was
+                // already awaiting lock cleanup; never enqueue a note that was
+                // not pending.
+                if self.pending_history_cleanup.contains(old_rel) {
+                    self.pending_history_cleanup.insert(new_rel.to_owned());
+                }
+                self.log_event(
+                    "history-failed",
+                    &format!("rename {old_rel} -> {new_rel}: {error}"),
+                );
+            }
+        }
+    }
+
+    /// Follow the history of every note under a renamed folder.
+    fn migrate_history_folder(&mut self, old_folder: &str, new_folder: &str) {
+        let Some(backend) = self.history_backend.as_ref() else {
+            return;
+        };
+        let report = backend.store.rename_folder_report(old_folder, new_folder);
+        if let Some(error) = report.error {
+            let old_folder = old_folder.trim_matches('/');
+            let new_folder = new_folder.trim_matches('/');
+            let old_prefix = format!("{old_folder}/");
+            let new_prefix = if new_folder.is_empty() {
+                String::new()
+            } else {
+                format!("{new_folder}/")
+            };
+            if !old_folder.is_empty() {
+                for rel in report.published_rels {
+                    if let Some(rest) = rel.strip_prefix(&old_prefix)
+                        && self.pending_history_cleanup.contains(&rel)
+                    {
+                        self.pending_history_cleanup
+                            .insert(format!("{new_prefix}{rest}"));
+                    }
+                }
+            }
+            self.log_event(
+                "history-failed",
+                &format!("rename folder {old_folder} -> {new_folder}: {error}"),
+            );
+        } else {
+            self.retarget_pending_history_cleanup_folder(old_folder, new_folder);
+        }
+    }
+
+    fn retarget_pending_history_cleanup_note(&mut self, old_rel: &str, new_rel: &str) {
+        if old_rel == new_rel {
+            return;
+        }
+        if self.pending_history_cleanup.remove(old_rel) {
+            self.pending_history_cleanup.insert(new_rel.to_owned());
+        }
+    }
+
+    fn retarget_pending_history_cleanup_folder(&mut self, old_folder: &str, new_folder: &str) {
+        let old_folder = old_folder.trim_matches('/');
+        if old_folder.is_empty() {
+            return;
+        }
+        let old_prefix = format!("{old_folder}/");
+        let new_folder = new_folder.trim_matches('/');
+        let new_prefix = if new_folder.is_empty() {
+            String::new()
+        } else {
+            format!("{new_folder}/")
+        };
+        let moved: Vec<(String, String)> = self
+            .pending_history_cleanup
+            .iter()
+            .filter_map(|rel| {
+                rel.strip_prefix(&old_prefix)
+                    .map(|rest| (rel.clone(), format!("{new_prefix}{rest}")))
+            })
+            .collect();
+        for (old_rel, new_rel) in moved {
+            self.pending_history_cleanup.remove(&old_rel);
+            self.pending_history_cleanup.insert(new_rel);
+        }
+    }
+
+    /// Remove a newly locked note's earlier plaintext history. Every removable
+    /// version is attempted; an error is returned so the lock caller can warn
+    /// that plaintext history remains and offer a cleanup retry.
+    fn clear_history_after_lock(&self, rel: &str) -> io::Result<usize> {
+        let Some(backend) = self.history_backend.as_ref() else {
+            return Ok(0);
+        };
+        let removed = backend.store.remove_note(rel)?;
+        if removed > 0 {
+            self.log_event(
+                "history-locked",
+                &format!("{rel}: removed {removed} pre-lock version(s)"),
+            );
+        }
+        Ok(removed)
+    }
+
+    /// Whether a locked note still has plaintext history waiting for cleanup
+    /// after a failed lock-time removal.
+    #[must_use]
+    pub fn history_cleanup_pending(&self) -> bool {
+        !self.pending_history_cleanup.is_empty()
+    }
+
+    /// Retry clearing the pre-lock plaintext history of every locked note whose
+    /// earlier cleanup failed. Returns whether all pending cleanups succeeded.
+    pub fn retry_history_cleanup(&mut self) -> bool {
+        let pending: Vec<String> = self.pending_history_cleanup.iter().cloned().collect();
+        if pending.is_empty() {
+            return true;
+        }
+        let Some(backend) = self.history_backend.as_ref() else {
+            self.error = Some(t(TextKey::HistoryUnavailable).to_owned());
+            return false;
+        };
+        let mut failed = Vec::new();
+        for rel in pending {
+            match backend.store.remove_note(&rel) {
+                Ok(removed) => {
+                    if removed > 0 {
+                        self.log_event(
+                            "history-locked",
+                            &format!("{rel}: removed {removed} pre-lock version(s)"),
+                        );
+                    }
+                }
+                Err(error) => {
+                    self.log_event("history-failed", &format!("{rel}: {error}"));
+                    failed.push(rel);
+                }
+            }
+        }
+        self.pending_history_cleanup = failed.into_iter().collect();
+        if self.pending_history_cleanup.is_empty() {
+            self.error = None;
+            self.notice = Some(t(TextKey::HistoryCleanupDone).to_owned());
+            true
+        } else {
+            self.error = Some(t(TextKey::LockHistoryCleanupFailed).to_owned());
+            false
+        }
+    }
+
+    fn history_preimage(&self, id: usize) -> Option<(String, Vec<u8>)> {
+        let note = self.vault.notes.get(id)?;
+        let bytes = self.vault.store().read_bytes(&note.path).ok()?;
+        Some((note.rel.clone(), bytes))
+    }
+
+    fn record_history_preimage(&self, preimage: Option<(String, Vec<u8>)>) {
+        if let Some((rel, bytes)) = preimage {
+            self.record_history_bytes(&rel, &bytes);
+        }
+    }
+
+    fn record_history_preimage_at(&self, preimage: Option<(String, Vec<u8>)>, rel: &str) {
+        if let Some((_, bytes)) = preimage {
+            self.record_history_bytes(rel, &bytes);
+        }
+    }
+
+    /// Follow a renamed or moved note in the pinned and recent lists.
+    fn retarget_note_lists_note(&mut self, old_rel: &str, new_rel: &str) {
+        if old_rel == new_rel {
+            return;
+        }
+        let key = self.current_vault_key();
+        let mut changed = false;
+        for map in [
+            &mut self.settings.pinned_notes,
+            &mut self.settings.recent_notes,
+        ] {
+            let Some(list) = map.get_mut(&key) else {
+                continue;
+            };
+            let before = list.clone();
+            for entry in list.iter_mut() {
+                if entry == old_rel {
+                    *entry = new_rel.to_owned();
+                }
+            }
+            let mut seen = HashSet::new();
+            list.retain(|entry| seen.insert(entry.clone()));
+            changed |= *list != before;
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// Follow every pinned/recent note under a renamed folder.
+    fn retarget_note_lists_folder(&mut self, old_folder: &str, new_folder: &str) {
+        let old_prefix = format!("{}/", old_folder.trim_matches('/'));
+        if old_prefix == "/" {
+            return;
+        }
+        let new_prefix = if new_folder.trim_matches('/').is_empty() {
+            String::new()
+        } else {
+            format!("{}/", new_folder.trim_matches('/'))
+        };
+        let key = self.current_vault_key();
+        let mut changed = false;
+        for map in [
+            &mut self.settings.pinned_notes,
+            &mut self.settings.recent_notes,
+        ] {
+            let Some(list) = map.get_mut(&key) else {
+                continue;
+            };
+            let before = list.clone();
+            for entry in list.iter_mut() {
+                if let Some(rest) = entry.strip_prefix(&old_prefix) {
+                    *entry = format!("{new_prefix}{rest}");
+                }
+            }
+            let mut seen = HashSet::new();
+            list.retain(|entry| seen.insert(entry.clone()));
+            changed |= *list != before;
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// Open version history for the selected note.
+    pub fn open_history(&mut self) {
+        let Some(id) = self.selected else {
+            self.notice = None;
+            self.error = Some(t(TextKey::HistoryNoNote).to_owned());
+            return;
+        };
+        self.open_history_for(id);
+    }
+
+    /// Open version history for note `id` (used by the palette and the note
+    /// context menu).
+    pub fn open_history_for(&mut self, id: usize) {
+        let Some(rel) = self.vault.notes.get(id).map(|note| note.rel.clone()) else {
+            self.notice = None;
+            self.error = Some(t(TextKey::HistoryNoNote).to_owned());
+            return;
+        };
+        if self.history_backend.is_none() {
+            self.notice = None;
+            self.error = Some(t(TextKey::HistoryUnavailable).to_owned());
+            return;
+        }
+        self.close_phone_surfaces_for_navigation();
+        self.dismiss_palette();
+        self.close_settings();
+        self.close_vault_index();
+        self.close_trash();
+        crate::view::close_trash_confirm();
+        self.menu = None;
+        self.history_return_editor =
+            self.editor.focused || (self.mode == Mode::Editor && self.selected.is_some());
+        self.history_return_search = self.search.focused;
+        self.history_browser = Some(HistoryBrowser {
+            rel,
+            versions: Vec::new(),
+            selected: 0,
+        });
+        self.refresh_history();
+        self.blur_text();
+    }
+
+    /// Close the version history modal and return focus where it opened.
+    pub fn close_history(&mut self) {
+        if self.history_browser.take().is_none() {
+            return;
+        }
+        let editor = std::mem::take(&mut self.history_return_editor);
+        let search = std::mem::take(&mut self.history_return_search);
+        if editor {
+            self.focus_editor();
+        } else if search {
+            self.focus_search();
+        }
+    }
+
+    /// Rebuild the modal's listed versions from the vault's history store.
+    pub fn refresh_history(&mut self) {
+        let Some(rel) = self.history_browser.as_ref().map(|modal| modal.rel.clone()) else {
+            return;
+        };
+        let versions = self
+            .history_backend
+            .as_ref()
+            .map(|backend| backend.store.list(&rel))
+            .unwrap_or_default();
+        if let Some(modal) = self.history_browser.as_mut() {
+            let last = versions.len().saturating_sub(1);
+            modal.selected = modal.selected.min(last);
+            modal.versions = versions;
+        }
+    }
+
+    /// Highlight row `index` in the history modal, clamped to the list.
+    pub fn history_select(&mut self, index: usize) {
+        if let Some(modal) = self.history_browser.as_mut()
+            && !modal.versions.is_empty()
+        {
+            modal.selected = index.min(modal.versions.len() - 1);
+        }
+    }
+
+    /// Restore the version at `index` (newest first) in the open history
+    /// modal. The current on-disk bytes are snapshotted first so the restore
+    /// itself can be undone from the same list.
+    pub fn restore_history_version(&mut self, index: usize) -> bool {
+        let Some((rel, version)) = self.history_browser.as_ref().and_then(|modal| {
+            modal
+                .versions
+                .get(index)
+                .cloned()
+                .map(|version| (modal.rel.clone(), version))
+        }) else {
+            self.notice = None;
+            self.error = Some(t(TextKey::HistoryRestoreMissing).to_owned());
+            self.refresh_history();
+            return false;
+        };
+        self.history_select(index);
+        self.restore_history_version_for(&rel, &version)
+    }
+
+    fn restore_history_version_for(&mut self, rel: &str, version: &HistoryVersion) -> bool {
+        self.notice = None;
+        if self.sync_running() {
+            self.error = Some(t(TextKey::SyncStatusWaitForRun).to_owned());
+            return false;
+        }
+        let Some(id) = self
+            .vault
+            .notes
+            .iter()
+            .find(|note| note.rel == rel)
+            .map(|note| note.id)
+        else {
+            self.error = Some(t(TextKey::NoteNoLongerIndexed).to_owned());
+            return false;
+        };
+        // Locked notes keep envelope bytes only. Restoring one safely would
+        // have to preserve the session and rollback mark; refuse with a clear
+        // status instead of risking a plaintext write or a broken envelope.
+        if self.vault.notes[id].is_locked() {
+            self.error = Some(t(TextKey::HistoryRestoreLocked).to_owned());
+            return false;
+        }
+        // Capture the selected version before flushing: a dirty save records a
+        // new preimage, and at the per-note cap that prune could otherwise
+        // delete the very version the user asked to restore.
+        let Some(bytes) = self
+            .history_backend
+            .as_ref()
+            .and_then(|backend| backend.store.read(rel, version))
+        else {
+            self.error = Some(t(TextKey::HistoryRestoreMissing).to_owned());
+            self.refresh_history();
+            return false;
+        };
+        let Ok(restored) = String::from_utf8(bytes) else {
+            self.error = Some(t(TextKey::HistoryRestoreInvalid).to_owned());
+            return false;
+        };
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeHistoryRestore) {
+            self.notice = None;
+            return false;
+        }
+        let path = match self.vault.notes.get(id) {
+            Some(note) => note.path.clone(),
+            None => {
+                self.error = Some(t(TextKey::NoteNoLongerIndexed).to_owned());
+                return false;
+            }
+        };
+        let expected = if self.selected == Some(id) {
+            match self.expected_disk {
+                Some(state) => Some(state),
+                None => self.vault.disk_state(id).ok(),
+            }
+        } else {
+            self.vault.disk_state(id).ok()
+        };
+        let Some(expected) = expected else {
+            self.error = Some(t(TextKey::HistoryRestoreMissing).to_owned());
+            self.refresh_history();
+            return false;
+        };
+        // Snapshot the current on-disk bytes before overwriting, so restoring
+        // this version can itself be undone from the list. Locked notes are
+        // refused above; plain notes hold their exact UTF-8 bytes.
+        let preimage = self.history_preimage(id);
+        self.record_history_preimage(preimage);
+        match self.vault.write_note_if_unmodified(id, &restored, expected) {
+            Ok(true) => {
+                self.log_event(
+                    "history-restore",
+                    &format!("{rel} {}-{}", version.saved_at, version.seq),
+                );
+                self.error = None;
+                self.reload(Some(path));
+                if self.error.is_some() {
+                    self.refresh_history();
+                    return false;
+                }
+                self.refresh_history();
+                self.notice = Some(t(TextKey::HistoryRestored).to_owned());
+                true
+            }
+            Ok(false) => {
+                // Only the active editor may carry a conflict resolution bar.
+                // Restoring a nonselected note must not attach its conflict to
+                // whatever other buffer is currently open, or Keep mine could
+                // write that buffer's text into this note.
+                let active_target = self.selected == Some(id)
+                    && self.selected_path.as_deref() == Some(path.as_path());
+                if active_target {
+                    let observed = self.vault.disk_state(id).ok();
+                    self.raise_conflict(id, ConflictReason::Modified, observed);
+                }
+                self.error = Some(t(TextKey::HistoryRestoreConflict).to_owned());
+                self.refresh_history();
+                false
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.error = Some(t(TextKey::HistoryRestoreMissing).to_owned());
+                self.refresh_history();
+                false
+            }
+            Err(error) => {
+                self.log_event("history-restore-failed", &format!("{rel}: {error}"));
+                self.error = Some(t(TextKey::HistoryRestoreFailed).to_owned());
+                self.refresh_history();
+                false
+            }
+        }
+    }
+
+    /// Open the Trash browser modal and refresh its list from the vault.
+    ///
+    /// The modal is a dismissible layer above Help and the note pages; it
+    /// closes the palette, Settings and the Vault index, and leaves Help open
+    /// underneath so closing Trash returns to Help when it was opened there.
+    pub fn open_trash(&mut self) {
+        self.close_phone_surfaces_for_navigation();
+        self.dismiss_palette();
+        self.close_settings();
+        self.close_history();
+        self.close_vault_index();
+        crate::view::close_trash_confirm();
+        self.menu = None;
+        self.trash_return_editor =
+            self.editor.focused || (self.mode == Mode::Editor && self.selected.is_some());
+        self.trash_return_search = self.search.focused;
+        self.trash_open = true;
+        self.refresh_trash();
+        self.blur_text();
+    }
+
+    /// Close the Trash browser modal and return focus to where it opened.
+    pub fn close_trash(&mut self) {
+        if !self.trash_open {
+            return;
+        }
+        self.trash_open = false;
+        self.trash_entries.clear();
+        crate::view::close_trash_confirm();
+        let editor = std::mem::take(&mut self.trash_return_editor);
+        let search = std::mem::take(&mut self.trash_return_search);
+        // Help stays open underneath when Trash was opened there; its
+        // focus_return names the Open trash control.
+        if !self.help {
+            if editor {
+                self.focus_editor();
+            } else if search {
+                self.focus_search();
+            }
+        }
+    }
+
+    /// Rebuild the Trash browser rows from [`Vault::list_trash`]. Clears the
+    /// cache while the modal is closed.
+    pub fn refresh_trash(&mut self) {
+        self.trash_entries = if self.trash_open {
+            self.vault.list_trash()
+        } else {
+            Vec::new()
+        };
+    }
+
+    /// Restore one trash entry (`.muninn-trash/<slot>/<original path>`).
+    ///
+    /// Saves the open buffer first and refuses over unsaved/conflicted edits.
+    /// The bytes are moved back verbatim (a locked envelope stays locked),
+    /// the vault is reloaded with the selection rebound, and the result is
+    /// reported in the status bar. Returns whether the restore landed.
+    pub fn restore_trash_entry(&mut self, trash_rel: &str) -> bool {
+        let label = self
+            .trash_entries
+            .iter()
+            .find(|entry| entry.rel == trash_rel)
+            .map(|entry| entry.original.clone())
+            .unwrap_or_else(|| trash_rel.to_owned());
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeTrashRestore) {
+            return false;
+        }
+        match self.vault.restore_trash_entry(trash_rel) {
+            Ok(path) => {
+                self.error = None;
+                self.log_event("restore", trash_rel);
+                self.reload(Some(path));
+                if self.error.is_none() {
+                    self.notice = Some(t(TextKey::StatusTrashRestored).to_owned());
+                }
+                self.refresh_trash();
+                self.error.is_none()
+            }
+            Err(e) => {
+                self.error = Some(could_not_restore(&label, e));
+                self.notice = None;
+                self.refresh_trash();
+                false
+            }
+        }
+    }
+
+    /// Restore every trash entry, stopping at the first refusal. The open
+    /// buffer is guarded once before any move; a later overwrite leaves the
+    /// already-restored files restored and reports the failing entry.
+    pub fn restore_all_trash(&mut self) -> bool {
+        let entries = self.vault.list_trash();
+        if entries.is_empty() {
+            return false;
+        }
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeTrashRestore) {
+            return false;
+        }
+        let count = entries.len();
+        let mut last_path = None;
+        for entry in entries {
+            match self.vault.restore_trash_entry(&entry.rel) {
+                Ok(path) => last_path = Some(path),
+                Err(e) => {
+                    if let Some(path) = last_path {
+                        self.reload(Some(path));
+                    }
+                    self.error = Some(could_not_restore(&entry.original, e));
+                    self.notice = None;
+                    self.refresh_trash();
+                    return false;
+                }
+            }
+        }
+        self.error = None;
+        self.log_event("restore-all", &format!("count={count}"));
+        if let Some(path) = last_path {
+            self.reload(Some(path));
+        }
+        if self.error.is_none() {
+            self.notice = Some(t(TextKey::StatusTrashRestoredAll).to_owned());
+        }
+        self.refresh_trash();
+        self.error.is_none()
     }
 
     pub fn cancel_delete(&mut self) {
@@ -7559,7 +10304,10 @@ impl State {
 
     pub fn move_note_to(&mut self, id: usize, folder: &str) {
         self.move_picker = None;
-        self.flush();
+        if !self.flush_or_refuse() {
+            self.move_picker = Some(id);
+            return;
+        }
         let referrers = self.vault.link_referrers(id).len();
         if referrers == 0 {
             self.apply_move(id, folder, false);
@@ -7598,6 +10346,15 @@ impl State {
     }
 
     fn apply_move(&mut self, id: usize, folder: &str, rewrite: bool) {
+        // C-01: the move confirm dialog can outlive its first flush; never
+        // mutate or reload over a dirty buffer.
+        if !self.flush_or_refuse() {
+            return;
+        }
+        if self.parked_draft_blocks_note(id) {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            return;
+        }
         if self
             .vault
             .notes
@@ -7609,13 +10366,23 @@ impl State {
         }
         let was_selected = self.selected == Some(id);
         let old_path = was_selected.then(|| self.selected_path.clone()).flatten();
+        let old_rel = self.vault.notes.get(id).map(|note| note.rel.clone());
         let inbound = if rewrite {
             self.vault.link_referrers(id)
         } else {
             Vec::new()
         };
+        let preimage = self.history_preimage(id);
         match self.vault.move_note(id, folder) {
             Ok(path) => {
+                let new_rel = self.vault.notes.get(id).map(|note| note.rel.clone());
+                if let (Some(old), Some(new)) = (old_rel.as_deref(), new_rel.as_deref()) {
+                    self.migrate_history_note(old, new);
+                    self.retarget_note_lists_note(old, new);
+                    self.record_history_preimage_at(preimage, new);
+                } else {
+                    self.record_history_preimage(preimage);
+                }
                 self.error = None;
                 let failures = if rewrite {
                     let stem = self
@@ -7650,6 +10417,13 @@ impl State {
     /// path; a failed write moves the file back to its old folder, which makes
     /// the old envelope valid again. See [`State::apply_rename_locked`].
     fn apply_move_locked(&mut self, id: usize, folder: &str, rewrite: bool) {
+        // M-06: a locked move re-encrypts and writes the envelope; refuse while
+        // a sync batch owns the vault.
+        if self.sync_running() {
+            self.log_event("lock-move", "refused: sync is running");
+            self.error = Some(t(TextKey::SyncStatusWaitForRun).to_owned());
+            return;
+        }
         let was_selected = self.selected == Some(id);
         let old_path = was_selected.then(|| self.selected_path.clone()).flatten();
         let Some(note) = self.vault.notes.get(id) else {
@@ -7685,32 +10459,27 @@ impl State {
                 return;
             }
         };
-        let path = match self.vault.move_note(id, folder) {
-            Ok(path) => path,
-            Err(error) => {
-                self.lock_sessions.insert(old_rel, key, self.now);
-                self.error = Some(could_not_move_note(error));
-                return;
-            }
-        };
-        if let Err(error) = self.vault.write_locked_note(id, &envelope, &text) {
-            self.log_event("lock-move-write-failed", &format!("{old_rel}: {error}"));
-            if let Err(rollback) = self.vault.move_note(id, &old_folder) {
-                self.log_event(
-                    "lock-move-rollback-failed",
-                    &format!("{old_rel}: {rollback}"),
-                );
-            }
-            self.lock_sessions.insert(old_rel, key, self.now);
-            self.error = Some(t(TextKey::LockRefusedSave).to_owned());
+        let preimage = self.history_preimage(id);
+        let Some((path, mut key)) = self.write_moved_locked_note(
+            id,
+            folder,
+            old_rel.clone(),
+            &old_folder,
+            key,
+            &envelope,
+            &text,
+        ) else {
             return;
-        }
+        };
         let new_rel = self
             .vault
             .notes
             .get(id)
             .map(|note| note.rel.clone())
             .unwrap_or(new_rel);
+        self.migrate_history_note(&old_rel, &new_rel);
+        self.retarget_note_lists_note(&old_rel, &new_rel);
+        self.record_history_preimage_at(preimage, &new_rel);
         if let Err(error) = key.rebind(&new_id) {
             self.log_event("lock-move-rebind-failed", &format!("{new_rel}: {error}"));
         }
@@ -7751,6 +10520,40 @@ impl State {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn write_moved_locked_note(
+        &mut self,
+        id: usize,
+        folder: &str,
+        old_rel: String,
+        old_folder: &str,
+        key: muninn_core::SessionKey,
+        envelope: &str,
+        text: &str,
+    ) -> Option<(PathBuf, muninn_core::SessionKey)> {
+        let path = match self.vault.move_note(id, folder) {
+            Ok(path) => path,
+            Err(error) => {
+                self.lock_sessions.insert(old_rel, key, self.now);
+                self.error = Some(could_not_move_note(error));
+                return None;
+            }
+        };
+        if let Err(error) = self.vault.write_locked_note(id, envelope, text) {
+            self.log_event("lock-move-write-failed", &format!("{old_rel}: {error}"));
+            if let Err(rollback) = self.vault.move_note(id, old_folder) {
+                self.log_event(
+                    "lock-move-rollback-failed",
+                    &format!("{old_rel}: {rollback}"),
+                );
+            }
+            self.lock_sessions.insert(old_rel, key, self.now);
+            self.error = Some(t(TextKey::LockRefusedSave).to_owned());
+            return None;
+        }
+        Some((path, key))
+    }
+
     pub fn begin_new_folder(&mut self, parent: &str) {
         self.begin_inline_prompt();
         self.collapsed.remove(parent);
@@ -7768,6 +10571,10 @@ impl State {
         let Some(name) = finish_name_field(&mut self.new_folder_field) else {
             return;
         };
+        if !self.flush_or_refuse() {
+            self.new_folder_prompt = Some(prompt);
+            return;
+        }
         match self.vault.create_folder(&prompt.parent, &name) {
             Ok(_) => {
                 self.error = None;
@@ -7814,7 +10621,10 @@ impl State {
         let Some(name) = finish_name_field(&mut self.rename_folder_field) else {
             return;
         };
-        self.flush();
+        if !self.flush_or_refuse() {
+            self.rename_folder_prompt = Some(prompt);
+            return;
+        }
         // SAF-06: count links that resolve under this folder before mutating;
         // the rewrite itself replays pre-rename resolution after the move.
         let referrers = self.vault.link_referrers_for_folder(&prompt.folder).len();
@@ -7881,14 +10691,16 @@ impl State {
             self.error = Some(t(TextKey::LockRefusedFolderRename).to_owned());
             return;
         }
+        // C-01: the confirm dialog can outlive the flush that opened it.
+        if !self.flush_or_refuse() {
+            return;
+        }
+        if self.parked_draft_blocks_folder(folder) {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            return;
+        }
         let old_path = self.selected_path.clone();
-        // Same rule as a note rename: a kanban with unsaved edits is not
-        // rewritten, or the write would replace the file the page is editing.
-        let skipped = rewrite.then(|| {
-            self.unsaved_kanban_id()
-                .filter(|kid| self.vault.link_referrers_for_folder(folder).contains(kid))
-        });
-        let skipped = skipped.flatten();
+        let skipped = self.folder_rename_skip(folder, rewrite);
         let skipped_name = skipped.and_then(|skipped_id| {
             self.vault
                 .notes
@@ -7903,24 +10715,15 @@ impl State {
                     .strip_prefix(&self.vault.root)
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default();
+                self.migrate_history_folder(folder, &new_folder);
+                self.retarget_note_lists_folder(folder, &new_folder);
                 let failures = if rewrite && !new_folder.is_empty() {
                     self.vault
                         .rewrite_inbound_links_for_folder(folder, &new_folder, skipped)
                 } else {
                     Vec::new()
                 };
-                // Keep the open note selected across the folder move by mapping
-                // its old path through the same prefix change.
-                let select = old_path.as_ref().map(|old| {
-                    let rel = old
-                        .strip_prefix(&self.vault.root)
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_default();
-                    match rel.strip_prefix(&format!("{folder}/")) {
-                        Some(rest) => self.vault.root.join(format!("{new_folder}/{rest}")),
-                        None => old.clone(),
-                    }
-                });
+                let select = self.folder_rename_selection(old_path.as_ref(), folder, &new_folder);
                 if let (Some(old), Some(new)) = (old_path.as_ref(), select.as_ref()) {
                     self.rekey_editor(Some(old), new);
                 }
@@ -7939,6 +10742,36 @@ impl State {
             }
             Err(e) => self.error = Some(could_not_rename_folder(e)),
         }
+    }
+
+    fn folder_rename_skip(&self, folder: &str, rewrite: bool) -> Option<usize> {
+        if !rewrite {
+            return None;
+        }
+        // Same rule as a note rename: a kanban with unsaved edits is not
+        // rewritten, or the write would replace the file the page is editing.
+        self.unsaved_kanban_id()
+            .filter(|kid| self.vault.link_referrers_for_folder(folder).contains(kid))
+    }
+
+    fn folder_rename_selection(
+        &self,
+        old_path: Option<&PathBuf>,
+        folder: &str,
+        new_folder: &str,
+    ) -> Option<PathBuf> {
+        // Keep the open note selected across the folder move by mapping
+        // its old path through the same prefix change.
+        old_path.map(|old| {
+            let rel = old
+                .strip_prefix(&self.vault.root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            match rel.strip_prefix(&format!("{folder}/")) {
+                Some(rest) => self.vault.root.join(format!("{new_folder}/{rest}")),
+                None => old.clone(),
+            }
+        })
     }
 
     pub fn delete_folder(&mut self, folder: &str) {
@@ -7989,53 +10822,102 @@ impl State {
                 return;
             }
         }
-        match (menu.target, action) {
-            (MenuTarget::Note(id), "rename") => self.begin_rename_note(id),
-            (MenuTarget::Note(id), "delete") => self.delete_note(id),
-            (MenuTarget::Note(id), "move") => self.begin_move_note(id),
-            (MenuTarget::Note(id), "reveal") => {
+        match menu.target {
+            MenuTarget::Note(id) => {
+                if !self.pick_note_menu(id, action) {
+                    self.pick_kanban_menu(MenuTarget::Note(id), action);
+                }
+            }
+            MenuTarget::Folder(folder) => {
+                if !self.pick_folder_menu(&folder, action) {
+                    self.pick_kanban_menu(MenuTarget::Folder(folder), action);
+                }
+            }
+            MenuTarget::Board(path, place) => {
+                if action == "rename" {
+                    self.begin_rename_board(path, place);
+                } else {
+                    self.pick_kanban_menu(MenuTarget::Board(path, place), action);
+                }
+            }
+            MenuTarget::Card(lane, index) => {
+                if !self.pick_card_menu(lane, index, action) {
+                    self.pick_kanban_menu(MenuTarget::Card(lane, index), action);
+                }
+            }
+            MenuTarget::Lane(lane) => {
+                if !self.pick_lane_menu(lane, action) {
+                    self.pick_kanban_menu(MenuTarget::Lane(lane), action);
+                }
+            }
+            target => self.pick_kanban_menu(target, action),
+        }
+    }
+
+    fn pick_note_menu(&mut self, id: usize, action: &str) -> bool {
+        match action {
+            "rename" => self.begin_rename_note(id),
+            "delete" => self.delete_note(id),
+            "move" => self.begin_move_note(id),
+            "reveal" => {
                 self.reveal_note(id);
             }
-            (MenuTarget::Note(id), "open_external") => {
-                self.open_note_externally(id);
+            "open_external" => {
+                let _ = self.open_note_externally(id);
             }
-            (MenuTarget::Note(id), "lock") => self.begin_lock_note(id),
-            (MenuTarget::Note(id), "unlock") => self.begin_unlock_note(id),
-            (MenuTarget::Folder(folder), "new_note") => self.begin_new_note(&folder),
-            (MenuTarget::Folder(folder), "new_folder") => self.begin_new_folder(&folder),
-            (MenuTarget::Folder(folder), "rename") => self.begin_rename_folder(&folder),
-            (MenuTarget::Folder(folder), "delete") => self.delete_folder(&folder),
-            (MenuTarget::Board(path, place), "rename") => {
-                self.begin_rename_board(path, place);
+            "history" => self.open_history_for(id),
+            "lock" => self.begin_lock_note(id),
+            "unlock" => self.begin_unlock_note(id),
+            "pin" => {
+                let _ = self.pin_note(id);
             }
-            (MenuTarget::Card(lane, index), "edit") => self.begin_edit_card(lane, index),
-            (MenuTarget::Card(lane, index), "insert_before") => {
-                self.begin_insert_card(lane, index);
+            "unpin" => {
+                let _ = self.unpin_note(id);
             }
-            (MenuTarget::Card(lane, index), "insert_after") => {
-                self.begin_insert_card(lane, index + 1);
-            }
-            (MenuTarget::Card(lane, index), "duplicate") => self.duplicate_card(lane, index),
-            (MenuTarget::Card(lane, index), "toggle_done") => {
-                self.toggle_card_done(lane, index);
-            }
-            (MenuTarget::Card(lane, index), "split") => self.split_card(lane, index),
-            (MenuTarget::Card(lane, index), "add_date") => {
-                self.open_card_date_picker(lane, index);
-            }
-            (MenuTarget::Card(lane, index), "add_time") => {
-                self.open_card_time_picker(lane, index);
-            }
-            (MenuTarget::Card(lane, index), "copy_link") => {
+            _ => return false,
+        }
+        true
+    }
+
+    fn pick_folder_menu(&mut self, folder: &str, action: &str) -> bool {
+        match action {
+            "new_note" => self.begin_new_note(folder),
+            "new_folder" => self.begin_new_folder(folder),
+            "rename" => self.begin_rename_folder(folder),
+            "delete" => self.delete_folder(folder),
+            _ => return false,
+        }
+        true
+    }
+
+    fn pick_card_menu(&mut self, lane: usize, index: usize, action: &str) -> bool {
+        match action {
+            "edit" => self.begin_edit_card(lane, index),
+            "insert_before" => self.begin_insert_card(lane, index),
+            "insert_after" => self.begin_insert_card(lane, index + 1),
+            "duplicate" => self.duplicate_card(lane, index),
+            "toggle_done" => self.toggle_card_done(lane, index),
+            "split" => self.split_card(lane, index),
+            "add_date" => self.open_card_date_picker(lane, index),
+            "add_time" => self.open_card_time_picker(lane, index),
+            "copy_link" => {
                 let _ = self.copy_card_link(lane, index);
             }
-            (MenuTarget::Card(lane, index), "new_note") => self.new_note_from_card(lane, index),
-            (MenuTarget::Card(lane, index), "archive") => self.archive_card(lane, index),
-            (MenuTarget::Card(lane, index), "delete") => self.delete_card(lane, index),
-            (MenuTarget::Lane(lane), "add_card") => self.begin_add_card(lane),
-            (MenuTarget::Lane(lane), "mark_done") => self.mark_lane_done(lane),
-            (target, action) => self.pick_kanban_menu(target, action),
+            "new_note" => self.new_note_from_card(lane, index),
+            "archive" => self.archive_card(lane, index),
+            "delete" => self.delete_card(lane, index),
+            _ => return false,
         }
+        true
+    }
+
+    fn pick_lane_menu(&mut self, lane: usize, action: &str) -> bool {
+        match action {
+            "add_card" => self.begin_add_card(lane),
+            "mark_done" => self.mark_lane_done(lane),
+            _ => return false,
+        }
+        true
     }
 
     /// Folder new notes target by default: the selected note's folder, or
@@ -8070,41 +10952,339 @@ impl State {
 
     /// Create `title` directly in `folder`, then open it in the editor.
     pub fn create_note_named_in(&mut self, title: &str, folder: &str) {
+        self.create_note_with_template(title, folder, None);
+    }
+
+    /// The one atomic note-creation path. Generic notes use the configured
+    /// `note_template`; a file template supplies its own expanded body. The
+    /// body is written complete through the vault store's exclusive create,
+    /// never as a stub followed by a second write.
+    fn create_note_with_template(&mut self, title: &str, folder: &str, template_rel: Option<&str>) {
+        // C-01: creating a note reloads the vault and selects the new file;
+        // refuse while the current buffer could not be saved.
+        if !self.flush_or_refuse() {
+            return;
+        }
         // The new note becomes the visible page; the index must not cover the
         // editor it opens.
         self.close_vault_index();
-        self.flush();
-        match self.vault.create_note_in(title, folder) {
-            Ok(path) => {
-                if let Err(e) = self.apply_note_template(&path) {
-                    self.error = Some(could_not_add_note_template(e));
+        let (date, time) = crate::kanban_dates::local_now();
+        let date_text = crate::insert_date::iso_date(date);
+        let time_text = crate::insert_date::clock_time(time);
+        let title_text = title.trim();
+        let (body, cursor) = if let Some(rel) = template_rel {
+            let template = match self.read_template_note(rel) {
+                Ok(Some(text)) => text,
+                Ok(None) => {
+                    self.error = Some(could_not_add_note_template(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("template {rel}"),
+                    )));
+                    return;
                 }
+                Err(error) => {
+                    self.error = Some(could_not_add_note_template(error));
+                    return;
+                }
+            };
+            let expansion = crate::insert_date::expand_template_at(
+                &template, title_text, &date_text, &time_text,
+            );
+            (expansion.body, expansion.cursor)
+        } else {
+            let template = self.settings.note_template.as_str();
+            let mut expansion = if template.is_empty() {
+                crate::insert_date::TemplateExpansion {
+                    body: String::new(),
+                    cursor: None,
+                }
+            } else {
+                crate::insert_date::expand_template_at(template, title_text, &date_text, &time_text)
+            };
+            if !template.is_empty() && !expansion.body.ends_with('\n') {
+                expansion.body.push('\n');
+            }
+            expansion.body.push_str(&format!("# {title_text}\n\n"));
+            (expansion.body, expansion.cursor)
+        };
+        match self.vault.create_note_with_body_in(title, folder, &body) {
+            Ok(path) => {
                 self.reload(Some(path));
                 self.mode = Mode::Editor;
                 self.focus_editor();
-                let end = self.editor.text.len();
-                self.editor.anchor = end;
-                self.editor.focus = end;
+                let caret = floor_char_boundary(
+                    &self.editor.text,
+                    cursor.unwrap_or(self.editor.text.len()),
+                )
+                .min(self.editor.text.len());
+                self.editor.anchor = caret;
+                self.editor.focus = caret;
             }
             Err(e) => self.error = Some(could_not_create_note(e)),
         }
     }
 
-    /// Prepend the default note template to a just-created note file. The
-    /// template is inserted verbatim before the heading; a missing trailing
-    /// newline is added so the two do not run together. An empty template
-    /// writes nothing, keeping the default note body byte-for-byte unchanged.
-    fn apply_note_template(&self, path: &Path) -> io::Result<()> {
-        let template = self.settings.note_template.as_str();
-        if template.is_empty() {
-            return Ok(());
+    /// Read a file template's body through the vault store. Locked notes are
+    /// skipped so an envelope is never used as template text.
+    fn read_template_note(&self, rel: &str) -> io::Result<Option<String>> {
+        let Some(note) = self.vault.notes.iter().find(|note| note.rel == rel) else {
+            return Ok(None);
+        };
+        if note.is_locked() {
+            return Ok(None);
         }
-        let mut body = template.to_owned();
-        if !body.ends_with('\n') {
-            body.push('\n');
+        self.vault.store().read_to_string(&note.path).map(Some)
+    }
+
+    /// The template notes under the configured templates folder, sorted by
+    /// path. Each item is `(title, vault-relative path)`.
+    #[must_use]
+    pub fn template_notes(&self) -> Vec<(String, String)> {
+        let folder = normalise_note_folder(
+            Some(&self.settings.templates_folder),
+            DEFAULT_TEMPLATES_FOLDER,
+        );
+        let prefix = format!("{folder}/");
+        let mut notes: Vec<&muninn_core::Note> = self
+            .vault
+            .notes
+            .iter()
+            .filter(|note| {
+                !note.is_locked()
+                    && note.rel.ends_with(".md")
+                    && (note.folder() == folder.as_str() || note.folder().starts_with(&prefix))
+            })
+            .collect();
+        notes.sort_by(|a, b| {
+            a.rel
+                .to_lowercase()
+                .cmp(&b.rel.to_lowercase())
+                .then_with(|| a.rel.cmp(&b.rel))
+        });
+        notes
+            .into_iter()
+            .map(|note| (note.title.clone(), note.rel.clone()))
+            .collect()
+    }
+
+    /// Today's daily-note title (`YYYY-MM-DD`, English/ASCII).
+    #[must_use]
+    pub fn daily_note_title(date: CivilDate) -> String {
+        crate::insert_date::iso_date(date)
+    }
+
+    /// Open today's daily note, creating it when missing from the host clock.
+    /// See [`Self::open_daily_note_at`] for a fixed clock.
+    pub fn open_daily_note(&mut self) {
+        let (date, time) = crate::kanban_dates::local_now();
+        self.open_daily_note_at(date, time);
+    }
+
+    /// Open (or idempotently create) the daily note for `date` at `time`.
+    ///
+    /// The note is named `YYYY-MM-DD.md` inside the configured daily folder.
+    /// When `<templates_folder>/Daily.md` exists its expanded body is created
+    /// in one atomic `VaultStore` write; otherwise the configured
+    /// `note_template` (when set) plus the date heading is used.
+    pub fn open_daily_note_at(&mut self, date: CivilDate, time: CivilTime) {
+        if !self.flush_or_refuse() {
+            return;
         }
-        body.push_str(&fs::read_to_string(path)?);
-        fs::write(path, body)
+        self.close_vault_index();
+        if self.settings_open {
+            self.close_settings();
+        }
+        self.help = false;
+        let title = Self::daily_note_title(date);
+        let folder = normalise_note_folder(
+            Some(&self.settings.daily_notes_folder),
+            DEFAULT_DAILY_NOTES_FOLDER,
+        );
+        let rel = format!("{folder}/{title}.md");
+        if let Some(id) = self.note_by_rel(&rel) {
+            self.open_note(id);
+            return;
+        }
+        let path = self.vault_path_for_rel(&rel);
+        if self.vault.store().exists(&path) {
+            self.reload(Some(path));
+            if let Some(id) = self.note_by_rel(&rel) {
+                self.open_note(id);
+            } else {
+                self.error = Some(t(TextKey::NoteNoLongerIndexed).to_owned());
+            }
+            return;
+        }
+        let date_text = crate::insert_date::iso_date(date);
+        let time_text = crate::insert_date::clock_time(time);
+        let templates_folder = normalise_note_folder(
+            Some(&self.settings.templates_folder),
+            DEFAULT_TEMPLATES_FOLDER,
+        );
+        let template_rel = format!("{templates_folder}/Daily.md");
+        let (body, cursor) = match self.read_template_note(&template_rel) {
+            Ok(Some(template)) => {
+                let expansion = crate::insert_date::expand_template_at(
+                    &template, &title, &date_text, &time_text,
+                );
+                (expansion.body, expansion.cursor)
+            }
+            Ok(None) | Err(_) => {
+                let template = self.settings.note_template.as_str();
+                let mut expansion = if template.is_empty() {
+                    crate::insert_date::TemplateExpansion {
+                        body: String::new(),
+                        cursor: None,
+                    }
+                } else {
+                    crate::insert_date::expand_template_at(template, &title, &date_text, &time_text)
+                };
+                if !template.is_empty() && !expansion.body.ends_with('\n') {
+                    expansion.body.push('\n');
+                }
+                expansion.body.push_str(&format!("# {title}\n\n"));
+                (expansion.body, expansion.cursor)
+            }
+        };
+        match self.vault.create_note_with_body_in(&title, &folder, &body) {
+            Ok(path) => {
+                self.reload(Some(path));
+                self.mode = Mode::Editor;
+                self.focus_editor();
+                let caret = floor_char_boundary(
+                    &self.editor.text,
+                    cursor.unwrap_or(self.editor.text.len()),
+                )
+                .min(self.editor.text.len());
+                self.editor.anchor = caret;
+                self.editor.focus = caret;
+            }
+            Err(e) => self.error = Some(could_not_create_note(e)),
+        }
+    }
+
+    fn vault_path_for_rel(&self, rel: &str) -> PathBuf {
+        rel.split('/')
+            .fold(self.vault.root.clone(), |path, part| path.join(part))
+    }
+
+    /// Stable identity of the open vault used to key pinned/recent note lists.
+    #[must_use]
+    pub fn current_vault_key(&self) -> String {
+        crate::recovery::vault_id(&self.vault.root)
+    }
+
+    fn note_by_rel(&self, rel: &str) -> Option<usize> {
+        self.vault
+            .notes
+            .iter()
+            .find(|note| note.rel == rel)
+            .map(|note| note.id)
+    }
+
+    /// Pinned notes of the open vault that still exist, in pin order.
+    #[must_use]
+    pub fn pinned_note_ids(&self) -> Vec<usize> {
+        let key = self.current_vault_key();
+        let mut ids = Vec::new();
+        for rel in self.settings.pinned_for(&key) {
+            if let Some(id) = self.note_by_rel(rel)
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// Whether note `id` is pinned in the open vault.
+    #[must_use]
+    pub fn is_pinned(&self, id: usize) -> bool {
+        let key = self.current_vault_key();
+        self.vault.notes.get(id).is_some_and(|note| {
+            self.settings
+                .pinned_for(&key)
+                .iter()
+                .any(|rel| rel == &note.rel)
+        })
+    }
+
+    /// Pin note `id` by its vault-relative path (no note bytes change).
+    pub fn pin_note(&mut self, id: usize) -> bool {
+        let Some(rel) = self.vault.notes.get(id).map(|note| note.rel.clone()) else {
+            return false;
+        };
+        let key = self.current_vault_key();
+        if self.settings.pin_note(&key, &rel) {
+            self.save_settings();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Unpin note `id` by its vault-relative path.
+    pub fn unpin_note(&mut self, id: usize) -> bool {
+        let Some(rel) = self.vault.notes.get(id).map(|note| note.rel.clone()) else {
+            return false;
+        };
+        let key = self.current_vault_key();
+        if self.settings.unpin_note(&key, &rel) {
+            self.save_settings();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pin or unpin `id`; returns whether it is pinned afterwards.
+    pub fn toggle_pin(&mut self, id: usize) -> bool {
+        if self.is_pinned(id) {
+            self.unpin_note(id);
+            false
+        } else {
+            self.pin_note(id);
+            true
+        }
+    }
+
+    fn record_recent_note(&mut self, rel: &str) {
+        let key = self.current_vault_key();
+        self.settings.push_recent_note(&key, rel);
+    }
+
+    /// Drop pinned/recent paths for the open vault that no longer name a note.
+    /// Returns whether the stored lists changed (the caller saves when needed).
+    pub fn prune_note_lists(&mut self) -> bool {
+        let key = self.current_vault_key();
+        let live: HashSet<String> = self
+            .vault
+            .notes
+            .iter()
+            .map(|note| note.rel.clone())
+            .collect();
+        let mut changed = false;
+        let mut pinned_empty = false;
+        if let Some(list) = self.settings.pinned_notes.get_mut(&key) {
+            let before = list.len();
+            list.retain(|rel| live.contains(rel.as_str()));
+            changed |= list.len() != before;
+            pinned_empty = list.is_empty();
+        }
+        if pinned_empty {
+            self.settings.pinned_notes.remove(&key);
+        }
+        let mut recent_empty = false;
+        if let Some(list) = self.settings.recent_notes.get_mut(&key) {
+            let before = list.len();
+            list.retain(|rel| live.contains(rel.as_str()));
+            changed |= list.len() != before;
+            recent_empty = list.is_empty();
+        }
+        if recent_empty {
+            self.settings.recent_notes.remove(&key);
+        }
+        changed
     }
 
     pub fn open_link(&mut self, url: &str, tx: &mut rune::Tx) {
@@ -8315,11 +11495,16 @@ impl State {
     /// existing file is never overwritten: the refusal names the file.
     pub fn import_files(&mut self, paths: &[PathBuf]) -> ImportReport {
         let mut report = ImportReport::default();
-        self.notice = None;
-        self.error = None;
         if paths.is_empty() {
             return report;
         }
+        self.notice = None;
+        // C-01: an import ends in a reload, so refuse before writing any files
+        // if the open buffer cannot be saved. The status bar says why.
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeImport) {
+            return report;
+        }
+        self.error = None;
         let folder = self.current_folder();
         let dest_dir = if folder.is_empty() {
             self.vault.root.clone()
@@ -8376,9 +11561,8 @@ impl State {
             }
         }
         if let Some(first_note) = first_note {
-            // Save the open buffer before the index is rebuilt, then land on the
-            // first imported note so the drop has a visible result.
-            self.flush();
+            // The open buffer was saved or refused above; land on the first
+            // imported note so the drop has a visible result.
             self.reload(Some(first_note));
         }
         if report.refused.is_empty() {
@@ -8436,6 +11620,53 @@ impl State {
             self.create_note_named_in(title, folder);
         } else {
             self.create_note_named(raw);
+        }
+    }
+
+    /// Click an entry in the links-rail Outline: jump through the same
+    /// heading resolution and Read scroll path as a deep link.
+    pub fn jump_to_heading(&mut self, heading: &str, tx: &mut rune::Tx) {
+        self.goto_heading(heading, tx);
+    }
+
+    /// Jump from an Outline row identified by its exact source offset, so
+    /// duplicate heading text (for example two `## Notes`) targets the entry
+    /// that was clicked in both Write and Read modes.
+    pub fn jump_to_outline_heading(&mut self, offset: usize, heading: &str, tx: &mut rune::Tx) {
+        self.pending_heading = None;
+        self.pending_top = false;
+        match self.mode {
+            Mode::Editor => {
+                let at = offset.min(self.editor.text.len());
+                self.editor.anchor = at;
+                self.editor.focus = at;
+            }
+            Mode::Preview => {
+                let ordinal = muninn_core::headings(&self.editor.text)
+                    .into_iter()
+                    .take_while(|(at, _)| *at < offset)
+                    .filter(|(_, name)| name == heading)
+                    .count();
+                let key = self.selected.and_then(|id| {
+                    let (source, _) = crate::view::reader_preview_source(self, id);
+                    muninn_core::headings(&source)
+                        .into_iter()
+                        .filter(|(_, name)| name == heading)
+                        .nth(ordinal)
+                        .map(|(at, _)| format!("heading-{at}"))
+                });
+                match key {
+                    Some(key) => {
+                        self.pending_heading = Some(heading.to_owned());
+                        tx.scroll_into_view_in("preview-scroll", key);
+                    }
+                    None => {
+                        self.pending_top = true;
+                        tx.scroll_to_y("preview-scroll", 0.0);
+                    }
+                }
+            }
+            Mode::Graph | Mode::Board | Mode::Kanban => {}
         }
     }
 
@@ -8801,6 +12032,140 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
     at
 }
 
+/// Task list continuation: an empty checkbox marker ends the task, otherwise
+/// the next line repeats the indentation and bullet with a fresh `[ ] `.
+fn enter_task_line(
+    editor: &mut TextEdit,
+    line: &str,
+    line_start: usize,
+    line_end: usize,
+    caret: usize,
+) -> bool {
+    let Some((indent_len, marker_len, bullet)) = task_prefix(line) else {
+        return false;
+    };
+    let content_start = line_start + indent_len + marker_len;
+    if caret < content_start {
+        editor.insert("\n");
+        return true;
+    }
+    if editor.text[content_start..line_end].trim().is_empty() {
+        editor.set_selection(line_start, line_end);
+        editor.insert("");
+        editor.anchor = line_start;
+        editor.focus = line_start;
+        return true;
+    }
+    let indent = &line[..indent_len];
+    editor.insert(&format!("\n{indent}{bullet}[ ] "));
+    true
+}
+
+/// Blockquote continuation: an empty quote marker ends the quote, otherwise
+/// the next line repeats the indentation and `>` prefix.
+fn enter_quote_line(
+    editor: &mut TextEdit,
+    line: &str,
+    line_start: usize,
+    line_end: usize,
+    caret: usize,
+) -> bool {
+    let Some((indent_len, prefix_len)) = quote_prefix(line) else {
+        return false;
+    };
+    let content_start = line_start + indent_len + prefix_len;
+    if caret < content_start {
+        editor.insert("\n");
+        return true;
+    }
+    if editor.text[content_start..line_end].trim().is_empty() {
+        editor.set_selection(line_start, line_end);
+        editor.insert("");
+        editor.anchor = line_start;
+        editor.focus = line_start;
+        return true;
+    }
+    let indent = &line[..indent_len];
+    let prefix = &line[indent_len..indent_len + prefix_len];
+    let space = if prefix.ends_with(' ') { "" } else { " " };
+    editor.insert(&format!("\n{indent}{prefix}{space}"));
+    true
+}
+
+/// Ordinary Markdown list continuation (`- `, `* `, `+ `, `N. `).
+fn enter_list_line(
+    editor: &mut TextEdit,
+    line: &str,
+    line_start: usize,
+    line_end: usize,
+    caret: usize,
+) -> bool {
+    let Some((indent_len, marker_len, next_marker)) = list_prefix(line) else {
+        return false;
+    };
+    let content_start = line_start + indent_len + marker_len;
+    if caret < content_start {
+        editor.insert("\n");
+        return true;
+    }
+    if editor.text[content_start..line_end].trim().is_empty() {
+        editor.set_selection(line_start, content_start);
+        editor.insert("");
+        editor.anchor = line_start;
+        editor.focus = line_start;
+        return true;
+    }
+    let indent = &line[..indent_len];
+    editor.insert(&format!("\n{indent}{next_marker}"));
+    true
+}
+
+/// A task-list prefix at the start of `line`: indentation byte length,
+/// content start (indent + bullet + checkbox + spacing), and the bullet
+/// (`"- "`, `"* "` or `"+ "`). Continued tasks always use an unchecked box.
+fn task_prefix(line: &str) -> Option<(usize, usize, &'static str)> {
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let rest = &line[indent_len..];
+    let bullet = ["- ", "* ", "+ "]
+        .into_iter()
+        .find(|marker| rest.starts_with(*marker))?;
+    let after = &rest[bullet.len()..];
+    let marker_len =
+        if after.starts_with("[ ]") || after.starts_with("[x]") || after.starts_with("[X]") {
+            let tail = &after[3..];
+            if tail.is_empty() {
+                3
+            } else if tail.starts_with(' ') {
+                4
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+    Some((indent_len, bullet.len() + marker_len, bullet))
+}
+
+/// A blockquote prefix at the start of `line` (after indentation): its indent
+/// byte length and the prefix length covering one or more `>` markers and the
+/// optional spaces after them.
+fn quote_prefix(line: &str) -> Option<(usize, usize)> {
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let rest = &line[indent_len..];
+    if !rest.starts_with('>') {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut used = 0usize;
+    while used < bytes.len() && bytes[used] == b'>' {
+        used += 1;
+        if used < bytes.len() && bytes[used] == b' ' {
+            used += 1;
+        }
+    }
+    Some((indent_len, used))
+}
+
 /// M2 EDT-05: a Markdown list prefix at the start of `line`: indentation byte
 /// length, marker byte length, and the marker a continued item repeats
 /// (numbered items advance by one). Supports `- `, `* `, `+ ` and `N. `.
@@ -8822,6 +12187,149 @@ fn list_prefix(line: &str) -> Option<(usize, usize, String)> {
         ));
     }
     None
+}
+
+/// One row's values copied out of the modal before validation and apply.
+struct PropertyEditSpec {
+    original_key: Option<String>,
+    key: String,
+    value: String,
+    original_value: String,
+    read_only: bool,
+    remove: bool,
+}
+
+/// Check target uniqueness and non-empty keys before touching any bytes.
+fn property_edit_validation_error(rows: &[PropertyEditSpec]) -> Option<TextKey> {
+    let original_keys: HashSet<&str> = rows
+        .iter()
+        .filter_map(|row| row.original_key.as_deref())
+        .collect();
+    let mut target_keys: HashSet<&str> = HashSet::new();
+    for row in rows {
+        if row.read_only || row.remove {
+            continue;
+        }
+        if row.original_key.is_none() && row.key.is_empty() && row.value.is_empty() {
+            continue;
+        }
+        if row.key.is_empty() {
+            return Some(TextKey::PropertiesErrorInvalidKey);
+        }
+        let key_changed = row.original_key.as_deref() != Some(row.key.as_str());
+        if key_changed && original_keys.contains(row.key.as_str()) {
+            return Some(TextKey::PropertiesErrorDuplicateKey);
+        }
+        if !target_keys.insert(row.key.as_str()) {
+            return Some(TextKey::PropertiesErrorDuplicateKey);
+        }
+    }
+    None
+}
+
+/// Apply every changed row in order to a copy of the source. A rename sets
+/// the new key first and then removes the old key, so a failure never leaves
+/// a partially edited string behind (the caller keeps the original).
+fn apply_property_edits(rows: &[PropertyEditSpec], source: &str) -> Result<String, TextKey> {
+    let mut text = source.to_owned();
+    for row in rows {
+        if row.read_only {
+            continue;
+        }
+        let Some(old_key) = row.original_key.as_deref() else {
+            if row.remove || (row.key.is_empty() && row.value.is_empty()) {
+                continue;
+            }
+            text = set_property(&text, &row.key, &row.value).map_err(properties_edit_error_key)?;
+            continue;
+        };
+        if row.remove {
+            text = remove_property(&text, old_key).map_err(properties_edit_error_key)?;
+            continue;
+        }
+        let key_changed = row.key != old_key;
+        let value_changed = row.value != row.original_value;
+        if key_changed {
+            text = set_property(&text, &row.key, &row.value).map_err(properties_edit_error_key)?;
+            text = remove_property(&text, old_key).map_err(properties_edit_error_key)?;
+        } else if value_changed {
+            text = set_property(&text, &row.key, &row.value).map_err(properties_edit_error_key)?;
+        }
+    }
+    Ok(text)
+}
+
+/// Build the editable rows for the Properties modal from the note's leading
+/// frontmatter. Uses the core parser for values and the byte-preserving
+/// setter/remover as a probe: a key either can be rewritten as a flat line
+/// (editable) or is nested/duplicated/an unsupported shape (read-only raw).
+fn property_edit_rows(source: &str) -> Vec<PropertyEditRow> {
+    let front = Frontmatter::parse(source);
+    let Some(lines) = crate::view::raw_frontmatter_lines(source) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        let indented = line.starts_with([' ', '\t']);
+        let key_colon = (!indented
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with('-'))
+        .then(|| line.find(':'))
+        .flatten()
+        .filter(|&colon| {
+            line.as_bytes().get(colon + 1) != Some(&b':')
+                && !line[..colon].trim().is_empty()
+                && !line[..colon].trim().contains(char::is_whitespace)
+        });
+        if let Some(colon) = key_colon {
+            entries.push((line[..colon].trim().to_owned(), vec![line.to_owned()]));
+        } else if let Some((_, raw)) = entries.last_mut() {
+            raw.push(line.to_owned());
+        }
+    }
+    entries
+        .into_iter()
+        .map(|(key, raw)| {
+            let parsed = front.get(&key);
+            let probe_ok = set_property(source, &key, "muninn_probe").is_ok()
+                && remove_property(source, &key).is_ok();
+            if probe_ok && let Some(FrontmatterValue::Text(text)) = parsed {
+                PropertyEditRow {
+                    key: TextEdit::new(key.clone()),
+                    value: TextEdit::new(text.clone()),
+                    original_key: Some(key),
+                    original_value: text.clone(),
+                    read_only: false,
+                    raw: String::new(),
+                    remove: false,
+                }
+            } else {
+                PropertyEditRow {
+                    key: TextEdit::new(""),
+                    value: TextEdit::new(""),
+                    original_key: Some(key),
+                    original_value: String::new(),
+                    read_only: true,
+                    raw: raw.join("\n"),
+                    remove: false,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Map a core frontmatter edit refusal to the modal's catalogued message.
+fn properties_edit_error_key(error: FrontmatterEditError) -> TextKey {
+    match error {
+        FrontmatterEditError::InvalidKey => TextKey::PropertiesErrorInvalidKey,
+        FrontmatterEditError::DuplicateKey => TextKey::PropertiesErrorDuplicateKey,
+        FrontmatterEditError::UnsupportedShape => TextKey::PropertiesErrorUnsupportedShape,
+        // `FrontmatterEditError` is non-exhaustive; a future refusal is still
+        // an unsupported shape the flat editor will not rewrite.
+        _ => TextKey::PropertiesErrorUnsupportedShape,
+    }
 }
 
 /// SAF-06: flip one confirmation dialog's rewrite checkbox.
@@ -9021,10 +12529,127 @@ mod tests {
         }
         assert!(!flag_on(None));
     }
+
+    #[test]
+    fn refresh_index_only_rebinds_selection_and_keeps_the_unlocked_overlay() {
+        let dir = std::env::temp_dir().join(format!(
+            "muninn-refresh-rebind-{}-{}",
+            std::process::id(),
+            wall_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("vault dir");
+        std::fs::write(dir.join("B.md"), "# B\n").expect("B");
+        let secret_body = "# Secret\n\nTOP SECRET BODY #private\n\n[[B]]\n";
+        let envelope = muninn_core::lock(secret_body, "pw", "Secret").expect("lock");
+        std::fs::write(dir.join("Secret.md"), envelope).expect("Secret");
+        let mut s = State::with_state_home(dir.clone(), dir.join("state"));
+        s.disable_omarchy_theme();
+        let old_b = s.vault.resolve("B").expect("B");
+        let secret = s.vault.resolve("Secret").expect("Secret");
+        assert_eq!(s.selected, Some(old_b), "B starts selected");
+        assert_eq!(s.unlock_note(secret, "pw").expect("unlock"), secret_body);
+        s.editor.replace_text("# B\n\nunsaved B\n");
+        assert!(s.dirty());
+        // A pending conflict points at the old positional id too.
+        s.conflict = Some(ConflictState {
+            note_id: old_b,
+            expected: s.expected_disk,
+            observed: None,
+            reason: ConflictReason::Modified,
+        });
+
+        // A new note sorting before B shifts every positional id.
+        std::fs::write(dir.join("A.md"), "# A\n").expect("A");
+        s.refresh_index_only();
+
+        let new_b = s.selected.expect("selection survives");
+        assert_eq!(
+            s.vault.notes[new_b].rel, "B.md",
+            "selection follows the path"
+        );
+        assert_ne!(new_b, old_b, "the id really changed");
+        assert_eq!(s.vault.notes[new_b].path, dir.join("B.md"));
+        assert_eq!(s.conflict.as_ref().map(|c| c.note_id), Some(new_b));
+        assert_eq!(s.editor.text, "# B\n\nunsaved B\n", "dirty buffer survives");
+        assert!(s.dirty());
+
+        // H-03: the unlocked note still has its overlay, tags, links and search.
+        let secret = s.vault.resolve("Secret").expect("Secret still indexed");
+        assert_eq!(s.vault.notes[secret].readable_source(), Some(secret_body));
+        assert_eq!(s.vault.notes[secret].tags().to_vec(), ["private"]);
+        assert_eq!(s.vault.notes[secret].links, vec![new_b]);
+        assert!(s.vault.search("TOP SECRET BODY").contains(&secret));
+        assert!(s.is_note_unlocked("Secret.md"));
+
+        // Once the conflict is resolved, saving addresses B, never A.
+        s.conflict = None;
+        s.dirty_at = None;
+        assert!(s.save_now());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("B.md")).expect("B"),
+            "# B\n\nunsaved B\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("A.md")).expect("A"),
+            "# A\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_lock_action_is_refused_while_sync_runs() {
+        let dir = std::env::temp_dir().join(format!(
+            "muninn-lock-sync-{}-{}",
+            std::process::id(),
+            wall_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("vault dir");
+        let body = "# Plain\n\nkeep plaintext\n";
+        std::fs::write(dir.join("Plain.md"), body).expect("Plain");
+        let mut s = State::with_state_home(dir.clone(), dir.join("state"));
+        s.disable_omarchy_theme();
+        let id = s.vault.resolve("Plain").expect("Plain");
+        s.load_note(id, false);
+        s.begin_lock_note(id);
+        assert!(s.lock_prompt.is_some());
+        s.sync_ui.phase = crate::sync_ui::SyncPhase::Running;
+        s.apply_lock_note(id, "pw");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Plain.md")).expect("Plain"),
+            body,
+            "no envelope may be written during sync"
+        );
+        assert!(!s.vault.notes[id].is_locked());
+        assert_eq!(
+            s.lock_prompt.as_ref().and_then(|p| p.error),
+            Some(TextKey::SyncStatusWaitForRun),
+            "the prompt explains the refusal"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_backend_is_disabled_without_a_home_and_scopes_by_vault() {
+        let none = history_backend_from_home(None, Path::new("/muninn-vault-a"));
+        assert!(none.is_none(), "no state home disables history quietly");
+        let home: Arc<dyn StateHome> = Arc::new(muninn_core::MemoryStateHome::new());
+        let a = history_backend_from_home(Some(Arc::clone(&home)), Path::new("/muninn-vault-a"))
+            .expect("vault A");
+        a.store.record("Note.md", b"a", 10).unwrap();
+        let b =
+            history_backend_from_home(Some(home), Path::new("/muninn-vault-b")).expect("vault B");
+        assert!(b.store.list("Note.md").is_empty());
+        assert_eq!(a.store.list("Note.md").len(), 1);
+    }
 }
 
 #[cfg(test)]
 mod lock_quit_tests;
+#[cfg(test)]
+mod reviewer_tests;
 
 #[cfg(test)]
 mod store_switch_tests;

@@ -30,6 +30,8 @@ mod focus;
 pub mod fonts;
 mod global_shortcut;
 mod graph_view;
+#[cfg(feature = "native")]
+mod history_home;
 mod image_view;
 #[cfg(feature = "native")]
 mod import_document;
@@ -55,6 +57,8 @@ mod mode;
 mod ocr_index;
 #[cfg(feature = "ocr")]
 pub use ocr_index::{OCR_LOW_BATTERY, ocr_may_run, ocr_plan_jobs, set_ocr_power};
+#[cfg(feature = "native")]
+pub mod desktop_transfer;
 mod omarchy;
 mod overlay;
 mod paste;
@@ -93,6 +97,8 @@ pub mod web_sync;
 // desktop or web build compiles it but registers no host, so Settings never
 // draws the section and no tree can be opened there.
 pub mod saf_vaults;
+
+pub use muninn_core::HistoryVersion;
 
 #[cfg(feature = "native")]
 pub use autostart::{
@@ -144,9 +150,9 @@ pub use state::file_action_command;
 pub use state::{
     AppPrivateVault, AppPrivateVaults, BurnMark, BurnSpace, ConflictReason, ConflictState,
     ContextMenu, DeleteConfirm, DiskState, FileAction, FindState, FolderPrompt, FolderRename,
-    FolderRenameConfirm, HistoryEntry, IMPORT_EXTENSIONS, ImportReport, LinkComplete, LockPrompt,
-    LockPromptKind, MenuTarget, MoveConfirm, NamePrompt, RenameConfirm, RenamePrompt, State,
-    TagComplete, TrashUndo,
+    FolderRenameConfirm, HistoryBrowser, HistoryEntry, IMPORT_EXTENSIONS, ImportReport,
+    LinkComplete, LockPrompt, LockPromptKind, MenuTarget, MoveConfirm, NamePrompt, RenameConfirm,
+    RenamePrompt, State, TagComplete, TrashUndo,
 };
 #[cfg(feature = "native")]
 pub use tray::{

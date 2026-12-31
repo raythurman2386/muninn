@@ -103,7 +103,7 @@ fn export(tx: &mut Tx) {
 }
 
 /// Start an import: pick one document, then read and parse it on a worker.
-fn import(tx: &mut Tx) {
+fn import(_state: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: t(TextKey::VaultImportDialogTitle).to_owned(),
         ..Default::default()

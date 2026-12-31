@@ -4,6 +4,27 @@ use rune::{Key, KeyEvent, Tx};
 
 use crate::{Mode, State};
 
+/// Whether this platform labels the primary command modifier with `⌘`.
+/// Native builds use their compile-time target; web builds ask Rune for the
+/// browser's runtime platform, since wasm cannot know macOS at compile time.
+pub(crate) fn mac_chords() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        matches!(rune::KeyPlatform::current(), rune::KeyPlatform::Mac)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
+/// One platform chord label: macOS keeps its glyph form, Linux and Windows use
+/// the spelled `Ctrl` form. Keycap geometry and raw chord data stay unchanged;
+/// only the label drawn to the user goes through here.
+pub(crate) fn chord_label(mac: &'static str, other: &'static str) -> &'static str {
+    if mac_chords() { mac } else { other }
+}
+
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // #40 recheck B1: a Board key's edit reaches the recovery copy without
     // waiting for more input.
@@ -14,6 +35,13 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // The Empty trash confirmation sits above Help while it is up; Escape
+    // cancels it and leaves the Help page open. The modal owns the same
+    // dismissal in the window, so both paths agree.
+    if e.key == Key::Escape && (s.help || s.trash_open) && crate::view::trash_confirm_open(s) {
+        crate::view::close_trash_confirm();
+        return true;
+    }
     // Escape dismisses the topmost layer (see `Layer` / `State::topmost_layer`)
     // before falling through to the graph escape below. Text fields handle
     // Escape first and never reach here.
@@ -23,10 +51,21 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.dismiss_layer(layer);
         return true;
     }
+    // The Properties editor is a modal: while it is up every non-Escape key
+    // belongs to its fields and controls, not the shell behind it.
+    if s.properties_edit.is_some() {
+        return false;
+    }
     #[cfg(feature = "native")]
     if e.key == Key::Escape && s.import_cancellable() {
         s.cancel_import();
         return true;
+    }
+    // The Trash and version history modals own the keyboard while they are
+    // up: only the palette and Help chords leave them; Rune handles
+    // Tab/Enter/Space on their controls.
+    if let Some(handled) = modal_chord(s, e) {
+        return handled;
     }
     if e.key == Key::Escape && s.mode == Mode::Graph {
         s.toggle_graph();
@@ -109,7 +148,12 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // keyboard owner is the page, so hidden-note commands must not run behind
     // them (mirroring the Focus command's page guard).
     let typing = s.is_typing();
-    let page_owns_note = s.settings_open || s.help || s.vault_index_open;
+    let page_owns_note = s.settings_open
+        || s.help
+        || s.vault_index_open
+        || s.trash_open
+        || s.history_browser.is_some()
+        || s.properties_edit.is_some();
     // DES-01: Cmd/Ctrl+? opens Help from anywhere, including the editor (it is
     // a command chord, not typed text). Plain `?` also works when no text field
     // owns the keyboard; inside the editor `?` stays a literal question mark.
@@ -232,6 +276,35 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     true
+}
+
+/// The palette and Help chords while a modal browser (Trash or version
+/// history) owns the keyboard. `None` means no modal is up; `Some(false)`
+/// means the modal swallowed an ordinary key.
+fn modal_chord(s: &mut State, e: &KeyEvent) -> Option<bool> {
+    let history = s.history_browser.is_some() && !s.trash_open;
+    if !s.trash_open && !history {
+        return None;
+    }
+    if e.is_command('p') && e.mods.shift {
+        if history {
+            s.close_history();
+        } else {
+            s.close_trash();
+        }
+        s.toggle_palette();
+        return Some(true);
+    }
+    if e.is_command('?') {
+        if history {
+            s.close_history();
+        } else {
+            s.close_trash();
+        }
+        s.toggle_help();
+        return Some(true);
+    }
+    Some(false)
 }
 
 /// #189: ⌘I / Ctrl+I imports a document through the desktop file dialog.

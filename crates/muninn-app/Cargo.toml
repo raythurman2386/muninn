@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 muninn-core.workspace = true
+muninn-i18n.workspace = true
 muninn-ui.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-fx.workspace = true

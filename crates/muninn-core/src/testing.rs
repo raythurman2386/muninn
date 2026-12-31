@@ -88,6 +88,13 @@ pub fn remove_on_thread_exit(dir: &Path) {
     SCRATCH.with(|s| s.borrow_mut().push(Scratch(dir.to_path_buf())));
 }
 
+/// Register `dir` for removal when this test thread ends and return it, for
+/// sibling state/config homes passed through a `with_state_home` expression.
+pub fn cleaned_up(dir: PathBuf) -> PathBuf {
+    remove_on_thread_exit(&dir);
+    dir
+}
+
 /// A dense synthetic vault: `n` notes, each linking to four others at a fixed
 /// stride (+1/+7/+13/+29), so the graph is as link-dense as a real vault's and
 /// the fixture is deterministic. The four strides reproduce #136: at 90 notes

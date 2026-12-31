@@ -87,6 +87,13 @@ impl NoteSessions {
         self.entries.clear();
     }
 
+    /// Drop every session whose note is no longer a locked note in the live
+    /// vault. Used after a reload or rescan so a deleted (or externally
+    /// unlocked) note cannot keep a key alive in the map.
+    pub(crate) fn retain_rels(&mut self, keep: impl Fn(&str) -> bool) {
+        self.entries.retain(|rel, _| keep(rel));
+    }
+
     /// Is `rel` unlocked in this window? Never derives a key or reads a note.
     pub(crate) fn contains(&self, rel: &str) -> bool {
         self.entries.contains_key(rel)

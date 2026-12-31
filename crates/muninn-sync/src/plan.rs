@@ -885,6 +885,47 @@ mod tests {
         assert!(!plan.pushes.contains(&path("a.md")));
     }
 
+    /// R2 convergence: the remote delete is applied (the local file moved to
+    /// `.muninn-trash`) and the saved base no longer has the path. If the user
+    /// then restores the trashed file before the next sync, the local file is a
+    /// new local add beside a missing remote path: it is pushed, not silently
+    /// deleted again.
+    #[test]
+    fn restoring_a_remote_deleted_file_pushes_it_instead_of_deleting_it_again() {
+        let base = snap(&[("a.md", "v1"), ("stay.md", "s")]);
+        let local_before_apply = base.clone();
+        let remote = snap(&[("stay.md", "s")]);
+        let deleted = plan(Some(&base), &local_before_apply, &remote);
+        assert_eq!(deleted.local_deletes, vec![path("a.md")]);
+        assert!(deleted.desired.get(&path("a.md")).is_none());
+
+        // The delete run saves `deleted.desired` as the next base, then the
+        // user restores a.md from `.muninn-trash` to its original path.
+        let next_base = deleted.desired.clone();
+        let restored_local = base.clone();
+        let restored = plan(Some(&next_base), &restored_local, &remote);
+        assert!(!restored.has_conflicts(), "{:?}", restored.conflicts);
+        assert!(
+            restored.local_deletes.is_empty(),
+            "a restored file must not be deleted again without user action"
+        );
+        assert_eq!(restored.pushes, vec![path("a.md")]);
+        assert!(restored.tombstones.is_empty());
+        assert_eq!(
+            restored.desired.hash_of(&path("a.md")),
+            Some(ContentHash::of(b"v1"))
+        );
+        // Both sides then hold the restored tree and the next plan is clean.
+        assert!(
+            plan(
+                Some(&restored.desired),
+                &restored.desired,
+                &restored.desired
+            )
+            .is_noop()
+        );
+    }
+
     #[test]
     fn keep_both_writes_a_remote_copy_name() {
         let local = snap(&[("a.md", "left")]);

@@ -11,6 +11,8 @@
 //! Rune's `LocalTime` turns the epoch into local fields, exactly as the Kanban
 //! date picker does.
 
+use muninn_core::{CivilDate, CivilTime};
+
 use crate::{Mode, State};
 
 /// The Insert date chord as this platform labels it. A browser tab has no
@@ -69,6 +71,74 @@ pub fn now_epoch_ms() -> i64 {
                 i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
             })
     }
+}
+
+/// The English/ASCII date used by daily-note filenames and `{{date}}`.
+#[must_use]
+pub(crate) fn iso_date(date: CivilDate) -> String {
+    format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
+}
+
+/// The 24-hour local time used by `{{time}}`.
+#[must_use]
+pub(crate) fn clock_time(time: CivilTime) -> String {
+    format!("{:02}:{:02}", time.hour(), time.minute())
+}
+
+/// The result of expanding template variables: the rendered body and the byte
+/// offset of the first `{{cursor}}` marker (removed from the body), if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TemplateExpansion {
+    pub body: String,
+    pub cursor: Option<usize>,
+}
+
+/// Expand `{{title}}`, `{{date}}`, `{{time}}` and `{{cursor}}` in `body`.
+///
+/// The `{{cursor}}` marker is removed from the output and the first one
+/// records the caret offset; unknown variables (`{{foo}}`) stay literal. Byte
+/// offsets are always on char boundaries because every token is ASCII apart
+/// from the copied literal text between tokens.
+#[must_use]
+pub(crate) fn expand_template_at(
+    body: &str,
+    title: &str,
+    date: &str,
+    time: &str,
+) -> TemplateExpansion {
+    let mut out = String::with_capacity(body.len() + title.len());
+    let mut cursor = None;
+    let mut rest = body;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_open = start + 2;
+        let Some(rel_end) = rest[after_open..].find("}}") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let end = after_open + rel_end;
+        let name = &rest[after_open..end];
+        match name {
+            "title" => out.push_str(title),
+            "date" => out.push_str(date),
+            "time" => out.push_str(time),
+            "cursor" => {
+                cursor.get_or_insert(out.len());
+            }
+            _ => out.push_str(&rest[start..=end + 1]),
+        }
+        rest = &rest[end + 2..];
+    }
+    out.push_str(rest);
+    TemplateExpansion { body: out, cursor }
+}
+
+/// Expand template variables against the host's current local date and time.
+#[must_use]
+pub(crate) fn expand_template(body: &str, title: &str) -> TemplateExpansion {
+    let (date, time) = crate::kanban_dates::local_now();
+    expand_template_at(body, title, &iso_date(date), &clock_time(time))
 }
 
 /// Insert today's date at the caret.
@@ -154,5 +224,20 @@ impl State {
     pub fn set_insert_month_names(&mut self, names: &str) {
         self.settings.insert_dates.month_names = names.to_owned();
         self.save_settings_soon();
+    }
+
+    /// Expand `{{title}}`, `{{date}}`, `{{time}}` and `{{cursor}}` against the
+    /// current local clock. `{{cursor}}` is removed and unknown variables stay
+    /// literal. Exposed for template tests and previews.
+    #[must_use]
+    pub fn expand_template(&self, body: &str, title: &str) -> String {
+        expand_template(body, title).body
+    }
+
+    /// Expand template variables with an explicit date/time, for deterministic
+    /// callers and tests.
+    #[must_use]
+    pub fn expand_template_at(&self, body: &str, title: &str, date: &str, time: &str) -> String {
+        expand_template_at(body, title, date, time).body
     }
 }

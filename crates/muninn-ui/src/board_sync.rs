@@ -51,6 +51,10 @@ impl State {
     /// Per frame: autosave the open board once its drawing has rested.
     /// `true` when the status line changed (saved or failed).
     pub(crate) fn board_autosave_tick(&mut self, t: f64) -> bool {
+        // Never write across a sync batch: the run may be applying files.
+        if self.sync_is_running() {
+            return false;
+        }
         let delay = self.autosave_delay().max(AUTOSAVE_MIN);
         let busy = self.board_text.is_some() || !self.settings.board_autosave;
         let Some(open) = &self.board_open else {
@@ -101,6 +105,10 @@ impl State {
     /// seam is where a web change signal will arrive.
     #[cfg(feature = "native")]
     pub(crate) fn board_watch_tick(&mut self, t: f64) -> bool {
+        // Never reload across a sync batch: the run may be applying files.
+        if self.sync_is_running() {
+            return false;
+        }
         if self.mode != Mode::Board {
             return false;
         }
@@ -198,7 +206,7 @@ impl State {
             || self.board_autosave_wait.is_some()
             || self.board_recovery_wait.is_some()
             || self.settings_due.is_some();
-        let watch = (self.mode == Mode::Board)
+        let watch = (self.mode == Mode::Board && !self.sync_is_running())
             .then(|| (crate::state::WATCH_INTERVAL - (t - self.last_board_watch)).max(0.0));
         let next = match (pending.then_some(PENDING), watch) {
             (Some(a), Some(b)) => a.min(b),
@@ -225,19 +233,178 @@ impl State {
             .strip_prefix(&self.vault.root)
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .ok();
+        // The folder stamp comes from the vault's own store, exactly as the
+        // watcher snapshot read it: a native folder still gets the filesystem
+        // mtime, and a logical store's per-write stamp is honored without
+        // falling back to `std::fs` on a path that is not a real directory.
+        let store = self.vault.store();
         // Only a folder the snapshot already carries: adding one it does not
         // (a folder the last vault scan has not seen) would itself read as a
         // change to the vault watcher.
         if let (Some(rel), Some(watched)) = (rel, self.watched.as_mut())
             && watched.dirs.contains_key(&rel)
         {
-            let mtime = std::fs::metadata(parent)
-                .ok()
-                .and_then(|m| m.modified().ok());
+            let mtime = store.metadata(parent).ok().and_then(|meta| meta.modified);
             watched.dirs.insert(rel, mtime);
         }
     }
 
     #[cfg(not(feature = "native"))]
     pub(crate) fn board_written(&mut self, _path: &Path) {}
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use super::*;
+    use std::io;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    use muninn_core::testing::TempVault;
+    use muninn_core::{
+        EntryKind, MemoryStore, StoreCapabilities, StoreEntry, StoreMeta, VaultStore,
+    };
+
+    const BOARD: &str =
+        r#"{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}"#;
+    const DIR_STAMP: Duration = Duration::from_secs(1_700_000_000);
+
+    /// A logical store whose folders carry a real logical stamp, so the test
+    /// can tell a store metadata read from a failed host `fs::metadata`.
+    struct StampedDirs(MemoryStore);
+
+    impl VaultStore for StampedDirs {
+        fn root(&self) -> &Path {
+            self.0.root()
+        }
+
+        fn capabilities(&self) -> StoreCapabilities {
+            self.0.capabilities()
+        }
+
+        fn read_to_string(&self, path: &Path) -> io::Result<String> {
+            self.0.read_to_string(path)
+        }
+
+        fn read_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
+            VaultStore::read_bytes(&self.0, path)
+        }
+
+        fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+            self.0.write_atomic(path, bytes)
+        }
+
+        fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+            self.0.create_new(path, bytes)
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.0.rename(from, to)
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            self.0.remove_file(path)
+        }
+
+        fn create_dir(&self, path: &Path) -> io::Result<()> {
+            self.0.create_dir(path)
+        }
+
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            self.0.create_dir_all(path)
+        }
+
+        fn remove_dir(&self, path: &Path) -> io::Result<()> {
+            self.0.remove_dir(path)
+        }
+
+        fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+            self.0.remove_dir_all(path)
+        }
+
+        fn read_dir(&self, path: &Path) -> io::Result<Vec<StoreEntry>> {
+            self.0.read_dir(path)
+        }
+
+        fn metadata(&self, path: &Path) -> io::Result<StoreMeta> {
+            let mut meta = self.0.metadata(path)?;
+            if meta.kind == EntryKind::Dir {
+                meta.modified = Some(SystemTime::UNIX_EPOCH + DIR_STAMP);
+            }
+            Ok(meta)
+        }
+
+        fn symlink_metadata(&self, path: &Path) -> io::Result<StoreMeta> {
+            self.metadata(path)
+        }
+
+        fn same_file(&self, a: &Path, b: &Path) -> bool {
+            self.0.same_file(a, b)
+        }
+
+        fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+            self.0.canonicalize(path)
+        }
+    }
+
+    #[test]
+    fn board_written_takes_the_parent_stamp_from_a_logical_store() {
+        let vault = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = TempVault::new(&[]);
+        let mut state =
+            State::with_state_home(vault.path().to_path_buf(), home.path().to_path_buf());
+        let root = PathBuf::from("/board-logical");
+        let inner = MemoryStore::new(&root);
+        inner.put_file("Home.md", b"# Home\n");
+        inner.put_file("Work/Board.excalidraw", BOARD.as_bytes());
+        let store: Arc<dyn VaultStore> = Arc::new(StampedDirs(inner));
+        state.install_store(store).expect("logical store installs");
+        state.refresh_watch();
+        let expected = Some(SystemTime::UNIX_EPOCH + DIR_STAMP);
+        assert_eq!(
+            state.watched.as_ref().expect("snapshot").dirs.get("Work"),
+            Some(&expected),
+            "the snapshot read the logical folder stamp"
+        );
+
+        // Move the snapshot's stored stamp away, then let `board_written`
+        // refresh it from the store.
+        state
+            .watched
+            .as_mut()
+            .expect("snapshot")
+            .dirs
+            .insert("Work".to_owned(), None);
+        let board = root.join("Work/Board.excalidraw");
+        state.board_written(&board);
+        assert_eq!(
+            state.watched.as_ref().expect("snapshot").dirs.get("Work"),
+            Some(&expected),
+            "board_written refreshed the folder through the store"
+        );
+        assert!(
+            state.board_stats.contains_key(&board),
+            "the written board state was recorded"
+        );
+    }
+
+    #[test]
+    fn board_wake_drops_the_expired_watcher_deadline_during_sync() {
+        let vault = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = muninn_core::testing::TempVault::new(&[]);
+        let mut state =
+            State::with_state_home(vault.path().to_path_buf(), home.path().to_path_buf());
+        state.mode = Mode::Board;
+        assert_eq!(
+            state.board_wake(100.0),
+            Some(Duration::ZERO),
+            "an expired watcher wakes immediately while idle"
+        );
+        state.web_sync.phase = crate::web_sync::WebSyncPhase::Running;
+        assert_eq!(
+            state.board_wake(100.0),
+            None,
+            "the watcher deadline is suppressed while sync runs"
+        );
+    }
 }

@@ -18,6 +18,7 @@
 //! failing startup. Writes use the same temp-file-then-rename pattern as note
 //! saves, so a crash leaves either the old complete file or the new one.
 
+use std::collections::BTreeMap;
 #[cfg(feature = "native")]
 use std::env;
 #[cfg(feature = "native")]
@@ -151,6 +152,49 @@ fn saf_vaults_json(vaults: &[SafVault]) -> Value {
     Value::Array(vaults.iter().map(SafVault::to_json).collect())
 }
 
+/// Serialise a per-vault note-path map (`pinned_notes`, `recent_notes`).
+fn vault_lists_json(lists: &BTreeMap<String, Vec<String>>) -> Value {
+    let mut object = serde_json::Map::new();
+    for (vault, paths) in lists {
+        object.insert(vault.clone(), json!(paths));
+    }
+    Value::Object(object)
+}
+
+/// Decode a per-vault note-path map, ignoring corrupt keys/entries, unsafe
+/// paths, duplicates and entries past the recent cap. Pinned lists are left
+/// uncapped because they are an explicit user choice.
+fn load_vault_lists(value: Option<&Value>, cap: Option<usize>) -> BTreeMap<String, Vec<String>> {
+    let Some(object) = value.and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut lists = BTreeMap::new();
+    for (vault, paths) in object {
+        if vault.trim().is_empty() {
+            continue;
+        }
+        let Some(items) = paths.as_array() else {
+            continue;
+        };
+        let mut list: Vec<String> = Vec::new();
+        for item in items {
+            let Some(rel) = item.as_str().and_then(normalise_note_rel) else {
+                continue;
+            };
+            if !list.contains(&rel) {
+                list.push(rel);
+                if cap.is_some_and(|cap| list.len() >= cap) {
+                    break;
+                }
+            }
+        }
+        if !list.is_empty() {
+            lists.insert(vault.clone(), list);
+        }
+    }
+    lists
+}
+
 /// Load the stored SAF descriptors, dropping anything that is not a
 /// `content://` tree, duplicate URIs, and entries past [`SAF_VAULTS_MAX`].
 ///
@@ -179,6 +223,78 @@ fn load_saf_vaults(value: Option<&Value>) -> (Vec<SafVault>, Vec<SafVault>) {
         Vec::new()
     };
     (vaults, overflow)
+}
+
+/// Default vault-relative folder for daily notes (`YYYY-MM-DD.md`).
+pub const DEFAULT_DAILY_NOTES_FOLDER: &str = "Daily";
+
+/// Default vault-relative folder searched for file-based note templates.
+pub const DEFAULT_TEMPLATES_FOLDER: &str = "Templates";
+
+/// How many recent notes a vault remembers (newest first).
+pub const RECENT_NOTES_MAX: usize = 20;
+
+/// Normalise a vault-relative folder setting. A missing, blank, absolute or
+/// escaping value falls back to `default`; `.` and repeated slashes are
+/// dropped and Windows separators become `/`.
+#[must_use]
+pub(crate) fn normalise_note_folder(value: Option<&str>, default: &str) -> String {
+    let Some(raw) = value else {
+        return default.to_owned();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default.to_owned();
+    }
+    let mut parts = Vec::new();
+    let normalised = trimmed.replace('\\', "/");
+    for part in normalised.split('/') {
+        // Hidden folders are skipped by the vault scan, and `..` would escape
+        // the vault, so neither is a useful configured location.
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.starts_with('.')
+            || part.chars().any(char::is_control)
+        {
+            if part == ".." {
+                return default.to_owned();
+            }
+            continue;
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return default.to_owned();
+    }
+    let folder = parts.join("/");
+    if folder.chars().count() > 200 {
+        return default.to_owned();
+    }
+    folder
+}
+
+/// Normalise a stored vault-relative note path for the pin/recent lists.
+fn normalise_note_rel(rel: &str) -> Option<String> {
+    let rel = rel.trim().replace('\\', "/");
+    let rel = rel.trim_start_matches('/');
+    if rel.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.chars().any(char::is_control) {
+            return None;
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
 }
 
 /// Longest default note template kept, in characters. The Settings page and
@@ -997,6 +1113,19 @@ pub struct Settings {
     /// the default — keeps the original heading-only note body. Clamped to
     /// 4096 characters.
     pub note_template: String,
+    /// Vault-relative folder for daily notes (`YYYY-MM-DD.md`). Defaults to
+    /// `DEFAULT_DAILY_NOTES_FOLDER`; a blank or invalid stored value falls
+    /// back to that default.
+    pub daily_notes_folder: String,
+    /// Vault-relative folder searched for file-based note templates. Defaults
+    /// to `DEFAULT_TEMPLATES_FOLDER`; invalid stored values fall back to it.
+    pub templates_folder: String,
+    /// Pinned note paths per vault, keyed by the stable vault id. Paths are
+    /// vault-relative and never rewrite note bytes.
+    pub pinned_notes: BTreeMap<String, Vec<String>>,
+    /// Recent note paths per vault, newest first, capped at
+    /// `RECENT_NOTES_MAX`.
+    pub recent_notes: BTreeMap<String, Vec<String>>,
     /// Per-vault sync bindings. Tokens are not stored here.
     pub sync: SyncPrefs,
     /// Settings › Graph › Reduce motion. Defaults to [`ReduceMotion::System`].
@@ -1095,6 +1224,10 @@ impl Default for Settings {
             saf_vaults: Vec::new(),
             saf_vaults_overflow: Vec::new(),
             note_template: String::new(),
+            daily_notes_folder: DEFAULT_DAILY_NOTES_FOLDER.to_owned(),
+            templates_folder: DEFAULT_TEMPLATES_FOLDER.to_owned(),
+            pinned_notes: BTreeMap::new(),
+            recent_notes: BTreeMap::new(),
             sync: SyncPrefs::default(),
             reduce_motion: ReduceMotion::System,
             tray_icon: false,
@@ -1209,6 +1342,10 @@ impl Settings {
                 .collect::<Vec<_>>(),
             "saf_vaults": saf_vaults_json(&self.saf_vaults),
             "note_template": clamp_note_template(&self.note_template),
+            "daily_notes_folder": self.daily_notes_folder,
+            "templates_folder": self.templates_folder,
+            "pinned_notes": vault_lists_json(&self.pinned_notes),
+            "recent_notes": vault_lists_json(&self.recent_notes),
             "sync": self.sync.to_json(),
             "reduce_motion": self.reduce_motion.as_key(),
             "tray_icon": self.tray_icon,
@@ -1258,6 +1395,61 @@ impl Settings {
         self.recent_vaults.retain(|known| known != &path);
         self.recent_vaults.insert(0, path);
         self.recent_vaults.truncate(RECENT_VAULTS_MAX);
+    }
+
+    /// The pinned note paths for `vault`, in pin order.
+    #[must_use]
+    pub fn pinned_for(&self, vault: &str) -> &[String] {
+        self.pinned_notes.get(vault).map_or(&[], Vec::as_slice)
+    }
+
+    /// The recent note paths for `vault`, newest first.
+    #[must_use]
+    pub fn recents_for(&self, vault: &str) -> &[String] {
+        self.recent_notes.get(vault).map_or(&[], Vec::as_slice)
+    }
+
+    /// Pin `rel` for `vault`. Returns whether it was newly pinned.
+    pub fn pin_note(&mut self, vault: &str, rel: &str) -> bool {
+        let Some(rel) = normalise_note_rel(rel) else {
+            return false;
+        };
+        let list = self.pinned_notes.entry(vault.to_owned()).or_default();
+        if list.contains(&rel) {
+            return false;
+        }
+        list.push(rel);
+        true
+    }
+
+    /// Unpin `rel` for `vault`. Returns whether it was pinned.
+    pub fn unpin_note(&mut self, vault: &str, rel: &str) -> bool {
+        let Some(rel) = normalise_note_rel(rel) else {
+            return false;
+        };
+        let Some(list) = self.pinned_notes.get_mut(vault) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|path| path != &rel);
+        let changed = list.len() != before;
+        let empty = list.is_empty();
+        if empty {
+            self.pinned_notes.remove(vault);
+        }
+        changed
+    }
+
+    /// Promote `rel` to the front of the recent list for `vault`, de-duplicating
+    /// and capping at `RECENT_NOTES_MAX`.
+    pub fn push_recent_note(&mut self, vault: &str, rel: &str) {
+        let Some(rel) = normalise_note_rel(rel) else {
+            return;
+        };
+        let list = self.recent_notes.entry(vault.to_owned()).or_default();
+        list.retain(|path| path != &rel);
+        list.insert(0, rel);
+        list.truncate(RECENT_NOTES_MAX);
     }
 
     /// Promote a SAF tree to the front of its list, de-duplicating by URI and
@@ -1338,6 +1530,16 @@ impl Settings {
             .get("note_template")
             .and_then(Value::as_str)
             .map_or_else(String::new, clamp_note_template);
+        settings.daily_notes_folder = normalise_note_folder(
+            value.get("daily_notes_folder").and_then(Value::as_str),
+            DEFAULT_DAILY_NOTES_FOLDER,
+        );
+        settings.templates_folder = normalise_note_folder(
+            value.get("templates_folder").and_then(Value::as_str),
+            DEFAULT_TEMPLATES_FOLDER,
+        );
+        settings.pinned_notes = load_vault_lists(value.get("pinned_notes"), None);
+        settings.recent_notes = load_vault_lists(value.get("recent_notes"), Some(RECENT_NOTES_MAX));
         settings.sync = SyncPrefs::from_value(value.get("sync"));
         settings.reduce_motion =
             ReduceMotion::from_key(value.get("reduce_motion").and_then(Value::as_str));
@@ -1606,6 +1808,13 @@ mod tests {
             }],
             saf_vaults_overflow: Vec::new(),
             note_template: "---\ntags: []\n---".to_owned(),
+            daily_notes_folder: "Journal/Day".to_owned(),
+            templates_folder: "Templates/Notes".to_owned(),
+            pinned_notes: BTreeMap::from([(
+                "vault-a".to_owned(),
+                vec!["Alpha.md".to_owned(), "folder/Beta.md".to_owned()],
+            )]),
+            recent_notes: BTreeMap::from([("vault-a".to_owned(), vec!["Beta.md".to_owned()])]),
             sync: SyncPrefs::default(),
             reduce_motion: ReduceMotion::On,
             tray_icon: true,
@@ -1963,6 +2172,118 @@ mod tests {
         fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         fs::write(&path, "{this is not json").expect("garbage");
         assert_eq!(Settings::load_from(&home), Settings::default());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn daily_and_template_folders_default_normalise_and_round_trip() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.daily_notes_folder, "Daily");
+        assert_eq!(defaults.templates_folder, "Templates");
+
+        // Missing, mistyped, blank and escaping values all keep the default.
+        for bad in [
+            json!({ "daily_notes_folder": 7 }),
+            json!({ "daily_notes_folder": "" }),
+            json!({ "daily_notes_folder": "  /  " }),
+            json!({ "daily_notes_folder": "../outside" }),
+            json!({ "daily_notes_folder": "a/../../b" }),
+            json!({ "templates_folder": null }),
+            json!({ "templates_folder": ["Templates"] }),
+        ] {
+            let loaded = Settings::from_value(&bad);
+            assert_eq!(loaded.daily_notes_folder, "Daily", "{bad}");
+            assert_eq!(loaded.templates_folder, "Templates", "{bad}");
+        }
+
+        // Valid folders collapse separators and drop `.`; they round-trip.
+        let home = temp_config("daily-folders");
+        let settings = Settings {
+            daily_notes_folder: "Journal/Day".to_owned(),
+            templates_folder: "Templates/Notes".to_owned(),
+            ..Settings::default()
+        };
+        settings.save_to(&home).expect("save");
+        let loaded = Settings::load_from(&home);
+        assert_eq!(loaded.daily_notes_folder, "Journal/Day");
+        assert_eq!(loaded.templates_folder, "Templates/Notes");
+        assert_eq!(
+            Settings::from_value(&json!({ "daily_notes_folder": " /Journal//./Day/ " }))
+                .daily_notes_folder,
+            "Journal/Day"
+        );
+        assert_eq!(
+            Settings::from_value(&json!({ "templates_folder": "Templates\\Notes" }))
+                .templates_folder,
+            "Templates/Notes"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn pinned_and_recent_notes_are_per_vault_capped_and_corruption_tolerant() {
+        let home = temp_config("note-lists");
+        let mut settings = Settings::default();
+        for index in 0..(RECENT_NOTES_MAX + 4) {
+            settings.push_recent_note("vault-a", &format!("Notes/{index}.md"));
+        }
+        assert_eq!(settings.recents_for("vault-a").len(), RECENT_NOTES_MAX);
+        assert_eq!(
+            settings.recents_for("vault-a")[0],
+            format!("Notes/{}.md", RECENT_NOTES_MAX + 3)
+        );
+        settings.push_recent_note("vault-a", "Notes/3.md");
+        assert_eq!(settings.recents_for("vault-a")[0], "Notes/3.md");
+        assert_eq!(
+            settings
+                .recents_for("vault-a")
+                .iter()
+                .filter(|rel| *rel == "Notes/3.md")
+                .count(),
+            1
+        );
+        settings.push_recent_note("vault-b", "Other.md");
+        assert_eq!(settings.recents_for("vault-b"), ["Other.md"]);
+
+        assert!(settings.pin_note("vault-a", "Alpha.md"));
+        assert!(!settings.pin_note("vault-a", "Alpha.md"));
+        assert!(settings.pin_note("vault-a", "folder/Beta.md"));
+        assert!(!settings.pin_note("vault-a", "../escape.md"));
+        assert_eq!(
+            settings.pinned_for("vault-a"),
+            ["Alpha.md", "folder/Beta.md"]
+        );
+        assert!(settings.unpin_note("vault-a", "Alpha.md"));
+        assert_eq!(settings.pinned_for("vault-a"), ["folder/Beta.md"]);
+
+        settings.save_to(&home).expect("save");
+        let loaded = Settings::load_from(&home);
+        assert_eq!(loaded.pinned_notes, settings.pinned_notes);
+        assert_eq!(loaded.recent_notes, settings.recent_notes);
+
+        // Corrupt shapes are ignored; bad paths and duplicates are dropped and
+        // an over-long recent list is capped on load.
+        let long: Vec<String> = (0..40).map(|index| format!("{index}.md")).collect();
+        let dirty = Settings::from_value(&json!({
+            "pinned_notes": {
+                "vault-a": ["../bad.md", "Alpha.md", "Alpha.md", 4, "", "folder\\Beta.md"],
+                "": ["ignored.md"],
+                "vault-b": "not-a-list",
+            },
+            "recent_notes": {
+                "vault-a": long,
+                "vault-b": ["/leading.md", "ok.md", "..\\escape.md"],
+            }
+        }));
+        assert_eq!(dirty.pinned_for("vault-a"), ["Alpha.md", "folder/Beta.md"]);
+        assert!(dirty.pinned_for("vault-b").is_empty());
+        assert_eq!(dirty.recents_for("vault-a").len(), RECENT_NOTES_MAX);
+        assert_eq!(dirty.recents_for("vault-b"), ["leading.md", "ok.md"]);
+        assert!(
+            Settings::from_value(&json!({ "pinned_notes": [], "recent_notes": 3 }))
+                .pinned_notes
+                .is_empty()
+        );
         let _ = fs::remove_dir_all(&home);
     }
 

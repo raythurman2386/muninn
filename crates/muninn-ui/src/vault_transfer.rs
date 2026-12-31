@@ -19,6 +19,13 @@
 //! unresolved conflict, an import never writes over work the vault has not
 //! persisted, and [`State::finish_vault_import`] re-indexes through the same
 //! `install_store` path the browser boot uses (slice 6a/6b).
+//!
+//! Before writing a picked archive, a host should use
+//! `muninn_transfer::preview_import` / `changed_paths` against the store this
+//! guard returns to confirm additions and overwrites, and may keep
+//! `muninn_transfer::export_zip` of the current vault as a pre-import snapshot.
+//! Default exports omit `.muninn-trash` and preserve locked-note envelopes,
+//! attachments and empty folders.
 
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -41,7 +48,7 @@ pub struct VaultTransferHooks {
     /// Open the host's file picker for an import. The picked bytes reach the
     /// shared UI through the host's next poll, which calls
     /// [`State::begin_vault_import`].
-    pub import: fn(&mut Tx),
+    pub import: fn(&mut State, &mut Tx),
 }
 
 static HOOKS: OnceLock<VaultTransferHooks> = OnceLock::new();
@@ -62,8 +69,8 @@ fn request_export(tx: &mut Tx) -> bool {
     HOOKS.get().map(|hooks| (hooks.export)(tx)).is_some()
 }
 
-fn request_import(tx: &mut Tx) -> bool {
-    HOOKS.get().map(|hooks| (hooks.import)(tx)).is_some()
+fn request_import(state: &mut State, tx: &mut Tx) -> bool {
+    HOOKS.get().map(|hooks| (hooks.import)(state, tx)).is_some()
 }
 
 /// Why an import could not be applied.
@@ -75,6 +82,8 @@ pub enum VaultImportError {
     /// The open note, board or kanban still has unsaved edits, or a conflict is
     /// waiting for a resolution. Nothing was written.
     Dirty,
+    /// A sync run owns the vault right now; retry when it finishes.
+    SyncRunning,
     /// The archive's files were written but the vault could not be re-indexed.
     Reload,
 }
@@ -85,9 +94,31 @@ impl VaultImportError {
     pub fn message(self) -> &'static str {
         t(match self {
             VaultImportError::Dirty => TextKey::WebImportRefusedDirty,
+            VaultImportError::SyncRunning => TextKey::SyncStatusWaitForRun,
             VaultImportError::Reload => TextKey::WebImportFailed,
         })
     }
+}
+
+/// Safe vault-relative path validation for headless CLI commands that live in
+/// `muninn-app` (which cannot depend on `muninn-transfer` by the layering rule).
+#[must_use]
+pub fn archive_safe_rel(rel: &str) -> Option<String> {
+    muninn_transfer::safe_rel(rel)
+}
+
+/// Export the vault archive bytes for the headless `--export-zip` command.
+pub fn export_archive_bytes(store: &dyn VaultStore) -> Result<Vec<u8>, String> {
+    muninn_transfer::export_zip(store).map_err(|error| error.to_string())
+}
+
+/// Read archive entries for CLI tests and hosts without naming the transfer
+/// crate from a crate outside the allowed dependency edge.
+pub fn read_archive_entries(
+    bytes: &[u8],
+    picked_name: Option<&str>,
+) -> Result<Vec<muninn_transfer::ArchiveEntry>, String> {
+    muninn_transfer::read_archive(bytes, picked_name).map_err(|error| error.to_string())
 }
 
 impl State {
@@ -105,7 +136,7 @@ impl State {
 
     /// Ask the registered host to open its file picker for an import.
     pub fn import_vault(&mut self, tx: &mut Tx) -> bool {
-        if request_import(tx) {
+        if request_import(self, tx) {
             return true;
         }
         self.error = Some(t(TextKey::WebImportUnavailable).to_owned());
@@ -115,16 +146,26 @@ impl State {
     /// Refuse while the vault is dirty and hand back the store an import may
     /// write through.
     ///
-    /// The check is the save guard's own state: [`State::dirty`], the open
-    /// board's unsaved status, [`State::kanban_dirty`] and an unresolved
-    /// [`State::conflict`]. An import does not autosave implicitly: the notice
+    /// The check is the save guard's own state: [`State::dirty`], pending
+    /// Properties edits, the open board's unsaved status,
+    /// [`State::kanban_dirty`] and an unresolved [`State::conflict`]. An
+    /// import does not autosave implicitly: the notice
     /// tells the user to save or discard first, so the archived bytes never
     /// land on top of edits the vault has not persisted. Once the vault is
     /// clean, autosave or `⌘S` has already written the buffer through the same
     /// guarded store path.
     pub fn begin_vault_import(&mut self) -> Result<Arc<dyn VaultStore>, VaultImportError> {
-        if self.conflict.is_some() || self.dirty() || self.board_dirty() || self.kanban_dirty() {
+        if self.conflict.is_some()
+            || self.dirty()
+            || self.properties_edit_pending()
+            || self.board_dirty()
+            || self.kanban_dirty()
+            || self.has_parked_drafts()
+        {
             return Err(VaultImportError::Dirty);
+        }
+        if self.sync_is_running() {
+            return Err(VaultImportError::SyncRunning);
         }
         Ok(self.vault.store())
     }

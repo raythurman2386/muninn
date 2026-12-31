@@ -6,6 +6,15 @@
 
 use crate::key::Key;
 
+/// Pick the macOS or other-platform wording without adding branches to [`text`].
+fn pick(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 /// The English text for `key`.
 ///
 /// Private: callers go through [`crate::t`] or [`crate::t_in`], which pick the
@@ -126,11 +135,11 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SettingsVaultsNewAction => "New vault",
         Key::SettingsVaultsAndroidTitle => "Vault storage on Android",
         Key::SettingsVaultsAndroidBody => {
-            "Your vaults belong to Muninn and stay private. They are not folders in the Files app and are deleted when you uninstall the app. Use Export vault in the command palette to copy the open vault to a file you choose, and Import vault to restore it later."
+            "Your vaults belong to Muninn and stay private. They are not folders in the Files app and are deleted when you uninstall the app. Use Export vault in Settings or the command palette to copy the open vault to a file you choose, and Import vault to restore it later."
         }
         Key::SettingsVaultsWebTitle => "Vault storage in this browser",
         Key::SettingsVaultsWebBody => {
-            "Your vault lives in this browser's private storage for this site. It is not a folder in your operating system. Export in Settings makes a durable copy."
+            "Your vault lives in this browser's private storage for this site. It is not a folder in your operating system. Export vault makes a durable copy."
         }
         Key::SettingsVaultsWebName => "Browser vault",
         Key::SettingsVaultsPrivateTitle => "Vaults on this phone",
@@ -564,9 +573,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "Pick a board from the picker above, or make a new one. Boards are Excalidraw files in your vault."
         }
         Key::BoardPageEmptyCanvas => "Nothing drawn on this board yet",
-        Key::BoardPageHint => {
-            "Click/drag select · Del delete · ⌘Z undo · R D O A L P draw · H pan · ⌘L link note · ⌘S save · 0 fit"
-        }
+        Key::BoardPageHint => pick(
+            "Click/drag select · Del delete · ⌘Z undo · R D O A L P draw · H pan · ⌘L link note · ⌘S save · 0 fit",
+            "Click/drag select · Del delete · Ctrl+Z undo · R D O A L P draw · H pan · Ctrl+L link note · Ctrl+S save · 0 fit",
+        ),
         Key::BoardPageHintCompact => {
             "Pick a tool to draw · drag to select or move · hand tool pans · double-tap to fit"
         }
@@ -599,7 +609,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::BoardToolText => "Text",
         Key::BoardToolTextHelp => "Place text, then type (T)",
         Key::BoardLinkTitle => "Link note",
-        Key::BoardLinkHelp => "Link the selected elements to a note (⌘L)",
+        Key::BoardLinkHelp => pick(
+            "Link the selected elements to a note (⌘L)",
+            "Link the selected elements to a note (Ctrl+L)",
+        ),
         Key::BoardLinkName => "Note name or path",
         Key::BoardLinkHint => "a name or vault path · empty clears",
         Key::BoardRenameName => "Board name",
@@ -683,13 +696,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::KanbanPageOpenMarkdown => "Open as markdown",
         Key::KanbanPageResolveConflict => "Resolve conflict",
         Key::KanbanPageEmptyTitle => "No kanban open",
-        Key::KanbanPageEmptyDetail => {
-            if cfg!(target_os = "macos") {
-                "Select a kanban note, then press ⌘5 to see it as a board."
-            } else {
-                "Select a kanban note, then press Ctrl+5 to see it as a board."
-            }
-        }
+        Key::KanbanPageEmptyDetail => pick(
+            "Select a kanban note, then press ⌘5 to see it as a board.",
+            "Select a kanban note, then press Ctrl+5 to see it as a board.",
+        ),
         Key::KanbanPageInvalidTitle => "This note can't be shown as a kanban",
         Key::KanbanPageInvalidDetail => {
             "Its settings footer is unfinished or is not valid JSON. The file is left as it is."
@@ -832,9 +842,10 @@ pub(crate) fn text(key: Key) -> &'static str {
             "A note path whose text starts the new note; empty uses the app note template."
         }
         Key::KanbanSettingKanbanAutosaveLabel => "Autosave kanban edits",
-        Key::KanbanSettingKanbanAutosaveHelp => {
-            "Saves unsaved kanban edits once they rest. Off leaves saving to ⌘S."
-        }
+        Key::KanbanSettingKanbanAutosaveHelp => pick(
+            "Saves unsaved kanban edits once they rest. Off leaves saving to ⌘S.",
+            "Saves unsaved kanban edits once they rest. Off leaves saving to Ctrl+S.",
+        ),
         Key::StatusSaving => "Saving…",
         Key::StatusSaved => "Saved",
         Key::StatusAutosaveOn => "Autosave on",
@@ -946,7 +957,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::SidebarBoards => "BOARDS",
         Key::SidebarTheVaultRoot => "the vault root",
         Key::SettingsTitle => "Settings",
-        Key::TopbarSettingsHelp => "Settings (Ctrl+,)",
+        Key::TopbarSettingsHelp => pick("Settings (⌘,)", "Settings (Ctrl+,)"),
         Key::TopbarHideSidebar => "Hide sidebar",
         Key::TopbarShowSidebar => "Show sidebar",
         Key::SettingsChangesSave => "Changes save automatically.",
@@ -994,7 +1005,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewPropertiesToggle => "Toggle properties",
         Key::SettingsPropertiesVisibilityTitle => "Note properties in Read mode",
         Key::SettingsPropertiesVisibilityCaption => {
-            "Show leading frontmatter as a read-only section above the body. Note files are never modified."
+            "Show leading frontmatter above the body. Edit flat properties explicitly; unknown YAML is preserved."
         }
         Key::SettingsPropertiesVisible => "Properties",
         Key::SettingsPropertiesHidden => "Hidden",
@@ -1016,12 +1027,14 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::StartupScanning => "Scanning your vault",
         Key::StartupScanCancelled => "Scan cancelled",
         Key::StartupCouldNotOpen => "Could not open the vault",
-        Key::StartupRetryHint => {
-            "Retry scans the vault again, or pick another folder in Settings (⌘,)."
-        }
-        Key::StartupPickFolderHint => {
-            "Pick another folder in Settings (⌘,), or pass --vault / set MUNINN_VAULT."
-        }
+        Key::StartupRetryHint => pick(
+            "Retry scans the vault again, or pick another folder in Settings (⌘,).",
+            "Retry scans the vault again, or pick another folder in Settings (Ctrl+,).",
+        ),
+        Key::StartupPickFolderHint => pick(
+            "Pick another folder in Settings (⌘,), or pass --vault / set MUNINN_VAULT.",
+            "Pick another folder in Settings (Ctrl+,), or pass --vault / set MUNINN_VAULT.",
+        ),
         Key::ModeWrite => "Write",
         Key::ModeRead => "Read",
         Key::ModeGraph => "Graph",
@@ -1269,5 +1282,147 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PreviewImageBroken => "Broken image",
         Key::ErrorSaveNoteBeforeImport => "Save or resolve the current note before importing",
         Key::SearchOpenImageResult => "Open image result",
+        Key::TrashEmptyConfirm => {
+            "Permanently delete everything in the trash? This cannot be undone."
+        }
+        Key::SettingsVaultsBackupTitle => "Vault backup",
+        Key::SettingsVaultsBackupCaption => {
+            "Save a copy of this vault or restore one. Imports refuse while the open note has unsaved changes."
+        }
+        Key::PaletteActionOpenDailyNote => "Open today's note",
+        Key::PaletteActionNewFromTemplate => "New note from template…",
+        Key::PaletteActionTogglePin => "Pin or unpin note",
+        Key::PaletteActionToggleSidebar => "Toggle sidebar",
+        Key::PaletteActionOpenHelp => "Open help",
+        Key::PaletteActionOpenSettingsVaults => "Open the Vaults tab",
+        Key::PaletteActionOpenSettingsEditor => "Open the Editor tab",
+        Key::PaletteActionOpenSettingsAppearance => "Open the Appearance tab",
+        Key::PaletteActionCopyNoteAsMarkdown => "Copy note as Markdown",
+        Key::PaletteHintDaily => "Daily",
+        Key::PaletteHintTemplates => "Templates",
+        Key::PaletteHintPin => "Favorites",
+        Key::PaletteHintAppearance => "Appearance",
+        Key::PaletteHintEditor => "Editor",
+        Key::PaletteHintCopy => "Markdown",
+        Key::PaletteHintSidebar => "Sidebar",
+        Key::PaletteKeywordsOpenDailyNote => "today daily journal open",
+        Key::PaletteKeywordsNewFromTemplate => "template new note create from",
+        Key::PaletteKeywordsTogglePin => "pin unpin favorite bookmark",
+        Key::PaletteKeywordsToggleSidebar => "sidebar show hide toggle notes list",
+        Key::PaletteKeywordsOpenHelp => "help shortcuts keys",
+        Key::PaletteKeywordsOpenSettingsVaults => "vaults folder switch options preferences",
+        Key::PaletteKeywordsOpenSettingsEditor => "editor template autosave options preferences",
+        Key::PaletteKeywordsOpenSettingsAppearance => {
+            "appearance theme language density options preferences"
+        }
+        Key::PaletteKeywordsCopyNoteAsMarkdown => "copy note markdown clipboard",
+        Key::PaletteSectionTemplates => "Templates",
+        Key::TemplatePickerTitle => "Choose template for new note",
+        Key::TemplatePickerEmpty => "No templates in this folder",
+        Key::StatusNoteCopied => "Copied note as Markdown",
+        Key::StatusReadingTime => "min read",
+        Key::SidebarPinned => "PINNED",
+        Key::MenuPinNote => "Pin note",
+        Key::MenuUnpinNote => "Unpin note",
+        Key::PaletteActionExportNoteMarkdown => "Export note as Markdown…",
+        Key::PaletteActionExportNoteHtml => "Export note as HTML…",
+        Key::PaletteKeywordsExportNoteMarkdown => "export note markdown save file download",
+        Key::PaletteKeywordsExportNoteHtml => "export note html web page save file",
+        Key::PaletteHintExportMarkdown => "Markdown file",
+        Key::PaletteHintExportHtml => "HTML file",
+        Key::ExportDialogTitleMarkdown => "Export note as Markdown",
+        Key::ExportDialogTitleHtml => "Export note as HTML",
+        Key::ExportFilterMarkdown => "Markdown files",
+        Key::ExportFilterHtml => "HTML pages",
+        Key::ExportFallbackTitle => "Untitled",
+        Key::StatusNoteExportedMarkdown => "Note exported as Markdown",
+        Key::StatusNoteExportedHtml => "Note exported as HTML",
+        Key::ErrorExportNote => "Could not export the note.",
+        Key::ErrorExportLocked => "Unlock the note before exporting; locked notes stay encrypted.",
+        Key::ErrorExportNoNote => "Open a note in Write or Read to export.",
+        Key::ErrorSaveNoteBeforeExport => "Save or resolve the current note before exporting",
+        Key::PaletteActionOpenTrash => "Open trash",
+        Key::PaletteKeywordsOpenTrash => "trash deleted restore recover deleted notes",
+        Key::TrashSubtitle => "Restore deleted notes or remove them for good.",
+        Key::TrashEmptyHint => {
+            "Deleted notes appear here until you restore them or empty the trash."
+        }
+        Key::TrashRestore => "Restore",
+        Key::TrashRestoreAll => "Restore all",
+        Key::TrashDeletedLabel => "Deleted",
+        Key::StatusTrashRestored => "Note restored from trash",
+        Key::StatusTrashRestoredAll => "Restored all trashed files",
+        Key::ErrorSaveNoteBeforeTrashRestore => {
+            "Save or resolve the current note before restoring from the trash"
+        }
+        Key::PreviewOutline => "OUTLINE",
+        Key::PreviewOutlineToggle => "Toggle outline",
+        Key::PropertiesEditButton => "Edit",
+        Key::PropertiesTitle => "Edit properties",
+        Key::PropertiesKey => "Property key",
+        Key::PropertiesValue => "Property value",
+        Key::PropertiesRemove => "Remove",
+        Key::PropertiesRestore => "Restore",
+        Key::PropertiesRemoved => "Will be removed",
+        Key::PropertiesAdd => "Add property",
+        Key::PropertiesEmpty => "No properties yet. Add one below.",
+        Key::PropertiesUnsupportedReadOnly => {
+            "Unsupported YAML shapes are kept read-only and preserved as written."
+        }
+        Key::PropertiesErrorNoNote => "Open a note in Write or Read to edit its properties.",
+        Key::PropertiesErrorLocked => "Properties cannot be edited on a locked note.",
+        Key::PropertiesErrorInvalidKey => {
+            "Property keys cannot be empty or contain spaces, colons or YAML indicators."
+        }
+        Key::PropertiesErrorDuplicateKey => "That property key is already used more than once.",
+        Key::PropertiesErrorUnsupportedShape => {
+            "This property has a nested or unsupported YAML shape and cannot be edited."
+        }
+        Key::PropertiesErrorConflict => {
+            "The note changed on disk. Resolve the conflict before saving properties."
+        }
+        Key::PropertiesErrorSync => "Wait for the sync run to finish before saving properties.",
+        Key::PropertiesErrorSaveFailed => "Could not save the note.",
+        Key::PaletteActionEditProperties => "Edit properties",
+        Key::PaletteHintEditProperties => "Properties",
+        Key::PaletteKeywordsEditProperties => {
+            "properties frontmatter metadata fields front matter yaml edit"
+        }
+        Key::HistoryTitle => "Version history",
+        Key::HistorySubtitle => {
+            "Saved versions are kept outside the vault. Restoring writes the chosen version back and snapshots the current one first."
+        }
+        Key::HistoryEmpty => "No saved versions for this note yet",
+        Key::HistoryEmptyHint => {
+            "A version is saved before a note is overwritten, restored or deleted."
+        }
+        Key::HistoryRefresh => "Refresh",
+        Key::HistoryRestore => "Restore",
+        Key::HistoryLockedHint => {
+            "Locked notes keep encrypted envelopes only. Restoring a locked note is refused here."
+        }
+        Key::HistoryUnavailable => {
+            "Version history is unavailable because no state store is registered"
+        }
+        Key::HistoryNoNote => "Open a note to view its version history",
+        Key::HistoryRestoreLocked => "Locked notes cannot be restored from version history here",
+        Key::HistoryRestoreMissing => "That saved version is no longer available",
+        Key::HistoryRestoreInvalid => "That saved version is not a valid text note",
+        Key::HistoryRestoreConflict => "The note changed on disk before it could be restored",
+        Key::HistoryRestoreFailed => "Could not restore that version",
+        Key::HistoryRestored => "Note restored from version history",
+        Key::HistoryCleanupDone => "Removed the remaining plaintext version history",
+        Key::LockHistoryCleanupFailed => {
+            "Note locked, but its plaintext version history could not be removed. Retry history cleanup from the command palette; if it keeps failing, allow Muninn to write to its state history folder (Linux: $XDG_STATE_HOME/muninn/history, usually ~/.local/state/muninn/history), or on the web clear Muninn's site data."
+        }
+        Key::ErrorSaveNoteBeforeHistoryRestore => {
+            "Save or resolve the current note before restoring a saved version"
+        }
+        Key::MenuVersionHistory => "Version history",
+        Key::PaletteActionOpenHistory => "Open version history",
+        Key::PaletteHintHistory => "History",
+        Key::PaletteKeywordsHistory => "history versions snapshots restore previous revisions undo",
+        Key::PaletteActionRetryHistoryCleanup => "Retry history cleanup",
+        Key::PaletteKeywordsRetryHistoryCleanup => "cleanup plaintext history locked remove retry",
     }
 }

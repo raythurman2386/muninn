@@ -182,8 +182,9 @@ info → Run anyway** if SmartScreen blocks the zip. For a manual download, chec
 runs the exe with no Visual C++ redistributable (CI fails if `VCRUNTIME140.dll` or a `MSVCP`/UCRT
 import comes back). Double-clicking `muninn.exe` from Explorer opens the app with no
 console window. From a terminal, `muninn --version`, `muninn --help`,
-`muninn --check <vault>` and `muninn --list-links <vault>` still print output and
-return the documented exit codes (0 clean, 1 broken links/duplicates, 2 unreadable vault).
+`muninn --check <vault>` and the other headless vault commands (`--list-links`,
+`--search`, `--new-note`, `--export-zip`) still print output and return the documented exit
+codes (0 success/clean, 1 broken links/duplicates for `--check`, 2 unreadable vault or error).
 CMD and PowerShell do not wait for GUI-subsystem programs, so a script that needs the exit code
 should launch the binary with `Start-Process -Wait -PassThru` (PowerShell) rather than `& muninn ...`.
 
@@ -235,20 +236,42 @@ Portuguese uses Sunday-first, and each has its own month and weekday names on sc
 Muninn writes into a vault stay English and ASCII, so the files do not change with the
 interface language. Only what Muninn draws follows it.
 
-### Inspect a vault
+### Inspect and script a vault
 
-Two headless commands read a vault without opening a window:
+Headless commands read or write a vault without opening a window:
 
 ```sh
 cargo run -p muninn-app -- --check ~/notes
 cargo run -p muninn-app -- --list-links ~/notes
+cargo run -p muninn-app -- --check ~/notes --json
+cargo run -p muninn-app -- --search ~/notes "orchard tag:work" --json
+cargo run -p muninn-app -- --new-note ~/notes "Projects/Plan.md" --content "# Plan\n"
+cargo run -p muninn-app -- --export-zip ~/notes ~/backups/notes.zip
 ```
 
-`--check` reports the note count, broken links (`referrer -> target`), duplicate titles, skipped
-files and a folder-depth warning. It exits `0` when clean, `1` for broken links or duplicate
-titles, and `2` when the folder cannot be read; it never creates a missing folder. `--list-links`
-prints one sorted `referrer -> target` line per wikilink, with unresolved targets prefixed
-`missing:`.
+`--check` reports the note count, broken links (`referrer -> target`), broken heading/block
+fragments, duplicate titles, skipped files and a folder-depth warning. It exits `0` when clean,
+`1` for broken links, broken fragments or duplicate titles, and `2` when the folder cannot be
+read; it never creates a missing folder. `--list-links` prints one sorted `referrer -> target`
+line per wikilink, with unresolved targets prefixed `missing:`. Add `--json` before or after the
+path for a deterministic, versioned JSON report (`schema_version: 1`) with line numbers,
+fragments, duplicates, skipped note paths and warnings.
+
+`--search` runs the same search v2 query language as the app and prints tab-separated hits
+(`rel`, `title`, `score`, optional snippet), or versioned JSON with `--json`. `--new-note` creates
+a note in an existing vault through the core's exclusive create path (never overwriting: an
+existing name becomes `Title 2.md`), with body text from `--content`, `--body-file`, or the
+default `# Title` heading. `--export-zip` writes a stored-zip backup atomically using the same
+archive codec as the desktop and mobile app. None of the headless commands creates a missing
+vault folder; all exit `2` on an unreadable vault or write error. See
+[docs/compatibility.md](docs/compatibility.md#5-cli) for the exact flags, JSON schemas and exit
+codes.
+
+Vault archives exported by the app (or `--export-zip`) omit the vault-local `.muninn-trash/`
+folder so deleted notes do not leak into backups; notes, boards, attachments, locked-note
+envelopes and empty folders stay in the archive. On desktop, Settings › Vaults and the command
+palette offer Export/Import vault rows backed by native file dialogs and the same save guard as
+the browser and Android hosts.
 
 ### Optional Blood vault lint
 
@@ -311,8 +334,9 @@ Help: `⌘?` or `Ctrl+?`, or plain `?` when no text field has focus. `Esc` close
 
 Right-click a note and choose **Lock note…**, or run **Lock note** from the command palette. The
 prompt asks for the password twice and states the rule plainly: there is no password reset,
-recovery key or Muninn account, so a lost password loses the note. Earlier backups and sync
-history may still contain the old plaintext.
+recovery key or Muninn account, so a lost password loses the note. Locking removes the note's
+plaintext local version-history snapshots, but earlier backups and sync history may still contain
+the old plaintext.
 
 A locked note keeps its filename and title, but its body, frontmatter, tags and content-derived
 links become a versioned `MUNINN-NOTE-LOCK v2` envelope: Argon2id derives the key and AES-256-GCM

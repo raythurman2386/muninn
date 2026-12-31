@@ -17,9 +17,10 @@ other format guides and day-to-day use.
 | Wikilinks | `[[Note]]`, `[[Note\|alias]]`, `[[Note#heading]]` | `crates/muninn-core/src/wikilink.rs::parse_links` + its tests | Yes |
 | Kanban | Markdown frontmatter + lanes + cards + footer | [kanban-format.md](kanban-format.md), `crates/muninn-core/src/kanban.rs` | Yes |
 | Whiteboards | `.excalidraw` v2 scene JSON | `crates/muninn-core/src/board.rs` (`BOARD_EXTENSION`, `SCENE_VERSION`) | Yes |
-| Frontmatter | Minimal flat, read-only reader; unknown YAML preserved | `crates/muninn-core/src/frontmatter.rs` | Yes (reader scope) |
+| Frontmatter | Minimal flat reader and explicit byte-preserving flat edits; unknown YAML preserved | `crates/muninn-core/src/frontmatter.rs` | Yes (flat scope) |
 | Locked notes | `MUNINN-NOTE-LOCK v2` ASCII envelope | `crates/muninn-core/src/note_lock.rs` + tests, [per-note-encryption.md](per-note-encryption.md) | Yes (v2; future versions rejected) |
 | Settings | `settings.json`, load merges over defaults | `crates/muninn-ui/src/settings.rs::from_value` | Yes (named keys) |
+| Version history | Device-local immutable snapshots under the state home; default 50 per note / 20 MiB; locked notes hold envelopes only | `crates/muninn-core/src/history.rs`, `crates/muninn-ui/src/history_home.rs`, `crates/muninn-ui/tests/history_browser.rs` | No (local state, retention may change) |
 | Sync state | `SCHEMA_VERSION = 1` in journals/bases/manifests | `crates/muninn-sync/src/lib.rs`, `engine.rs`, `journal.rs`, `drive.rs`, `tailnet.rs` | Yes (version 1) |
 | CLI | Flags and exit codes below | `crates/muninn-app/src/main.rs`, `crates/muninn-app/tests/cli.rs` | Yes |
 | Install | Asset names, receipt and `--uninstall` | `.github/workflows/release.yml`, `install.sh`, `scripts/tests/install-sh.sh` | Yes |
@@ -49,19 +50,28 @@ other format guides and day-to-day use.
   are kept in `Shape::extra`, unknown element kinds in `Element::Raw`, and `appState`, `files` and
   unknown top-level keys verbatim; keys are sorted and absent modelled fields get Excalidraw's
   defaults. Those are data-preserving normalisations, not a rewrite of unknown content.
-- **Frontmatter** is read by a deliberately minimal, flat, **read-only** parser
+- **Frontmatter** is read by a deliberately minimal, flat parser
   (`crates/muninn-core/src/frontmatter.rs`): `key: value` (including keys with an empty value,
   which stay present as empty text), quoted values with standard double-quoted escapes, `|` / `>`
   block scalars with optional chomping/indent indicators, `- item` and `[a, b]` lists, comments
-  and CRLF. Nested YAML is ignored — not rewritten, and no caller writes through this reader;
-  unsupported shapes keep their raw text instead of being mangled. Muninn reads `tags`/`tag`
-  (`crates/muninn-core/src/tags.rs`) and the `kanban-plugin` key; the latter's value is for display
-  only and is never written back (`crates/muninn-core/src/kanban.rs`).
+  and CRLF. Nested YAML is ignored by the reader and left byte-for-byte intact. Manual user
+  property edits are now supported through the explicit Properties editor and the
+  byte-preserving `set_property` / `remove_property` helpers: only a flat top-level scalar line is
+  spliced (a rename sets the new key then removes the old one), so other keys, comments, unknown
+  YAML, line endings and order are preserved exactly; an inline comment on a property line that is
+  removed (or whose key is renamed) is removed with that line. Nested maps, block scalars, block lists,
+  flow maps, anchors/aliases/tags, duplicate top-level keys and other unsupported shapes remain
+  read-only and are refused by the editor with a clear status instead of being rewritten. There
+  is **no automatic rewrite** of frontmatter on open, read, save, sync or template actions; a
+  locked note refuses property edits until a dedicated lock-aware flow exists. Muninn reads
+  `tags`/`tag` (`crates/muninn-core/src/tags.rs`) and the `kanban-plugin` key; the latter's value
+  is for display only and is never written back (`crates/muninn-core/src/kanban.rs`).
 - **Unknown constructs are preserved, not rewritten.** A note's body stays as written; Kanban
   edits splice only the affected lines (`docs/kanban-format.md` §10); board round-trips keep
-  unknown JSON (above); and frontmatter has no write path. Rename/move may rewrite *inbound*
-  wikilinks as a deliberate, per-file edit (`Vault::reindex` would resolve links without it), and
-  a locked note's bytes are replaced by its envelope (next section).
+  unknown JSON (above); and the only frontmatter writes are explicit user edits through the flat
+  Properties editor contract above. Rename/move may rewrite *inbound* wikilinks as a deliberate,
+  per-file edit (`Vault::reindex` would resolve links without it), and a locked note's bytes are
+  replaced by its envelope (next section).
 
 ## 2. Per-note encryption
 
@@ -124,6 +134,28 @@ descriptor releases the grant and never deletes a document. A file with more tha
 the tail in `saf_vaults_overflow` (never serialised) so the host can release those grants
 (`a_file_past_the_cap_keeps_the_tail_for_grant_release`).
 
+### Local version history
+
+The local version history lives outside the vault in the state home, never in the vault folder and
+never in sync: `$XDG_STATE_HOME/muninn/history/<hex(vault-id)>/<hex path chunks…>/<unix-secs>-<seq>`
+(fallback `~/.local/state/muninn/history/...`; browser builds use the registered OPFS state home
+under the same `muninn/history/...` keys, and without one history is disabled rather than failing
+saves). Both the vault id and note path are hex-encoded, with long paths split into bounded
+`/`-separated chunks, so arbitrary names and `..` cannot escape the state directory or exceed a
+filesystem component name limit. Keep `XDG_STATE_HOME` outside the vault: if it is the vault root,
+history lives inside the vault and can be included by a vault archive export. On Unix, native
+history files are created `0600` in `0700` directories. Snapshots are immutable raw bytes: plain notes store the UTF-8 source and
+locked notes store the exact on-disk `MUNINN-NOTE-LOCK` envelope, never a plaintext sidecar.
+Retention defaults to `HistoryLimits::default` (50 versions per note and 20 MiB aggregate, oldest
+first, newest protected) and is applied after each record; boards and kanban files are not
+snapshotted through this note store yet. The shared UI records preimages best-effort before
+overwriting note content (save, property edit, conflict keep-mine, trash delete, rename/move) and
+before a history restore; a failed history write logs an event and never blocks the user's save.
+Restoring writes through the guarded atomic note path after saving/refusing dirty or conflicted
+buffers and refusing a running sync, captures the current bytes as a best-effort snapshot so the
+restore can usually be undone from history (if history storage is read-only, the restore still
+proceeds and the undo entry may be unavailable), and refuses locked notes with a clear status. Deleting the state directory drops local history.
+
 ## 4. Sync
 
 `SCHEMA_VERSION: u32 = 1` in `crates/muninn-sync/src/lib.rs` marks local journals
@@ -144,13 +176,18 @@ All flags below are parsed in `crates/muninn-app/src/main.rs` and guarded by
 | --- | --- |
 | `--version`, `-V` | Print `muninn <version>` and exit 0 before a window or GPU context is created. |
 | `--help`, `-h` | Print the app's usage and exit 0 (answered from raw args, before Rune consumes `--help`). |
-| `--check <vault>` | Exit **0** clean, **1** broken links or duplicate titles, **2** unreadable/missing vault; never creates the folder. |
+| `--check <vault>` | Exit **0** clean, **1** broken links, broken heading/block fragments or duplicate titles, **2** unreadable/missing vault; never creates the folder. |
 | `--list-links <vault>` | Exit **0** with one sorted `referrer -> target` line per wikilink, unresolved targets prefixed `missing:`; exit **2** on an unreadable vault. |
+| `--search <vault> <query>` | Headless read-only search with the search v2 query language (quoted phrases, `-term` negation, `tag:`, `path:`, `file:`, `in:`, `has:link`, `is:orphan`, `prop:`). Exit **0** even with no hits, **2** on a missing/unreadable vault; never creates the folder or unlocks a locked note. Text output is one `rel<TAB>title<TAB>score` line per hit (a fourth `<TAB>snippet` field when non-empty, whitespace collapsed to one line), in search v2 rank order. |
+| `--new-note <vault> <rel>` | Headless create through the core's exclusive `create_new` path in an **existing** readable vault. `<rel>` is vault-relative; `.md` is appended when absent (uppercase `.MD` normalised to `.md`), nested folders are created, and absolute paths, `..`, hidden components and non-portable names are refused. An existing note is never overwritten: core dedupe creates `Title 2.md`, and the output reports the actual path. Body comes from `--content <text>`, `--body-file <path>` (UTF-8), or the default `# Title` heading; both content flags together are a usage error. Prints the vault-relative path (one line) or JSON; exit **2** on a missing/unreadable vault or any creation/read error (never creates a missing vault). |
+| | Exclusive create normally writes a hidden temp file and hard-links it into place, so a crash never exposes a partial new note. On filesystems without hard links (FAT/exFAT and some network shares), `FsStore::create_new` falls back to an exclusive create of the final name; that still never overwrites an existing note, but the name becomes visible while bytes are written and a crash can leave a partial new file. |
+| `--export-zip <vault> <out>` | Headless read-only backup through `muninn-transfer`'s stored zip: default export omits the root `.muninn-trash/`, keeps notes, boards, attachments, locked-note envelopes verbatim and empty folders, and writes `out` atomically (temp file + rename, no partial output). Prints `exported <bytes> bytes to <out>`; exit **2** on a missing/unreadable vault or write error; never creates a missing vault. |
+| `--json` (with `--check`, `--list-links`, `--search` or `--new-note`) | Additive pre-1.0 machine-readable mode; may appear before or after the vault path/values (or between the command flag and its path/values). Print one UTF-8 JSON object with `schema_version: 1`; exit codes and text mode stay the same. |
 | `--vault PATH` | Open this vault (wins over `$MUNINN_VAULT`, the last vault and `~/Muninn`). |
 | `--theme omarchy\|system\|dark\|light` | Session-only theme override; does not change the persisted preference. |
 | `--trace-autosave` | Add autosave ticks to the session log. Bare `--trace` is Rune's own `--trace FILE` tooling flag. |
 | `--new-instance` | Start a second app even when one is already running. |
-| Bad/missing value for `--theme`, `--check` or `--list-links` | Print help on stderr and exit **2** (`Cli::Error` in `main.rs`; test `a_missing_check_path_prints_our_usage`). |
+| Bad/missing value for `--theme`, `--check`, `--list-links`, `--search`, `--new-note`, `--content`, `--body-file` or `--export-zip`, conflicting `--content`/`--body-file`, or `--json` without a JSON-capable command | Print help on stderr and exit **2** (`Cli::Error` in `main.rs`; test `a_missing_check_path_prints_our_usage`). |
 
 **Machine-readable output:** `--list-links` writes no header — one line per link, sorted and
 deduplicated, with resolved targets as vault-relative paths and unresolved ones as
@@ -159,6 +196,53 @@ deduplicated, with resolved targets as vault-relative paths and unresolved ones 
 `  referrer -> target` lines for broken links, with warnings on separate `warning:` lines
 (`check_vault`, tests `check_exit_zero_for_a_clean_vault`,
 `check_exit_one_reports_broken_links_and_duplicates`, `check_exit_two_for_a_missing_vault_and_creates_nothing`).
+A vault with broken heading or block fragments now prints an additive `broken fragments:` section
+and exits **1**; clean text output is unchanged.
+
+`--json` (before or after the path) prints deterministic, pretty UTF-8 JSON with
+`schema_version: 1`. Check reports carry `command: "check"`, `notes`, `skipped`,
+`skipped_entries` (sorted vault-relative unreadable `.md` paths), `broken_links`
+(`referrer`, `target`, 1-based `line`, `kind: "note"|"attachment"`), `broken_fragments`
+(`referrer`, resolved `target` path, `fragment`, `line`, `kind: "heading"|"block"`),
+`duplicates` (`title`, `count`, sorted `notes`), `folder_depth` (`deepest`, `limit`) and
+`warnings`. Link and fragment scans ignore frontmatter, fenced code and inline code, and a locked
+note's envelope is never parsed as plaintext. List-links reports carry `command: "list-links"`,
+`notes`, `skipped`, `skipped_entries` and sorted `links` (`referrer`, `target`, `resolved`,
+`line`; resolved targets are vault-relative paths, unresolved targets keep their written
+spelling). A `--json` unreadable-vault error is still valid JSON with `schema_version`, `command`
+and `error`, exits **2**, and writes diagnostic text to stdout only in text mode. Since
+`schema_version` is new and additive before 1.0, fields may grow in a minor release; a breaking
+reshape bumps the version. Tests: `check_json_is_versioned_deterministic_and_covers_edges`,
+`list_links_json_is_sorted_and_accepts_json_before_or_after_path`.
+
+`--search --json` reports `command: "search"`, the exact `query` string and `results`, an array in
+the same deterministic rank order as text output; each hit carries `id`, `rel`, `title`, `score`,
+`snippet` (empty for title/metadata-only hits) and 1-based `line` (or `null`). Locked notes stay
+readable by title/path only: their envelope bytes are never searched and never appear in a
+snippet. `--new-note --json` reports `command: "new-note"`, the actual vault-relative `rel`, and
+`deduplicated` (`true` when core picked `Title 2.md` instead of the requested free name). Runtime
+errors for both commands are valid JSON with `schema_version`, `command` and `error`, exit **2**
+in `--json` mode, and use the headless `error:` stdout line in text mode. `--search`/`--new-note`/
+`--export-zip` never create a missing vault, and `--json` is not accepted by `--export-zip`.
+Tests: `search_text_and_json_are_deterministic_and_keep_locked_bodies_closed`,
+`new_note_creates_nested_notes_with_content_body_file_and_default_heading`,
+`new_note_never_overwrites_and_refuses_missing_vaults_and_escapes`,
+`export_zip_is_atomic_read_only_and_keeps_envelopes_and_attachments`.
+
+**Vault archives:** `muninn-transfer`'s stored-zip contract keeps notes, boards, attachments,
+locked-note envelopes verbatim and empty folders on export/import. `FsStore` probes the volume's
+case-sensitivity rules without writing (an existing vault entry, or an existing path component
+when the vault is empty); if no case-bearing component can be probed, missing paths keep distinct
+lexical identities rather than merging paths on a case-sensitive volume. A default export excludes the
+vault-local root `.muninn-trash/` folder so deleted notes cannot leak into backups or a shared
+archive; explicit `ExportOptions { include_trash: true }` opts in and callers are expected to
+warn. `preview_import` and `changed_paths` are read-only dry runs (they validate paths like
+`write_archive` and report added/modified members) that hosts should use before overwriting; a
+`--json` report of `--check` or `--list-links` never writes the vault. The desktop app registers
+the same archive export/import hooks for Settings › Vaults and the palette on non-headless startup
+(using Rune's native file dialogs and the shared save guard, re-index, and existing i18n keys);
+headless runs register no hooks.
+
 Headless results — including `error:` lines for an unreadable vault — go to stdout; CLI parse
 errors go to stderr. Normal GUI launches have their own single-instance exit codes (0 forwarded,
 1 no answer) — see the `single_instance` tests.

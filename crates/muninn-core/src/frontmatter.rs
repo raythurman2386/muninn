@@ -1,4 +1,5 @@
-//! A minimal, read-only reader for a note's leading frontmatter.
+//! A minimal reader and byte-preserving flat editor for a note's leading
+//! frontmatter.
 //!
 //! `docs/kanban-format.md` section 9 and the Kanban slices need a few values
 //! from the YAML block at the top of a note (a board's `kanban-plugin`, a
@@ -8,10 +9,14 @@
 //! double-quoted escapes, `|` / `>` block scalars, `- item` lists, `[a, b]`
 //! flow lists, comments, CRLF and a leading byte-order mark.
 //!
-//! Anything nested (an indented `key:`, a map inside a list) is ignored; it is
-//! not rewritten and no caller writes through this reader. Unsupported YAML
-//! shapes keep their raw text rather than being silently mangled. The reader
-//! keeps the byte offset where the block ends so a body scanner can skip it.
+//! Anything nested (an indented `key:`, a map inside a list) is ignored by the
+//! reader. [`set_property`] and [`remove_property`] only rewrite a flat
+//! top-level scalar line; nested maps, block scalars, block lists and other
+//! unknown shapes are refused with [`FrontmatterEditError::UnsupportedShape`]
+//! rather than silently mangled. Every other byte of the note (other keys,
+//! comments, unknown YAML, list/block text, line endings, BOM, body and the
+//! closing delimiter) is preserved exactly. The reader keeps the byte offset
+//! where the block ends so a body scanner can skip it.
 
 /// One frontmatter value, as far as the flat shape goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +87,19 @@ impl Frontmatter {
                 continue;
             };
             saw_key = true;
+            if let Some(mark) = raw.chars().next().filter(|c| matches!(c, '"' | '\''))
+                && quote_open_after(&raw[mark.len_utf8()..], mark)
+            {
+                while let Some(&(next_line, _)) = lines.get(index) {
+                    if next_line.trim_end() == "---" || next_line.trim_end() == "..." {
+                        break;
+                    }
+                    index += 1;
+                    if !quote_open_after(next_line, mark) {
+                        break;
+                    }
+                }
+            }
             let value = match block_scalar_header(raw) {
                 Some(header) => {
                     let content = block_scalar_content(&lines, &mut index, header.indent);
@@ -150,6 +168,813 @@ impl Frontmatter {
     }
 }
 
+/// Why a frontmatter edit was refused.
+///
+/// Every variant leaves the caller's source untouched: [`set_property`] and
+/// [`remove_property`] return a new `String` only on success.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrontmatterEditError {
+    /// The property key is empty or contains whitespace, a control character
+    /// or a colon, or starts with a YAML indicator (`#` or `-`) that would
+    /// change how the line is read.
+    InvalidKey,
+    /// More than one top-level line declares the target key. Updating or
+    /// removing one of them would be ambiguous, so the edit is refused.
+    DuplicateKey,
+    /// The target key is nested, or its value is a block scalar, block list,
+    /// flow map, anchor/alias/tag or another shape this flat editor will not
+    /// rewrite.
+    UnsupportedShape,
+}
+
+impl std::fmt::Display for FrontmatterEditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrontmatterEditError::InvalidKey => f.write_str("the frontmatter key is not valid"),
+            FrontmatterEditError::DuplicateKey => {
+                f.write_str("the frontmatter key appears more than once")
+            }
+            FrontmatterEditError::UnsupportedShape => {
+                f.write_str("the frontmatter property has a nested or unsupported shape")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FrontmatterEditError {}
+
+/// Set or add a flat top-level frontmatter property, preserving all other
+/// bytes.
+///
+/// Updating an existing flat scalar replaces only the value bytes on that
+/// line: the key spelling, spacing around the colon, a trailing comment, the
+/// line ending, comments and unknown YAML around it, the body and the closing
+/// delimiter stay byte-for-byte identical. Adding a missing key inserts
+/// `key: value` immediately before the closing delimiter using the block's
+/// line-ending style. When the source has no frontmatter, a new `---`/`---`
+/// block is prepended before the body (after a leading BOM), using the
+/// source's newline style (LF when there is none).
+///
+/// A value that cannot be a plain YAML scalar — empty, leading or trailing
+/// whitespace, a control character or newline, `#`, `: `, a YAML indicator
+/// start, or a string that looks like a boolean, null or number — is emitted
+/// as double-quoted YAML with escapes; every other value is written plain.
+///
+/// Duplicate top-level keys, nested occurrences of `key`, and block scalars,
+/// block lists, flow maps or anchor/alias/tag values are refused with
+/// [`FrontmatterEditError`]. A leading `---` block with no key lines is
+/// treated as frontmatter only when it contains nothing but comments and blank
+/// lines (an empty block); a leading thematic break with other content is
+/// ordinary body text. An unterminated `---` opener is also treated as body.
+///
+/// # Errors
+///
+/// [`FrontmatterEditError::InvalidKey`] for an empty or malformed key,
+/// [`FrontmatterEditError::DuplicateKey`] when the target key repeats at top
+/// level, or [`FrontmatterEditError::UnsupportedShape`] when the target is
+/// nested or has a shape this flat editor will not rewrite.
+pub fn set_property(source: &str, key: &str, value: &str) -> Result<String, FrontmatterEditError> {
+    validate_key(key)?;
+    let formatted = format_scalar(value);
+    let Some(block) = find_edit_block(source) else {
+        return Ok(prepend_block(source, key, &formatted));
+    };
+    let found = locate_key(&block.content, key)?;
+    if let Some(top) = found.target {
+        if entry_unsupported(&block.content, &top, found.next_index) {
+            return Err(FrontmatterEditError::UnsupportedShape);
+        }
+        let line = block.content[top.index];
+        let updated = render_updated_line(line.text, top.colon, &formatted);
+        let mut out = String::with_capacity(source.len() + updated.len());
+        out.push_str(&source[..line.start]);
+        out.push_str(&updated);
+        out.push_str(line.newline);
+        out.push_str(&source[line.end..]);
+        return Ok(out);
+    }
+    if found.nested {
+        return Err(FrontmatterEditError::UnsupportedShape);
+    }
+    let newline = block_newline(&block);
+    let line = format!("{key}: {formatted}{newline}");
+    let mut out = String::with_capacity(source.len() + line.len());
+    out.push_str(&source[..block.close.start]);
+    out.push_str(&line);
+    out.push_str(&source[block.close.start..]);
+    Ok(out)
+}
+
+/// Remove a flat top-level frontmatter property, preserving all other bytes.
+///
+/// Removing a flat scalar (or a single-line flow list) deletes only that
+/// line, including its line ending and any inline comment; every other line,
+/// comment, delimiter, BOM, line ending and the body stay byte-for-byte
+/// identical. Removing an absent key, or removing from a note without
+/// frontmatter, is an idempotent success that returns the source unchanged.
+/// Removing the last property leaves the empty `---`/`---` delimiters (and any
+/// standalone comments) in place rather than deleting bytes; the existing
+/// reader treats a key-less block as body until another property is added,
+/// while [`set_property`] recognizes such a comment-only block and inserts
+/// into it again.
+///
+/// # Errors
+///
+/// [`FrontmatterEditError::InvalidKey`] for an empty or malformed key,
+/// [`FrontmatterEditError::DuplicateKey`] when the target key repeats at top
+/// level, or [`FrontmatterEditError::UnsupportedShape`] when the target is
+/// nested or has a shape this flat editor will not rewrite.
+pub fn remove_property(source: &str, key: &str) -> Result<String, FrontmatterEditError> {
+    validate_key(key)?;
+    let Some(block) = find_edit_block(source) else {
+        return Ok(source.to_owned());
+    };
+    let found = locate_key(&block.content, key)?;
+    if let Some(top) = found.target {
+        if entry_unsupported(&block.content, &top, found.next_index) {
+            return Err(FrontmatterEditError::UnsupportedShape);
+        }
+        let line = block.content[top.index];
+        let mut out = String::with_capacity(source.len() - (line.end - line.start));
+        out.push_str(&source[..line.start]);
+        out.push_str(&source[line.end..]);
+        return Ok(out);
+    }
+    if found.nested {
+        return Err(FrontmatterEditError::UnsupportedShape);
+    }
+    Ok(source.to_owned())
+}
+
+fn validate_key(key: &str) -> Result<(), FrontmatterEditError> {
+    if key.is_empty()
+        || key.starts_with([
+            '#', '-', '?', ':', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%',
+            '@', '`',
+        ])
+        || key.starts_with("...")
+        || key
+            .chars()
+            .any(|c| c == ':' || c.is_whitespace() || c.is_control())
+    {
+        return Err(FrontmatterEditError::InvalidKey);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct EditLine<'a> {
+    start: usize,
+    text: &'a str,
+    newline: &'a str,
+    end: usize,
+}
+
+struct EditBlock<'a> {
+    open_newline: &'a str,
+    content: Vec<EditLine<'a>>,
+    close: EditLine<'a>,
+}
+
+fn edit_lines(source: &str, from: usize) -> Vec<EditLine<'_>> {
+    let mut lines = Vec::new();
+    let mut at = from;
+    while at < source.len() {
+        let rest = &source[at..];
+        if let Some(offset) = rest.find('\n') {
+            let raw_end = at + offset;
+            let line_part = &source[at..raw_end];
+            let (text, newline_start) = match line_part.strip_suffix('\r') {
+                Some(text) => (text, raw_end - 1),
+                None => (line_part, raw_end),
+            };
+            let end = raw_end + 1;
+            lines.push(EditLine {
+                start: at,
+                text,
+                newline: &source[newline_start..end],
+                end,
+            });
+            at = end;
+        } else {
+            let (text, newline_start) = match rest.strip_suffix('\r') {
+                Some(text) => (text, at + text.len()),
+                None => (rest, at + rest.len()),
+            };
+            let end = source.len();
+            lines.push(EditLine {
+                start: at,
+                text,
+                newline: &source[newline_start..end],
+                end,
+            });
+            at = end;
+        }
+    }
+    lines
+}
+
+fn find_edit_block(source: &str) -> Option<EditBlock<'_>> {
+    let bom_len = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let lines = edit_lines(source, bom_len);
+    let first = *lines.first()?;
+    if first.text.trim_end() != "---" {
+        return None;
+    }
+    let mut content = Vec::new();
+    let mut close = None;
+    for line in lines.into_iter().skip(1) {
+        if line.text.trim_end() == "---" || line.text.trim_end() == "..." {
+            close = Some(line);
+            break;
+        }
+        content.push(line);
+    }
+    let close = close?;
+    let saw_key = !top_keys(&content).is_empty();
+    let only_comments_or_blank = content
+        .iter()
+        .all(|line| line.text.trim().is_empty() || line.text.trim_start().starts_with('#'));
+    if !saw_key && !only_comments_or_blank {
+        return None;
+    }
+    Some(EditBlock {
+        open_newline: first.newline,
+        content,
+        close,
+    })
+}
+
+fn block_newline<'a>(block: &EditBlock<'a>) -> &'a str {
+    if !block.open_newline.is_empty() {
+        return block.open_newline;
+    }
+    if !block.close.newline.is_empty() {
+        return block.close.newline;
+    }
+    for line in &block.content {
+        if !line.newline.is_empty() {
+            return line.newline;
+        }
+    }
+    "\n"
+}
+
+fn source_newline(source: &str) -> &'static str {
+    match source.find('\n') {
+        Some(at) if at > 0 && source.as_bytes()[at - 1] == b'\r' => "\r\n",
+        _ => "\n",
+    }
+}
+
+fn prepend_block(source: &str, key: &str, formatted: &str) -> String {
+    let bom_len = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let body = &source[bom_len..];
+    let newline = source_newline(body);
+    let mut out = String::with_capacity(source.len() + key.len() + formatted.len() + 16);
+    out.push_str(&source[..bom_len]);
+    out.push_str("---");
+    out.push_str(newline);
+    out.push_str(key);
+    out.push_str(": ");
+    out.push_str(formatted);
+    out.push_str(newline);
+    out.push_str("---");
+    out.push_str(newline);
+    out.push_str(body);
+    out
+}
+
+#[derive(Clone, Copy)]
+struct TopKey<'a> {
+    index: usize,
+    key: &'a str,
+    colon: usize,
+}
+
+struct KeyLocation<'a> {
+    target: Option<TopKey<'a>>,
+    next_index: usize,
+    nested: bool,
+}
+
+fn locate_key<'a>(
+    content: &[EditLine<'a>],
+    key: &str,
+) -> Result<KeyLocation<'a>, FrontmatterEditError> {
+    let keys = top_keys(content);
+    let mut target = None;
+    for (position, top) in keys.iter().enumerate() {
+        if top.key == key {
+            if target.is_some() {
+                return Err(FrontmatterEditError::DuplicateKey);
+            }
+            target = Some((position, *top));
+        }
+    }
+    if let Some((position, top)) = target {
+        let next_index = keys
+            .get(position + 1)
+            .map_or(content.len(), |next| next.index);
+        return Ok(KeyLocation {
+            target: Some(top),
+            next_index,
+            nested: false,
+        });
+    }
+    let mut ranges = block_scalar_ranges(content, &keys);
+    ranges.extend(quoted_scalar_ranges(content));
+    let flow = flow_collection_ranges(content);
+    let nested = content.iter().enumerate().any(|(index, line)| {
+        let inside_flow = flow
+            .iter()
+            .any(|&(start, end)| index >= start && index < end);
+        if inside_flow {
+            key_value(line.text.trim_start()).is_some_and(|(found, _)| found == key)
+        } else {
+            !line_in_ranges(index, &ranges) && nested_key_matches(line.text, key)
+        }
+    });
+    Ok(KeyLocation {
+        target: None,
+        next_index: 0,
+        nested,
+    })
+}
+
+fn top_keys<'a>(content: &[EditLine<'a>]) -> Vec<TopKey<'a>> {
+    let quoted = quoted_scalar_ranges(content);
+    let flow = flow_collection_ranges(content);
+    content
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            if line_in_ranges(index, &quoted) || line_in_ranges(index, &flow) {
+                return None;
+            }
+            let trimmed = line.text.trim_start();
+            if line.text.trim().is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with('-')
+                || line.text.starts_with([' ', '\t'])
+            {
+                return None;
+            }
+            let (key, colon) = split_key_line(line.text)?;
+            Some(TopKey { index, key, colon })
+        })
+        .collect()
+}
+
+/// Line ranges (excluding their opening key line) that belong to a quoted
+/// scalar spanning more than one line. YAML lets a double- or single-quoted
+/// value continue on later lines; those lines are content, not top-level keys.
+fn quoted_scalar_ranges(content: &[EditLine<'_>]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < content.len() {
+        let line = &content[index];
+        let trimmed = line.text.trim_start();
+        if line.text.trim().is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('-')
+            || line.text.starts_with([' ', '\t'])
+        {
+            index += 1;
+            continue;
+        }
+        let Some((_, colon)) = split_key_line(line.text) else {
+            index += 1;
+            continue;
+        };
+        let after_colon = &line.text[colon + 1..];
+        let raw = after_colon.trim_start();
+        let Some(mark) = raw.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            index += 1;
+            continue;
+        };
+        let quote_at = line.text.len() - raw.len();
+        if !quote_open_after(&line.text[quote_at + mark.len_utf8()..], mark) {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let mut end = start;
+        while end < content.len() {
+            if !quote_open_after(content[end].text, mark) {
+                end += 1;
+                break;
+            }
+            end += 1;
+        }
+        ranges.push((start, end));
+        index = end.max(index + 1);
+    }
+    ranges
+}
+
+/// Line ranges (excluding their opening key line) that belong to a flow
+/// collection opened on that line and continuing past it. Non-conforming YAML
+/// can place a later `key: value` line inside an unclosed `[`/`{`; those lines
+/// are content of the opening key, not top-level keys.
+fn flow_collection_ranges(content: &[EditLine<'_>]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < content.len() {
+        let line = &content[index];
+        let trimmed = line.text.trim_start();
+        if line.text.trim().is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('-')
+            || line.text.starts_with([' ', '\t'])
+        {
+            index += 1;
+            continue;
+        }
+        let Some((_, colon)) = split_key_line(line.text) else {
+            index += 1;
+            continue;
+        };
+        let raw = line.text[colon + 1..].trim_start();
+        if !raw.starts_with(['[', '{']) {
+            index += 1;
+            continue;
+        }
+        let (mut balance, quote_open) = flow_balance(raw);
+        if balance <= 0 || quote_open {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let mut end = start;
+        while end < content.len() && balance > 0 {
+            let (delta, _) = flow_balance(content[end].text);
+            balance += delta;
+            end += 1;
+        }
+        ranges.push((start, end));
+        index = end;
+    }
+    ranges
+}
+
+/// Net count of `[`/`{` minus `]`/`}` outside quotes and comments on one line,
+/// and whether a quote remained open at the line end.
+fn flow_balance(text: &str) -> (isize, bool) {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut balance = 0isize;
+    for (at, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(mark) = quote {
+            if c == '\\' && mark == '"' {
+                escaped = true;
+            } else if c == mark {
+                quote = None;
+            }
+            continue;
+        }
+        if c == '#' && (at == 0 || text[..at].ends_with(char::is_whitespace)) {
+            break;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '[' | '{' => balance += 1,
+            ']' | '}' => balance -= 1,
+            _ => {}
+        }
+    }
+    (balance, quote.is_some())
+}
+
+fn quote_open_after(text: &str, mark: char) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if mark == '"' && c == '\\' {
+            chars.next();
+            continue;
+        }
+        if c == mark {
+            if mark == '\'' && chars.peek() == Some(&'\'') {
+                chars.next();
+                continue;
+            }
+            return false;
+        }
+    }
+    true
+}
+
+fn block_scalar_ranges(content: &[EditLine<'_>], keys: &[TopKey<'_>]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for top in keys {
+        let line = &content[top.index];
+        let raw = line.text[top.colon + 1..].trim();
+        let Some(header) = block_scalar_header(raw) else {
+            continue;
+        };
+        let mut indent = header.indent;
+        let mut at = top.index + 1;
+        while let Some(line) = content.get(at) {
+            let spaces = line.text.bytes().take_while(|&b| b == b' ').count();
+            let blank = line.text.bytes().all(|b| matches!(b, b' ' | b'\r'));
+            let block_indent = indent.unwrap_or(spaces.max(1));
+            if !blank && spaces < block_indent {
+                break;
+            }
+            if !blank {
+                indent = Some(block_indent);
+            }
+            at += 1;
+        }
+        ranges.push((top.index + 1, at));
+    }
+    ranges
+}
+
+fn line_in_ranges(index: usize, ranges: &[(usize, usize)]) -> bool {
+    ranges
+        .iter()
+        .any(|&(start, end)| index >= start && index < end)
+}
+
+fn entry_unsupported(content: &[EditLine<'_>], top: &TopKey<'_>, next_index: usize) -> bool {
+    let line = &content[top.index];
+    let raw = line.text[top.colon + 1..].trim();
+    if block_scalar_header(raw).is_some() {
+        return true;
+    }
+    let value = strip_comment(raw).trim();
+    if value.starts_with(['|', '>', '{', '&', '*', '!', '%', '@', '`']) {
+        return true;
+    }
+    if value.starts_with('[') && flow_balance(value).0 > 0 {
+        return true;
+    }
+    for line in &content[top.index + 1..next_index] {
+        if line.text.trim().is_empty() || line.text.trim_start().starts_with('#') {
+            continue;
+        }
+        if line.text.starts_with([' ', '\t']) {
+            return true;
+        }
+        if line.text.trim_start().starts_with('-') {
+            return true;
+        }
+        // Any other unindented line before the next top-level key is malformed.
+        return true;
+    }
+    false
+}
+
+fn nested_key_matches(text: &str, key: &str) -> bool {
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix('-') {
+        return (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            && key_value(rest.trim_start()).is_some_and(|(found, _)| found == key);
+    }
+    text.starts_with([' ', '\t']) && key_value(trimmed).is_some_and(|(found, _)| found == key)
+}
+
+fn comment_offset(raw: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut at_value_start = true;
+    let mut flow_depth = 0usize;
+    let mut at_flow_item_start = false;
+    for (at, c) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(mark) = quote {
+            if c == '\\' && mark == '"' {
+                escaped = true;
+            } else if c == mark {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '#' if at == 0 || raw[..at].ends_with(char::is_whitespace) => return Some(at),
+            '\'' | '"' if at_value_start || at_flow_item_start => {
+                quote = Some(c);
+                at_value_start = false;
+                at_flow_item_start = false;
+            }
+            '[' | '{' if at_value_start || flow_depth > 0 => {
+                flow_depth += 1;
+                at_value_start = false;
+                at_flow_item_start = true;
+            }
+            ']' | '}' if flow_depth > 0 => {
+                flow_depth -= 1;
+                at_value_start = false;
+                at_flow_item_start = false;
+            }
+            ',' if flow_depth > 0 => {
+                at_value_start = false;
+                at_flow_item_start = true;
+            }
+            c if c.is_whitespace() => {}
+            _ => {
+                at_value_start = false;
+                at_flow_item_start = false;
+            }
+        }
+    }
+    None
+}
+
+fn render_updated_line(line: &str, colon: usize, formatted: &str) -> String {
+    let prefix = &line[..=colon];
+    let after = &line[colon + 1..];
+    let trimmed_start = after.trim_start_matches([' ', '\t']);
+    let leading = &after[..after.len() - trimmed_start.len()];
+    let sep = if leading.is_empty() { " " } else { leading };
+    let mut out = String::with_capacity(line.len() + formatted.len());
+    out.push_str(prefix);
+    out.push_str(sep);
+    out.push_str(formatted);
+    if let Some(at) = comment_offset(trimmed_start) {
+        let before = &trimmed_start[..at];
+        let before_trimmed = before.trim_end_matches([' ', '\t']);
+        let comment_ws = &before[before_trimmed.len()..];
+        let comment = &trimmed_start[at..];
+        if comment_ws.is_empty() {
+            out.push(' ');
+        } else {
+            out.push_str(comment_ws);
+        }
+        out.push_str(comment);
+    } else {
+        let rest_trimmed = trimmed_start.trim_end_matches([' ', '\t']);
+        out.push_str(&trimmed_start[rest_trimmed.len()..]);
+    }
+    out
+}
+
+fn format_scalar(value: &str) -> String {
+    if scalar_needs_quotes(value) {
+        quote_scalar(value)
+    } else {
+        value.to_owned()
+    }
+}
+
+fn has_yaml_special_chars(value: &str) -> bool {
+    value.chars().any(|c| {
+        c.is_control() || matches!(c, '"' | '\'' | '\\' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+    })
+}
+
+fn has_ambiguous_colon_or_comment(value: &str) -> bool {
+    for (at, c) in value.char_indices() {
+        if c == '#' {
+            return true;
+        }
+        if c == ':' {
+            let next = value[at + c.len_utf8()..].chars().next();
+            let prev = value[..at].chars().next_back();
+            if next.is_none()
+                || next.is_some_and(char::is_whitespace)
+                || prev.is_none()
+                || prev.is_some_and(char::is_whitespace)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn starts_with_yaml_indicator(value: &str) -> bool {
+    value.starts_with([
+        '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@',
+        '`',
+    ]) || value.starts_with("...")
+}
+
+fn scalar_needs_quotes(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let first = value.chars().next().unwrap_or_default();
+    let last = value.chars().last().unwrap_or_default();
+    if first.is_whitespace() || last.is_whitespace() || has_yaml_special_chars(value) {
+        return true;
+    }
+    if starts_with_yaml_indicator(value) || has_ambiguous_colon_or_comment(value) {
+        return true;
+    }
+    looks_like_yaml_keyword(value) || looks_like_yaml_number(value)
+}
+
+fn looks_like_yaml_keyword(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "true"
+            | "false"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | "y"
+            | "n"
+            | "null"
+            | "~"
+            | ".nan"
+            | ".inf"
+            | "-.inf"
+            | "+.inf"
+    )
+}
+
+fn looks_like_yaml_number(value: &str) -> bool {
+    let unsigned = value
+        .strip_prefix('+')
+        .or_else(|| value.strip_prefix('-'))
+        .unwrap_or(value);
+    if unsigned.is_empty() {
+        return false;
+    }
+    let lower = unsigned.to_ascii_lowercase();
+    if matches!(lower.as_str(), ".inf" | ".nan" | "inf" | "nan" | "infinity") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("0x") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit() || c == '_');
+    }
+    if let Some(rest) = lower.strip_prefix("0o") {
+        return !rest.is_empty() && rest.chars().all(|c| matches!(c, '0'..='7' | '_'));
+    }
+    if let Some(rest) = lower.strip_prefix("0b") {
+        return !rest.is_empty() && rest.chars().all(|c| matches!(c, '0' | '1' | '_'));
+    }
+    if value.parse::<i128>().is_ok()
+        || value.parse::<u128>().is_ok()
+        || value.parse::<f64>().is_ok()
+    {
+        return true;
+    }
+    let without_underscores: String = value.chars().filter(|&c| c != '_').collect();
+    without_underscores.len() < value.len()
+        && !without_underscores.is_empty()
+        && (without_underscores.parse::<f64>().is_ok()
+            || without_underscores.parse::<i128>().is_ok())
+}
+
+fn quote_scalar(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\0' => out.push_str("\\0"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\x0b' => out.push_str("\\v"),
+            '\x0c' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '\x1b' => out.push_str("\\e"),
+            '\u{0085}' => out.push_str("\\N"),
+            '\u{2028}' => out.push_str("\\L"),
+            '\u{2029}' => out.push_str("\\P"),
+            c if c.is_control() => {
+                let point = c as u32;
+                if point <= 0xFF {
+                    out.push_str(&format!("\\x{point:02X}"));
+                } else if point <= 0xFFFF {
+                    out.push_str(&format!("\\u{point:04X}"));
+                } else {
+                    out.push_str(&format!("\\U{point:08X}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// One line without its `\n`/`\r\n`, and the bytes it used including the
 /// ending.
 fn next_line(source: &str, at: usize) -> Option<(&str, usize)> {
@@ -182,9 +1007,9 @@ fn collect_lines(source: &str, start: usize) -> Vec<(&str, usize)> {
     lines
 }
 
-/// Split a flat `key: value` line. `foo:: bar` is an inline field, not
-/// `foo: : bar` frontmatter.
-fn key_value(line: &str) -> Option<(&str, &str)> {
+/// Split a flat `key: value` line, returning the key and the colon's byte
+/// offset. `foo:: bar` is an inline field, not `foo: : bar` frontmatter.
+fn split_key_line(line: &str) -> Option<(&str, usize)> {
     let colon = line.find(':')?;
     if line.as_bytes().get(colon + 1) == Some(&b':') {
         return None;
@@ -193,6 +1018,11 @@ fn key_value(line: &str) -> Option<(&str, &str)> {
     if key.is_empty() || key.contains(char::is_whitespace) {
         return None;
     }
+    Some((key, colon))
+}
+
+fn key_value(line: &str) -> Option<(&str, &str)> {
+    let (key, colon) = split_key_line(line)?;
     Some((key, line[colon + 1..].trim()))
 }
 
@@ -439,31 +1269,10 @@ fn flow_items(inner: &str) -> Vec<String> {
 /// Remove a YAML comment: `#` at the start or after whitespace, outside
 /// quotes.
 fn strip_comment(raw: &str) -> &str {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (at, c) in raw.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match quote {
-            Some(mark) => {
-                if c == '\\' && mark == '"' {
-                    escaped = true;
-                } else if c == mark {
-                    quote = None;
-                }
-            }
-            None => match c {
-                '\'' | '"' => quote = Some(c),
-                '#' if at == 0 || raw[..at].ends_with(char::is_whitespace) => {
-                    return raw[..at].trim_end();
-                }
-                _ => {}
-            },
-        }
+    match comment_offset(raw) {
+        Some(at) => raw[..at].trim_end(),
+        None => raw.trim_end(),
     }
-    raw.trim_end()
 }
 
 /// Decode YAML double-quoted escapes; single-quoted `''` becomes `'`.
@@ -825,6 +1634,403 @@ mod tests {
         for (yaml, expected) in cases {
             let source = format!("---\nsummary: {yaml}---\n");
             assert_eq!(scalar(&source, "summary"), expected, "{yaml}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    #[test]
+    fn property_edits_update_add_and_remove_only_the_target_line() {
+        let source = "---\ntitle: Old\n# keep\ntags: [a, b] # list note\ncustom: |\n  block\n  text\nalpha: one\n---\nBody\n\n---\nnot: front\n";
+        let updated = set_property(source, "title", "New").expect("update");
+        assert_eq!(updated, source.replacen("title: Old", "title: New", 1));
+
+        let added = set_property(&updated, "status", "draft").expect("add");
+        assert_eq!(
+            added,
+            updated.replacen("---\nBody", "status: draft\n---\nBody", 1)
+        );
+        assert_eq!(
+            &added[Frontmatter::parse(&added).body_start()..],
+            "Body\n\n---\nnot: front\n"
+        );
+
+        let removed = remove_property(&added, "title").expect("remove");
+        let expected = "---\n# keep\ntags: [a, b] # list note\ncustom: |\n  block\n  text\nalpha: one\nstatus: draft\n---\nBody\n\n---\nnot: front\n";
+        assert_eq!(removed, expected);
+        let front = Frontmatter::parse(&removed);
+        assert_eq!(front.text("title"), None);
+        assert_eq!(front.text("status"), Some("draft"));
+        assert_eq!(
+            front.list("tags"),
+            Some(&["a".to_owned(), "b".to_owned()][..])
+        );
+        assert_eq!(front.text("custom"), Some("block\ntext\n"));
+    }
+
+    #[test]
+    fn updating_preserves_key_spacing_and_inline_comments() {
+        let source = "---\ntitle :   Old   # keep me\nowner: x\n---\nBody\n";
+        let updated = set_property(source, "title", "New").expect("update");
+        assert_eq!(
+            updated,
+            "---\ntitle :   New   # keep me\nowner: x\n---\nBody\n"
+        );
+
+        let no_space = set_property("---\nkey:Old # c\n---\n", "key", "New").expect("update");
+        assert_eq!(no_space, "---\nkey: New # c\n---\n");
+
+        let empty_comment = set_property("---\nkey:   # c\n---\n", "key", "New").expect("update");
+        assert_eq!(empty_comment, "---\nkey:   New # c\n---\n");
+
+        let flow = set_property("---\ntags: [a, b] # c\n---\n", "tags", "work").expect("update");
+        assert_eq!(flow, "---\ntags: work # c\n---\n");
+    }
+
+    #[test]
+    fn values_are_quoted_only_when_needed_and_round_trip() {
+        let cases = [
+            ("Board", "Board"),
+            ("hello world", "hello world"),
+            ("café 秘密", "café 秘密"),
+            ("", "\"\""),
+            (" padded ", "\" padded \""),
+            ("a: b", "\"a: b\""),
+            ("a # b", "\"a # b\""),
+            ("line\nbreak", "\"line\\nbreak\""),
+            ("tab\there", "\"tab\\there\""),
+            ("quote \" and \\", "\"quote \\\" and \\\\\""),
+            ("true", "\"true\""),
+            ("FALSE", "\"FALSE\""),
+            ("null", "\"null\""),
+            ("~", "\"~\""),
+            ("42", "\"42\""),
+            ("-3.5", "\"-3.5\""),
+            ("0x10", "\"0x10\""),
+            ("1_000", "\"1_000\""),
+            ("[a, b]", "\"[a, b]\""),
+            ("#tag", "\"#tag\""),
+            ("*alias", "\"*alias\""),
+            ("&anchor", "\"&anchor\""),
+            ("!tag", "\"!tag\""),
+            ("https://example.com/a", "https://example.com/a"),
+            ("\u{0085}", "\"\\N\""),
+            ("\u{2028}", "\"\\L\""),
+            ("a\u{0007}b", "\"a\\ab\""),
+            ("\0", "\"\\0\""),
+            ("a\u{0080}b", "\"a\\x80b\""),
+        ];
+        for (value, formatted) in cases {
+            let source = "---\nold: keep\n---\nBody\n";
+            let updated = set_property(source, "prop", value).expect("set");
+            assert_eq!(
+                updated,
+                format!("---\nold: keep\nprop: {formatted}\n---\nBody\n"),
+                "{value:?}"
+            );
+            assert_eq!(
+                Frontmatter::parse(&updated).text("prop"),
+                Some(value),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn adding_without_frontmatter_preserves_bom_and_body() {
+        let source = "Just a body\n---\nmore\n";
+        let added = set_property(source, "title", "Hello").expect("add");
+        assert_eq!(added, "---\ntitle: Hello\n---\nJust a body\n---\nmore\n");
+
+        let bom = "\u{feff}# Heading\n";
+        let added_bom = set_property(bom, "title", "Hello").expect("add");
+        assert_eq!(added_bom, "\u{feff}---\ntitle: Hello\n---\n# Heading\n");
+
+        assert_eq!(
+            set_property("", "k", "v").expect("empty body"),
+            "---\nk: v\n---\n"
+        );
+
+        let crlf = "Body\r\nsecond\r\n";
+        assert_eq!(
+            set_property(crlf, "k", "v").expect("crlf body"),
+            "---\r\nk: v\r\n---\r\nBody\r\nsecond\r\n"
+        );
+    }
+
+    #[test]
+    fn crlf_bom_comments_and_order_are_preserved() {
+        let source =
+            "\u{feff}---\r\n# top\r\nz: last\r\ntitle: Old # note\r\n# bottom\r\n---\r\nBody\r\n";
+        let updated = set_property(source, "title", "New").expect("update");
+        assert_eq!(
+            updated,
+            "\u{feff}---\r\n# top\r\nz: last\r\ntitle: New # note\r\n# bottom\r\n---\r\nBody\r\n"
+        );
+        let added = set_property(&updated, "first", "one").expect("add");
+        assert_eq!(
+            added,
+            "\u{feff}---\r\n# top\r\nz: last\r\ntitle: New # note\r\n# bottom\r\nfirst: one\r\n---\r\nBody\r\n"
+        );
+        let removed = remove_property(&added, "title").expect("remove");
+        assert_eq!(
+            removed,
+            "\u{feff}---\r\n# top\r\nz: last\r\n# bottom\r\nfirst: one\r\n---\r\nBody\r\n"
+        );
+    }
+
+    #[test]
+    fn nested_block_scalar_list_flow_map_and_duplicate_shapes_are_refused() {
+        let nested = "---\nouter:\n  inner: value\nflat: ok\n---\nBody\n";
+        assert_eq!(
+            set_property(nested, "outer", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            remove_property(nested, "outer"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            set_property(nested, "inner", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            remove_property(nested, "inner"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            set_property(nested, "flat", "fine").expect("unrelated flat key"),
+            nested.replacen("flat: ok", "flat: fine", 1)
+        );
+
+        let block = "---\ndesc: |\n  title: not a key\n  more\nnext: x\n---\n";
+        assert_eq!(
+            set_property(block, "desc", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            remove_property(block, "desc"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            set_property(block, "title", "real").expect("title outside block scalar"),
+            block.replacen("next: x", "next: x\ntitle: real", 1)
+        );
+
+        let list = "---\ntags:\n  - one\n  - two\nother: x\n---\n";
+        assert_eq!(
+            set_property(list, "tags", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            remove_property(list, "tags"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        let unindented = "---\ntags:\n- one\n- two\n---\n";
+        assert_eq!(
+            set_property(unindented, "tags", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+
+        let flow_map = "---\nmeta: {a: b}\n---\n";
+        assert_eq!(
+            set_property(flow_map, "meta", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        assert_eq!(
+            remove_property(flow_map, "meta"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        let anchor = "---\na: &anchor value\n---\n";
+        assert_eq!(
+            set_property(anchor, "a", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+
+        let dup = "---\ntitle: one\ntitle: two\nother: x\n---\n";
+        assert_eq!(
+            set_property(dup, "title", "x"),
+            Err(FrontmatterEditError::DuplicateKey)
+        );
+        assert_eq!(
+            remove_property(dup, "title"),
+            Err(FrontmatterEditError::DuplicateKey)
+        );
+        assert_eq!(
+            set_property(dup, "other", "fine").expect("unrelated flat key"),
+            dup.replacen("other: x", "other: fine", 1)
+        );
+    }
+
+    #[test]
+    fn last_property_removal_leaves_delimiters_and_can_be_set_again() {
+        let source = "---\ntitle: x\n---\nBody\n";
+        let removed = remove_property(source, "title").expect("remove");
+        assert_eq!(removed, "---\n---\nBody\n");
+        assert_eq!(
+            Frontmatter::parse(&removed).body_start(),
+            0,
+            "the existing reader treats a key-less block as body"
+        );
+        let added = set_property(&removed, "title", "ok").expect("add again");
+        assert_eq!(added, "---\ntitle: ok\n---\nBody\n");
+
+        let commented = "---\n# keep\ntitle: x\n---\nBody\n";
+        let removed = remove_property(commented, "title").expect("remove");
+        assert_eq!(removed, "---\n# keep\n---\nBody\n");
+        let added = set_property(&removed, "title", "ok").expect("add again");
+        assert_eq!(added, "---\n# keep\ntitle: ok\n---\nBody\n");
+
+        assert_eq!(remove_property(source, "absent").expect("absent"), source);
+        assert_eq!(
+            remove_property("Body\n", "absent").expect("no frontmatter"),
+            "Body\n"
+        );
+    }
+
+    #[test]
+    fn invalid_keys_are_refused() {
+        for key in [
+            "",
+            "a b",
+            " a",
+            "a\tb",
+            "a:b",
+            "a\nb",
+            "a\u{0000}b",
+            "#tag",
+            "-tag",
+        ] {
+            assert_eq!(
+                set_property("Body\n", key, "v"),
+                Err(FrontmatterEditError::InvalidKey),
+                "{key:?}"
+            );
+            assert_eq!(
+                remove_property("Body\n", key),
+                Err(FrontmatterEditError::InvalidKey),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn thematic_break_unterminated_and_unicode_round_trip() {
+        let thematic = "---\nfirst #one\n---\nsecond\n";
+        let added = set_property(thematic, "title", "café").expect("add");
+        assert_eq!(added, format!("---\ntitle: café\n---\n{thematic}"));
+
+        let open = "---\ntitle: x\nno close\n";
+        assert_eq!(
+            set_property(open, "status", "ok").expect("add before malformed body"),
+            format!("---\nstatus: ok\n---\n{open}")
+        );
+        assert_eq!(remove_property(open, "status").expect("remove"), open);
+
+        let source = "---\n标题: 旧\n---\nBody\n";
+        let updated = set_property(source, "标题", "新").expect("unicode key");
+        assert_eq!(updated, "---\n标题: 新\n---\nBody\n");
+        assert_eq!(Frontmatter::parse(&updated).text("标题"), Some("新"));
+    }
+
+    #[test]
+    fn multiline_quoted_scalar_content_is_not_a_top_level_key() {
+        let source = "---\ndesc: \"line\nstatus: draft\nnext: text\nend\"\n---\nBody\n";
+        let parsed = Frontmatter::parse(source);
+        assert_eq!(parsed.get("status"), None, "status is inside desc");
+        assert_eq!(parsed.get("next"), None);
+        assert_eq!(remove_property(source, "status").unwrap(), source);
+        assert_eq!(
+            set_property(source, "desc", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        let added = set_property(source, "status", "x").unwrap();
+        assert!(
+            added.ends_with("end\"\nstatus: x\n---\nBody\n"),
+            "a real status key is appended after the quoted scalar: {added:?}"
+        );
+    }
+
+    #[test]
+    fn multiline_flow_collections_refuse_edits_to_their_lines() {
+        for source in [
+            "---\ntags: [\nstatus: draft]\nother: x\n---\n",
+            "---\ntags: [a,\nstatus: draft]\nother: x\n---\n",
+        ] {
+            for key in ["tags", "status"] {
+                assert_eq!(
+                    set_property(source, key, "New"),
+                    Err(FrontmatterEditError::UnsupportedShape),
+                    "{key} in {source:?}"
+                );
+                assert_eq!(
+                    remove_property(source, key),
+                    Err(FrontmatterEditError::UnsupportedShape),
+                    "{key} in {source:?}"
+                );
+            }
+            let other = set_property(source, "other", "later").unwrap();
+            assert_eq!(other, source.replacen("other: x", "other: later", 1));
+        }
+    }
+
+    #[test]
+    fn plain_scalars_with_brackets_remain_editable() {
+        let source = "---\ntitle: Hello [world\nstatus: draft\n---\n";
+        let title = set_property(source, "title", "New").unwrap();
+        assert_eq!(title, "---\ntitle: New\nstatus: draft\n---\n");
+        let status = set_property(source, "status", "ready").unwrap();
+        assert_eq!(status, "---\ntitle: Hello [world\nstatus: ready\n---\n");
+        assert_eq!(
+            remove_property(source, "status").unwrap(),
+            "---\ntitle: Hello [world\n---\n"
+        );
+    }
+
+    #[test]
+    fn commas_outside_flow_lists_do_not_start_quotes() {
+        let source = "---\ntitle: Hello, \"world # keep\n---\n";
+        let front = Frontmatter::parse(source);
+        assert_eq!(front.text("title"), Some("Hello, \"world"));
+        assert_eq!(
+            set_property(source, "title", "new").unwrap(),
+            "---\ntitle: new # keep\n---\n"
+        );
+    }
+
+    #[test]
+    fn apostrophes_in_plain_scalars_keep_the_trailing_comment() {
+        let source = "---\ntitle: Bob's note # keep me\n---\n";
+        assert_eq!(
+            set_property(source, "title", "new").unwrap(),
+            "---\ntitle: new # keep me\n---\n"
+        );
+    }
+
+    #[test]
+    fn quoted_flow_list_items_keep_hashes_and_plain_apostrophes_stay_quoted_out() {
+        let source = "---\ntags: [\"release # one\", work]\ntitle: Bob's note # keep\n---\n";
+        let front = Frontmatter::parse(source);
+        assert_eq!(
+            front.list("tags"),
+            Some(&["release # one".to_owned(), "work".to_owned()][..])
+        );
+        assert_eq!(front.text("title"), Some("Bob's note"));
+    }
+
+    #[test]
+    fn keys_requiring_yaml_syntax_are_refused() {
+        for key in [
+            "[broken", "{map", "'quoted", "&anchor", "*alias", "!tag", ">fold",
+        ] {
+            assert_eq!(
+                set_property("Body\n", key, "v"),
+                Err(FrontmatterEditError::InvalidKey),
+                "{key:?}"
+            );
         }
     }
 }

@@ -10,6 +10,8 @@ use std::path::Path;
 
 use muninn_core::testing::TempVault;
 use muninn_core::{Board, Shape};
+use muninn_i18n::{Key as TextKey, t};
+use muninn_ui::web_sync::WebSyncPhase;
 use muninn_ui::{BoardStatus, Settings, State, on_key, poll, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -230,6 +232,49 @@ fn autosave_writes_the_board_once_it_rests_and_not_mid_gesture() {
     assert!(
         !app.rt.state.recovery_path("Draw.excalidraw").exists(),
         "a saved board needs no recovery copy"
+    );
+}
+
+#[test]
+fn sync_now_refuses_while_the_open_board_has_unsaved_drawing() {
+    let tmp = vault();
+    let mut app = launch(tmp.path());
+    open(&mut app.rt);
+    nudge(&mut app.rt);
+    assert!(app.rt.state.board_dirty());
+    app.rt.state.sync_now();
+    assert_eq!(
+        app.rt.state.sync_status(),
+        t(TextKey::SyncStatusSaveBeforeSync)
+    );
+    assert!(!app.rt.state.sync_busy(), "no run was started");
+}
+
+#[test]
+fn board_autosave_does_not_write_while_sync_is_running() {
+    let tmp = vault();
+    let mut app = launch(tmp.path());
+    open(&mut app.rt);
+    nudge(&mut app.rt);
+    app.rt.state.web_sync.phase = WebSyncPhase::Running;
+    frames(&mut app.rt, 300);
+    assert_eq!(
+        fs::read_to_string(board_file(&tmp)).unwrap(),
+        DRAW,
+        "no autosave writes while a sync batch is applying"
+    );
+    assert_eq!(status(&app.rt), BoardStatus::Unsaved);
+    app.rt.state.web_sync.phase = WebSyncPhase::Idle;
+    frames(&mut app.rt, 150);
+    assert_eq!(
+        status(&app.rt),
+        BoardStatus::Saved,
+        "autosave resumes once the run is over"
+    );
+    assert_ne!(
+        fs::read_to_string(board_file(&tmp)).unwrap(),
+        DRAW,
+        "the rested drawing reached disk"
     );
 }
 

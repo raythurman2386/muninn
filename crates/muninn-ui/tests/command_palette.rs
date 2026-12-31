@@ -173,20 +173,27 @@ fn palette_empty_query_is_actions_and_recent_notes_only() {
     let items = rt.state.palette_items();
     // #134: the selected plain note adds the note-specific Lock note action
     // to the fixed list. #433 adds Insert date and Insert time for the same
-    // readable note.
+    // readable note, and per-note export adds Markdown and HTML. Edit
+    // properties lives in ALL and is context-filtered in for this note.
     assert_eq!(
         items
             .iter()
             .filter(|item| matches!(item, PaletteItem::Action(_)))
             .count(),
-        PaletteAction::ALL.len() + 3,
-        "every action, plus Lock note and the two insert commands, is offered before typing"
+        PaletteAction::ALL.len() + 5,
+        "every action, plus Lock note, the two insert commands and the two exports, is offered before typing"
     );
     assert!(
         items.contains(&PaletteItem::Action(PaletteAction::LockNote)),
         "the selected plain note can be locked"
     );
-    for action in [PaletteAction::InsertDate, PaletteAction::InsertTime] {
+    for action in [
+        PaletteAction::InsertDate,
+        PaletteAction::InsertTime,
+        PaletteAction::ExportNoteMarkdown,
+        PaletteAction::ExportNoteHtml,
+        PaletteAction::EditProperties,
+    ] {
         assert!(
             items.contains(&PaletteItem::Action(action)),
             "the readable note offers {action:?}"

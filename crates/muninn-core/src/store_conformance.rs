@@ -93,10 +93,14 @@ macro_rules! ensure {
     };
 }
 
-const CHECKS: [Check; 6] = [
+const CHECKS: [Check; 7] = [
     Check {
         name: "raw_read_write_metadata_and_dirs",
         run: raw_read_write_metadata_and_dirs,
+    },
+    Check {
+        name: "create_new_is_exclusive",
+        run: create_new_is_exclusive,
     },
     Check {
         name: "atomic_replace_and_posix_rename",
@@ -202,6 +206,59 @@ fn raw_read_write_metadata_and_dirs(store: &Arc<dyn VaultStore>) -> Result<(), S
         .remove_dir_all(&folder)
         .map_err(|e| format!("remove_dir_all: {e}"))?;
     ensure!(!store.exists(&folder), "a removed folder still exists");
+    Ok(())
+}
+
+/// Exclusive create refuses an existing file or folder without overwriting it
+/// and leaves no temp/partial entry behind.
+fn create_new_is_exclusive(store: &Arc<dyn VaultStore>) -> Result<(), String> {
+    let root = store.root().to_path_buf();
+    let note = root.join("Taken.md");
+    store
+        .create_new(&note, b"first")
+        .map_err(|e| format!("create_new({}): {e}", note.display()))?;
+    ensure!(
+        store.read_to_string(&note).ok().as_deref() == Some("first"),
+        "create_new did not make its bytes visible"
+    );
+    let error = match store.create_new(&note, b"second") {
+        Ok(()) => return Err(format!("create_new over {} succeeded", note.display())),
+        Err(error) => error,
+    };
+    ensure!(
+        error.kind() == std::io::ErrorKind::AlreadyExists,
+        "create_new over a file returned {:?}",
+        error.kind()
+    );
+    ensure!(
+        store.read_to_string(&note).ok().as_deref() == Some("first"),
+        "a refused create_new replaced the existing bytes"
+    );
+
+    let folder = root.join("Folder");
+    store
+        .create_dir(&folder)
+        .map_err(|e| format!("create_dir({}): {e}", folder.display()))?;
+    let error = match store.create_new(&folder, b"x") {
+        Ok(()) => {
+            return Err(format!(
+                "create_new over folder {} succeeded",
+                folder.display()
+            ));
+        }
+        Err(error) => error,
+    };
+    ensure!(
+        error.kind() == std::io::ErrorKind::AlreadyExists,
+        "create_new over a folder returned {:?}",
+        error.kind()
+    );
+
+    let names = child_names(store, &root)?;
+    ensure!(
+        names == ["Folder", "Taken.md"],
+        "a refused create_new left an extra entry: {names:?}"
+    );
     Ok(())
 }
 

@@ -1,12 +1,12 @@
 //! The window's chrome: vault sidebar, note title bar, editor, Markdown preview and links rail.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, Icon, Image, Key, KeyEvent, LineCap, LinkPaint, LiveRegion,
-    ScrollSpec, Shadow, Shape, Span, TextStyle, Transition, Tx, canvas, col, el, icon, row, spacer,
-    text, text_input,
+    ScrollSpec, Shadow, Shape, Span, TextEdit, TextStyle, Transition, Tx, canvas, col, el, icon,
+    row, spacer, text, text_input,
 };
 use rune_kit::{
     Button, ButtonVariant, Kit, Markdown, MarkdownStyle, MissingImage, SegmentedControl,
@@ -49,6 +49,26 @@ const TITLEBAR_CLEARANCE: f32 = 28.0;
 thread_local! {
     static FRAME_DENSITY: Cell<Density> = const { Cell::new(Density::Comfortable) };
     static TOUCH_CHROME: Cell<bool> = const { Cell::new(false) };
+    // The Help page's Empty trash confirmation, scoped to the page and the
+    // State that opened it. It is a view-only modal until State grows a
+    // dedicated layer for it; clearing it whenever Help is not up keeps a
+    // closed page from reopening onto a stale prompt.
+    static TRASH_CONFIRM: Cell<Option<usize>> = const { Cell::new(None::<usize>) };
+}
+
+/// Whether the Empty trash confirmation is open for this State.
+pub(crate) fn trash_confirm_open(s: &State) -> bool {
+    TRASH_CONFIRM.with(|confirm| confirm.get() == Some(s as *const State as usize))
+}
+
+/// Open the Empty trash confirmation for `s`.
+fn open_trash_confirm(s: &State) {
+    TRASH_CONFIRM.with(|confirm| confirm.set(Some(s as *const State as usize)));
+}
+
+/// Close the Empty trash confirmation without changing the trash.
+pub(crate) fn close_trash_confirm() {
+    TRASH_CONFIRM.with(|confirm| confirm.set(None));
 }
 
 pub(crate) fn spaced_frame(base: f32) -> f32 {
@@ -181,6 +201,9 @@ pub(crate) fn touch_kit(s: &State, k: &Kit) -> Kit {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     FRAME_DENSITY.with(|density| density.set(s.density()));
     TOUCH_CHROME.with(|touch| touch.set(s.touch_chrome()));
+    if !(s.help || s.trash_open) || (trash_confirm_open(s) && s.trash_size().0 == 0) {
+        close_trash_confirm();
+    }
     // One resolved reduced-motion value (`State::reduced_motion`) drives
     // Rune's transitions here and the graph layout/camera in `poll`.
     s.set_system_reduced_motion(cx.system_reduced_motion());
@@ -227,7 +250,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         0.0
     };
-    let mut base = row()
+    let base = row()
         .key("root")
         .w_full()
         .h_full()
@@ -279,15 +302,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .pt(titlebar_clearance)
                 .child(main_column(s, &k, &mut layer)),
         );
+    mount_overlays(s, &k, base, layer)
+}
+
+/// Stack the phone sheets, burn effect and modal layers above the shell in
+/// the same order `State::topmost_layer` dismisses them.
+fn mount_overlays(s: &State, k: &Kit, mut base: El, layer: Vec<El>) -> El {
     // Phone: the notes list is a full-width drawer over the page, not a
     // permanent column. It sits below the modal layers added further down.
     if s.compact() && s.sidebar_visible() {
-        base = base.child(phone_drawer(s, &k));
+        base = base.child(phone_drawer(s, k));
     }
     // Phone: the Links rail has no width below 980 pt, so the same list is a
     // bottom sheet opened from the top bar.
     if s.compact() && s.links_sheet && s.selected.is_some() {
-        base = base.child(links_sheet(s, &k));
+        base = base.child(links_sheet(s, k));
     }
     // #135: a delete outside the graph burns the note's sidebar row instead.
     // The row rect is in window points (the sidebar is not inside the main
@@ -300,7 +329,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .filter(|burn| burn.alive(s.now) && burn.space == BurnSpace::Row)
     {
         base = base
-            .child(crate::graph_view::burn_ghost(s, &k, burn))
+            .child(crate::graph_view::burn_ghost(s, k, burn))
             .child(crate::graph_view::burn_effect(s, burn));
     }
     // Slice 16 fix: Kanban menus and a menu-opened date picker are real
@@ -308,16 +337,31 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // them.
     if s.mode == Mode::Kanban {
         base = base
-            .child(kanban_menu_layer(s, &k))
-            .child(crate::kanban_dates::picker_layer(s, &k));
+            .child(kanban_menu_layer(s, k))
+            .child(crate::kanban_dates::picker_layer(s, k));
+    }
+    if s.history_browser.is_some() {
+        base = base.child(history_layer(s, k));
+    }
+    if s.trash_open {
+        base = base.child(trash_layer(s, k));
     }
     if s.palette.is_some() {
-        base = base.child(palette_layer(s, &k));
+        base = base.child(palette_layer(s, k));
     }
     // #134: the password card sits above the palette: it can be opened from a
     // palette action or a sidebar menu, and owns Escape while it is up.
     if s.lock_prompt.is_some() {
-        base = base.child(lock_prompt_layer(s, &k));
+        base = base.child(lock_prompt_layer(s, k));
+    }
+    if s.properties_edit.is_some() {
+        base = base.child(properties_edit_layer(s, k));
+    }
+    // Empty trash asks before permanently deleting the vault's trash. The
+    // confirmation is a real modal with Cancel focused, so Escape and a press
+    // outside both return to Help/Trash without touching the trash.
+    if (s.help || s.trash_open) && trash_confirm_open(s) {
+        base = base.child(trash_confirm_layer(s, k));
     }
     // Settings' language listbox (scrim + anchored list) sits above the page
     // and owns Escape/outside presses through Rune's modal focus stack.
@@ -423,18 +467,41 @@ fn sidebar(s: &State, k: &Kit) -> El {
     // notes), so a per-keystroke rebuild stays cheap; revisit if a much larger
     // vault ever makes typing lag.
     let results = s.sidebar_notes();
+    // v2 search snippets, keyed by note id. Empty for an empty query or a
+    // title/metadata-only hit; rows fall back to their usual link-count line.
+    let snippets: HashMap<usize, String> = s
+        .search_hits_for(&s.search.text)
+        .into_iter()
+        .filter(|hit| !hit.snippet.is_empty())
+        .map(|hit| (hit.id, hit.snippet))
+        .collect();
     // NAV-01: highlight the row the search field's Up/Down selection points at.
     let picked = s
         .search_selected
         .and_then(|index| results.get(index).copied());
+    let pinned_ids = s.pinned_note_ids();
+    let pinned_lookup: HashSet<usize> = pinned_ids.iter().copied().collect();
     let image_hits = s.search_image_hits();
     let empty = results.is_empty() && image_hits.is_empty();
     // #294: a tag filter groups like a query — only folders holding matches,
     // never collapsed — while an empty tag list shows the "no match" hint.
     let filtering = !s.search.text.trim().is_empty() || s.note_tag_filter.is_some();
     // Without a query, show every folder (including empty ones so they can
-    // be targeted); with a query, only folders holding a match.
-    let groups = s.sidebar_groups(&results, filtering);
+    // be targeted); with a query, only folders holding a match. Pinned notes
+    // are drawn in their own always-visible section at the top instead.
+    let groups: Vec<(String, Vec<usize>)> = s
+        .sidebar_groups(&results, filtering)
+        .into_iter()
+        .map(|(folder, ids)| {
+            (
+                folder,
+                ids.into_iter()
+                    .filter(|id| !pinned_lookup.contains(id))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .filter(|(_, ids)| !filtering || !ids.is_empty())
+        .collect();
     // M2 A11Y-01: one Tab stop for the whole note list; Up/Down rove and
     // Enter/Space open the focused row, as in a macOS source list.
     let mut list = col()
@@ -445,6 +512,9 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .gap(s.spaced(2.0))
         .focus_group()
         .role("list");
+    if !pinned_ids.is_empty() {
+        list = list.child(sidebar_pinned(s, k, &pinned_ids, picked, &snippets));
+    }
     for (folder, ids) in groups {
         let collapsed = s.is_collapsed(&folder) && !filtering;
         list = list.child(folder_header(s, k, &folder, ids.len(), collapsed));
@@ -487,27 +557,15 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 list = list.child(new_note_row(s, k));
             }
             for id in ids {
-                if s.rename_prompt.as_ref().is_some_and(|p| p.id == id) {
-                    list = list.child(rename_note_row(s, k));
-                } else if s.delete_confirm.as_ref() == Some(&DeleteConfirm::Note(id)) {
-                    list = list.child(delete_confirm_row(s, k, &DeleteConfirm::Note(id)));
-                } else {
-                    list = list.child(note_row(s, k, id, picked == Some(id)));
-                }
-                if s.menu
-                    .as_ref()
-                    .is_some_and(|m| m.target == MenuTarget::Note(id))
-                {
-                    list = list.child(context_menu(s, k));
-                }
-                if s.rename_confirm.as_ref().is_some_and(|c| c.id == id) {
-                    list = list.child(rename_confirm_row(s, k));
-                }
-                if s.move_confirm.as_ref().is_some_and(|c| c.id == id) {
-                    list = list.child(move_confirm_row(s, k));
-                }
-                if s.move_picker == Some(id) {
-                    list = list.child(move_picker(s, k, id));
+                for row in sidebar_note_rows(
+                    s,
+                    k,
+                    id,
+                    picked == Some(id),
+                    snippets.get(&id).map(String::as_str),
+                    "note-row",
+                ) {
+                    list = list.child(row);
                 }
             }
         }
@@ -779,7 +837,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
                     scroller.on_drawn_layout_tx(move |s: &mut State, _: [f32; 4], tx: &mut Tx| {
                         if s.reveal == Some(id) {
                             s.reveal = None;
-                            tx.scroll_into_view_in("note-scroll", format!("note-row-{id}"));
+                            tx.scroll_into_view_in("note-scroll", sidebar_note_row_key(s, id));
                         }
                     });
             }
@@ -789,8 +847,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .child(sidebar_boards(s, k, filtering))
         })
         .child(divider_h(k))
-        .child(
-            row()
+        .child({
+            let mut footer = row()
                 .h(44.0)
                 .px(s.spaced(15.0))
                 .gap(s.spaced(8.0))
@@ -801,9 +859,18 @@ fn sidebar(s: &State, k: &Kit) -> El {
                         .color(k.c.text_faint),
                 )
                 .child(spacer())
-                .child(broken_chip(s, k))
-                .child(text("⌘K").font(caption(k)).color(k.c.text_faint)),
-        )
+                .child(broken_chip(s, k));
+            // The phone drawer is too narrow for the platform-specific chord at
+            // 200% text; the palette chip in the top bar is the touch affordance.
+            if !s.compact() {
+                footer = footer.child(
+                    text(crate::keys::chord_label("⌘K", "Ctrl+K"))
+                        .font(caption(k))
+                        .color(k.c.text_faint),
+                );
+            }
+            footer
+        })
 }
 
 /// #294: the sidebar's active tag filter, drawn like the board's filter
@@ -1082,7 +1149,110 @@ fn note_row_density(s: &State, k: &Kit, duplicate: bool) -> (f32, TextStyle, boo
     }
 }
 
-fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
+/// The pinned section at the top of the sidebar: pinned notes stay reachable
+/// even while a search or tag filter narrows the folder list.
+fn sidebar_note_row_key(s: &State, id: usize) -> String {
+    if s.is_pinned(id) {
+        format!("pinned-note-row-{id}")
+    } else {
+        format!("note-row-{id}")
+    }
+}
+
+fn sidebar_pinned(
+    s: &State,
+    k: &Kit,
+    pinned: &[usize],
+    picked: Option<usize>,
+    snippets: &HashMap<usize, String>,
+) -> El {
+    let mut section = col()
+        .key("sidebar-pinned")
+        .w_full()
+        .gap(spaced_frame(2.0))
+        .role("list")
+        .child(sidebar_section_head(
+            s,
+            k,
+            t(TextKey::SidebarPinned),
+            pinned.len(),
+        ));
+    for &id in pinned {
+        let picked = picked == Some(id);
+        for row in sidebar_note_rows(
+            s,
+            k,
+            id,
+            picked,
+            snippets.get(&id).map(String::as_str),
+            "pinned-note-row",
+        ) {
+            section = section.child(row);
+        }
+    }
+    section
+}
+
+/// Every inline row a sidebar note entry may own (its note row plus rename,
+/// delete, move and context-menu rows). Shared by the pinned section and the
+/// folder groups so both behave the same.
+fn sidebar_note_rows(
+    s: &State,
+    k: &Kit,
+    id: usize,
+    picked: bool,
+    snippet: Option<&str>,
+    prefix: &str,
+) -> Vec<El> {
+    let mut rows = Vec::new();
+    if s.rename_prompt.as_ref().is_some_and(|p| p.id == id) {
+        rows.push(rename_note_row(s, k));
+    } else if s.delete_confirm.as_ref() == Some(&DeleteConfirm::Note(id)) {
+        rows.push(delete_confirm_row(s, k, &DeleteConfirm::Note(id)));
+    } else {
+        rows.push(note_row(
+            s,
+            k,
+            NoteRowSpec {
+                id,
+                picked,
+                snippet,
+                prefix,
+            },
+        ));
+    }
+    if s.menu
+        .as_ref()
+        .is_some_and(|m| m.target == MenuTarget::Note(id))
+    {
+        rows.push(context_menu(s, k));
+    }
+    if s.rename_confirm.as_ref().is_some_and(|c| c.id == id) {
+        rows.push(rename_confirm_row(s, k));
+    }
+    if s.move_confirm.as_ref().is_some_and(|c| c.id == id) {
+        rows.push(move_confirm_row(s, k));
+    }
+    if s.move_picker == Some(id) {
+        rows.push(move_picker(s, k, id));
+    }
+    rows
+}
+
+struct NoteRowSpec<'a> {
+    id: usize,
+    picked: bool,
+    snippet: Option<&'a str>,
+    prefix: &'a str,
+}
+
+fn note_row(s: &State, k: &Kit, spec: NoteRowSpec<'_>) -> El {
+    let NoteRowSpec {
+        id,
+        picked,
+        snippet,
+        prefix,
+    } = spec;
     let note = &s.vault.notes[id];
     let touch = s.touch_chrome();
     let on = s.selected == Some(id);
@@ -1090,13 +1260,7 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     // open note, so Up/Down reads as a selection moving through the list.
     let lit = on || picked;
     let accent = k.c.text_accent;
-    let dot = if note.links.is_empty() {
-        k.c.text_faint
-    } else if on {
-        accent
-    } else {
-        k.alpha(accent, 0.55)
-    };
+    let dot = note_row_dot(note.links.is_empty(), on, accent, k);
     let links = note_links(note.links.len(), note.backlinks.len());
     // Duplicate titles are only distinguishable by folder, so the subtitle
     // carries the vault-relative folder for those rows.
@@ -1106,9 +1270,66 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
     } else {
         links
     };
-    let (row_height, title_font, show_subtitle) = note_row_density(s, k, duplicate);
+    let (row_height, title_font, mut show_subtitle) = note_row_density(s, k, duplicate);
+    let snippet = snippet.filter(|text| !text.trim().is_empty());
+    if snippet.is_some() {
+        show_subtitle = true;
+    }
+    let row = note_row_base(s, k, id, prefix, row_height, lit, accent);
+    let subtitle_el = note_row_subtitle(k, id, prefix, snippet, subtitle, show_subtitle);
+    row.child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(if show_subtitle { s.spaced(2.0) } else { 0.0 })
+                .child(
+                    text(note.title.clone())
+                        .font(title_font)
+                        .color(if lit { accent } else { k.c.text_base })
+                        .truncate(),
+                )
+                .child(subtitle_el),
+        )
+        // Kanban slice 3: a kanban note is still a note; the glyph says so.
+        .child(note_row_kanban_badge(
+            k,
+            prefix,
+            id,
+            note.is_kanban() && !note.is_locked(),
+        ))
+        // #134: a locked note keeps its glyph while it is unlocked, so the row
+        // says what the row will do again when the session ends.
+        .child(note_row_lock_badge(k, prefix, id, note.is_locked()))
+        .child(note_row_overflow(k, touch, id))
+        .px(s.spaced(10.0))
+        .pl(s.spaced(20.0))
+        // #135: publish the row's window rect so a delete can burn it in place.
+        .drawn_rect_into(&s.note_row_rect(id))
+}
+
+fn note_row_dot(no_links: bool, on: bool, accent: Color, k: &Kit) -> Color {
+    if no_links {
+        k.c.text_faint
+    } else if on {
+        accent
+    } else {
+        k.alpha(accent, 0.55)
+    }
+}
+
+fn note_row_base(
+    s: &State,
+    k: &Kit,
+    id: usize,
+    prefix: &str,
+    row_height: f32,
+    lit: bool,
+    accent: Color,
+) -> El {
+    let pinned = prefix.starts_with("pinned");
     let mut row = row()
-        .key(format!("note-row-{id}"))
+        .key(format!("{prefix}-{id}"))
         .w_full()
         .h(row_height)
         .gap(s.spaced(9.0))
@@ -1142,60 +1363,75 @@ fn note_row(s: &State, k: &Kit, id: usize, picked: bool) -> El {
             s.drag_sidebar_note(id, d, tx);
         });
     }
-    row.child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(if show_subtitle { s.spaced(2.0) } else { 0.0 })
-                .child(
-                    text(note.title.clone())
-                        .font(title_font)
-                        .color(if lit { accent } else { k.c.text_base })
-                        .truncate(),
-                )
-                .child(if show_subtitle {
-                    text(subtitle)
-                        .font(caption(k))
-                        .color(k.c.text_faint)
-                        .truncate()
-                } else {
-                    el()
-                }),
+    if pinned {
+        row = row.child(
+            text("★")
+                .key(format!("{prefix}-{id}-pin"))
+                .font(caption(k))
+                .color(accent),
+        );
+    }
+    row
+}
+
+fn note_row_subtitle(
+    k: &Kit,
+    id: usize,
+    prefix: &str,
+    snippet: Option<&str>,
+    subtitle: String,
+    show_subtitle: bool,
+) -> El {
+    if let Some(snippet) = snippet {
+        text(snippet.to_owned())
+            .key(format!("{prefix}-{id}-snippet"))
+            .font(caption(k))
+            .color(k.c.text_muted)
+            .truncate()
+            .help(snippet.to_owned())
+    } else if show_subtitle {
+        text(subtitle)
+            .font(caption(k))
+            .color(k.c.text_faint)
+            .truncate()
+    } else {
+        el()
+    }
+}
+
+fn note_row_kanban_badge(k: &Kit, prefix: &str, id: usize, shown: bool) -> El {
+    if shown {
+        icon(&ic::CHECKLIST, 13.0)
+            .key(format!("{prefix}-{id}-kanban"))
+            .color(k.c.icon_muted)
+            .label(t(TextKey::ModeKanban))
+    } else {
+        el()
+    }
+}
+
+fn note_row_lock_badge(k: &Kit, prefix: &str, id: usize, locked: bool) -> El {
+    if locked {
+        icon(&ic::LOCK, 13.0)
+            .key(format!("{prefix}-{id}-lock"))
+            .color(k.c.icon_muted)
+            .label(t(TextKey::LockedNoteBadge))
+    } else {
+        el()
+    }
+}
+
+fn note_row_overflow(k: &Kit, touch: bool, id: usize) -> El {
+    if touch {
+        sidebar_overflow_button(
+            k,
+            format!("note-menu-{id}"),
+            t(TextKey::MenuNoteActions),
+            move |s, x, y| s.open_note_menu(id, x, y),
         )
-        // Kanban slice 3: a kanban note is still a note; the glyph says so.
-        .child(if note.is_kanban() && !note.is_locked() {
-            icon(&ic::CHECKLIST, 13.0)
-                .key(format!("note-row-{id}-kanban"))
-                .color(k.c.icon_muted)
-                .label(t(TextKey::ModeKanban))
-        } else {
-            el()
-        })
-        // #134: a locked note keeps its glyph while it is unlocked, so the row
-        // says what the row will do again when the session ends.
-        .child(if note.is_locked() {
-            icon(&ic::LOCK, 13.0)
-                .key(format!("note-row-{id}-lock"))
-                .color(k.c.icon_muted)
-                .label(t(TextKey::LockedNoteBadge))
-        } else {
-            el()
-        })
-        .child(if touch {
-            sidebar_overflow_button(
-                k,
-                format!("note-menu-{id}"),
-                t(TextKey::MenuNoteActions),
-                move |s, x, y| s.open_note_menu(id, x, y),
-            )
-        } else {
-            el()
-        })
-        .px(s.spaced(10.0))
-        .pl(s.spaced(20.0))
-        // #135: publish the row's window rect so a delete can burn it in place.
-        .drawn_rect_into(&s.note_row_rect(id))
+    } else {
+        el()
+    }
 }
 
 fn theme_button(k: &Kit, mode: ThemeMode, compact: bool) -> El {
@@ -1937,11 +2173,76 @@ const fn vault_storage_copy(storage: VaultStorage) -> Option<(TextKey, TextKey)>
     }
 }
 
+/// Vault archive actions for hosts that registered export/import hooks: the
+/// browser and Android builds. The desktop keeps its own folder access and
+/// registers none, so it never draws a dead action.
+fn vault_transfer_section(s: &State, k: &Kit) -> El {
+    let export_label = t(TextKey::PaletteActionExportVault);
+    let import_label = t(TextKey::PaletteActionImportVault);
+    settings_card(s, k)
+        .key("settings-vault-transfer")
+        .child(settings_heading(
+            k,
+            t(TextKey::SettingsVaultsBackupTitle),
+            Some(t(TextKey::SettingsVaultsBackupCaption)),
+        ))
+        .child(
+            row()
+                .key("settings-vault-transfer-actions")
+                .w_full()
+                .min_w(0.0)
+                .gap(s.spaced(8.0))
+                .flex_wrap()
+                .child(vault_transfer_button(
+                    s,
+                    k,
+                    "settings-vault-export",
+                    export_label,
+                    |s: &mut State, tx: &mut Tx| {
+                        s.export_vault(tx);
+                    },
+                ))
+                .child(vault_transfer_button(
+                    s,
+                    k,
+                    "settings-vault-import",
+                    import_label,
+                    |s: &mut State, tx: &mut Tx| {
+                        s.import_vault(tx);
+                    },
+                )),
+        )
+}
+
+fn vault_transfer_button(
+    s: &State,
+    k: &Kit,
+    key: &str,
+    label: &str,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let touch = s.touch_chrome();
+    let label = label.to_owned();
+    pressable(k, key.to_owned())
+        .min_h(if touch { 48.0 } else { 0.0 })
+        .px(s.spaced(if touch { 12.0 } else { 10.0 }))
+        .py(s.spaced(if touch { 8.0 } else { 5.0 }))
+        .border(1.0, k.c.border_base)
+        .role("button")
+        .label(label.clone())
+        .help(label.clone())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
+        .child(text(label).font(k.ty.ui_compact).color(k.c.text_accent))
+        .on_press_tx(on_press)
+}
+
 /// Vaults tab: the storage card, then the switch surface for this host.
 ///
 /// Desktop gets the recent-folder list (the typed path card above it), a phone
-/// host gets the app-private vault list and a name field, and web gets only
-/// the storage explanation it already had.
+/// host gets the app-private vault list and a name field, and web gets the
+/// storage explanation plus the backup actions its host registered.
 fn settings_vaults_tab(s: &State, k: &Kit) -> El {
     // #539: the Vaults tab's fields join the 48 pt touch floor on tablets,
     // like Editor, Graph and Sync already do.
@@ -1952,6 +2253,9 @@ fn settings_vaults_tab(s: &State, k: &Kit) -> El {
         .w_full()
         .gap(page_section_gap(s))
         .child(vault_storage_section(s, k));
+    if crate::vault_transfer::available() {
+        tab = tab.child(vault_transfer_section(s, k));
+    }
     match vault_storage_mode(s) {
         VaultStorage::Folder => tab = tab.child(recent_vaults_section(s, k)),
         VaultStorage::AndroidPrivate => {
@@ -3990,6 +4294,12 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
             } else {
                 (t(TextKey::MenuLockNote), "lock")
             });
+            items.push(if note.is_some_and(|_| s.is_pinned(*id)) {
+                (t(TextKey::MenuUnpinNote), "unpin")
+            } else {
+                (t(TextKey::MenuPinNote), "pin")
+            });
+            items.push((t(TextKey::MenuVersionHistory), "history"));
             if editable {
                 items.push((t(TextKey::CommonRename), "rename"));
                 items.push((t(TextKey::MenuMoveTo), "move"));
@@ -4099,6 +4409,10 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
     }
     let menu_h = if s.touch_chrome() { 48.0 } else { 30.0 };
     for (label, action) in items {
+        let unpin_focus = match (&menu.target, action) {
+            (MenuTarget::Note(id), "unpin") => Some(*id),
+            _ => None,
+        };
         col_menu = col_menu.child(
             row()
                 .key(format!("menu-{action}"))
@@ -4129,7 +4443,26 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
                             s.notice = Some(t(TextKey::StatusLinkCopied).to_owned());
                         }
                     } else {
+                        let ring = tx.by_keys();
                         s.pick_menu(action);
+                        if let Some(id) = unpin_focus {
+                            let filtering =
+                                !s.search.text.trim().is_empty() || s.note_tag_filter.is_some();
+                            let sidebar_has_note = s.sidebar_notes().contains(&id);
+                            let folder = s.vault.notes.get(id).map(|note| note.folder().to_owned());
+                            let target = if sidebar_has_note {
+                                if let Some(folder) = folder
+                                    && !filtering
+                                    && s.is_collapsed(&folder)
+                                {
+                                    s.toggle_folder(&folder);
+                                }
+                                format!("note-row-{id}")
+                            } else {
+                                "search-box".to_owned()
+                            };
+                            tx.focus(target, ring);
+                        }
                     }
                 }),
         );
@@ -4230,7 +4563,7 @@ pub(crate) fn menu_return(s: &State, target: &MenuTarget) -> Option<String> {
             // The table draws no lane menu; nothing to return to.
             KanbanView::Table => None,
         },
-        MenuTarget::Note(id) => Some(format!("note-row-{id}")),
+        MenuTarget::Note(id) => Some(sidebar_note_row_key(s, *id)),
         MenuTarget::Folder(folder) => Some(format!("folder-header-{}", folder_slug(folder))),
         MenuTarget::Board(..) | MenuTarget::ArchiveRestore(_) => None,
     }
@@ -4294,6 +4627,7 @@ fn rename_confirm_row(s: &State, k: &Kit) -> El {
         "rename-confirm",
         &link_impact(confirm.referrers, t(TextKey::LinkImpactHere)),
         confirm.rewrite,
+        sidebar_note_row_key(s, confirm.id),
         State::toggle_rename_rewrite,
         State::confirm_rename_note,
         State::cancel_rename_confirm,
@@ -4315,6 +4649,7 @@ fn move_confirm_row(s: &State, k: &Kit) -> El {
         "move-confirm",
         &link_impact(confirm.referrers, t(TextKey::LinkImpactHere)),
         confirm.rewrite,
+        sidebar_note_row_key(s, confirm.id),
         State::toggle_move_rewrite,
         State::confirm_move_note,
         State::cancel_move_confirm,
@@ -4337,6 +4672,7 @@ fn folder_rename_confirm_row(s: &State, k: &Kit) -> El {
         "folder-rename-confirm",
         &link_impact(confirm.referrers, t(TextKey::LinkImpactIntoFolder)),
         confirm.rewrite,
+        format!("folder-header-{}", folder_slug(&confirm.folder)),
         State::toggle_folder_rename_rewrite,
         State::confirm_folder_rename,
         State::cancel_folder_rename_confirm,
@@ -4354,6 +4690,7 @@ fn link_impact_row(
     key: &str,
     summary: &str,
     rewrite: bool,
+    return_to: String,
     toggle: fn(&mut State),
     confirm: fn(&mut State),
     cancel: fn(&mut State),
@@ -4363,6 +4700,13 @@ fn link_impact_row(
     let confirm_key = confirm_key.to_owned();
     let cancel_key = cancel_key.to_owned();
     let toggle_key = format!("{key}-toggle");
+    let toggle_label = (if rewrite {
+        t(TextKey::RenameRewriteLinks)
+    } else {
+        t(TextKey::RenameLeaveDangling)
+    })
+    .to_owned();
+    let cancel_label = t(TextKey::Cancel).to_owned();
     col()
         .key(key.to_owned())
         .w_full()
@@ -4373,6 +4717,12 @@ fn link_impact_row(
         .radius(7.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
+        .role("alertdialog")
+        .label(summary.to_owned())
+        // The confirmation takes the keyboard while it is up, returns focus to
+        // the row that opened it, and Escape or an outside press cancels.
+        .modal(true, move |s: &mut State| cancel(s))
+        .focus_return(return_to)
         .child(
             text(summary.to_owned())
                 .font(caption(k))
@@ -4387,6 +4737,13 @@ fn link_impact_row(
                 .center_y()
                 .cursor(Cursor::Pointer)
                 .hover(k.c.hover)
+                .role("checkbox")
+                .checked(rewrite)
+                .label(toggle_label.clone())
+                .help(toggle_label.clone())
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .press_on_return()
                 .on_press(move |s: &mut State| toggle(s))
                 .child(
                     text(if rewrite { "▣" } else { "▢" })
@@ -4397,15 +4754,7 @@ fn link_impact_row(
                             k.c.text_faint
                         }),
                 )
-                .child(
-                    text(if rewrite {
-                        t(TextKey::RenameRewriteLinks)
-                    } else {
-                        t(TextKey::RenameLeaveDangling)
-                    })
-                    .font(caption(k))
-                    .color(k.c.text_muted),
-                ),
+                .child(text(toggle_label).font(caption(k)).color(k.c.text_muted)),
         )
         .child(
             row()
@@ -4417,6 +4766,12 @@ fn link_impact_row(
                         .px(spaced_frame(8.0))
                         .py(spaced_frame(3.0))
                         .fill(k.c.layer_03)
+                        .role("button")
+                        .label(confirm_label.clone())
+                        .help(confirm_label.clone())
+                        .focusable(true)
+                        .focus_ring(2.0, 1.0, k.c.text_accent)
+                        .press_on_return()
                         .child(text(confirm_label).font(caption(k)).color(k.c.text_base))
                         .on_press(move |s: &mut State| confirm(s)),
                 )
@@ -4424,23 +4779,33 @@ fn link_impact_row(
                     pressable(k, cancel_key)
                         .px(spaced_frame(8.0))
                         .py(spaced_frame(3.0))
-                        .child(
-                            text(t(TextKey::Cancel))
-                                .font(caption(k))
-                                .color(k.c.text_muted),
-                        )
+                        .role("button")
+                        .label(cancel_label.clone())
+                        .help(cancel_label.clone())
+                        .focusable(true)
+                        .focus_ring(2.0, 1.0, k.c.border_focus)
+                        .press_on_return()
+                        .autofocus()
+                        .child(text(cancel_label).font(caption(k)).color(k.c.text_muted))
                         .on_press(move |s: &mut State| cancel(s)),
                 ),
         )
 }
 
-/// Inline delete confirmation under the row being deleted.
+/// Inline delete confirmation under the row being deleted. A real modal
+/// alertdialog so keyboard and assistive-tech users land on Cancel, can move
+/// between the two buttons, and return focus to the row on cancel.
 fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
-    let _ = s;
     let label = match target {
         DeleteConfirm::Note(_) => t(TextKey::DeleteNoteQuestion),
         DeleteConfirm::Folder(_) => t(TextKey::DeleteFolderQuestion),
     };
+    let return_to = match target {
+        DeleteConfirm::Note(id) => sidebar_note_row_key(s, *id),
+        DeleteConfirm::Folder(folder) => format!("folder-header-{}", folder_slug(folder)),
+    };
+    let delete_label = t(TextKey::CommonDelete);
+    let cancel_label = t(TextKey::Cancel);
     row()
         .key("delete-confirm")
         .w_full()
@@ -4448,38 +4813,41 @@ fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
         .pl(s.spaced(20.0))
         .gap(s.spaced(8.0))
         .center_y()
+        .role("alertdialog")
+        .label(label)
+        .modal(true, |s: &mut State| s.cancel_delete())
+        .focus_return(return_to)
         .child(text(label).font(caption(k)).color(k.c.danger.fg).grow(1.0))
         .child(
-            row()
-                .key("delete-yes")
+            pressable(k, "delete-yes".to_owned())
                 .px(s.spaced(10.0))
                 .py(s.spaced(5.0))
                 .radius(6.0)
                 .center_y()
                 .fill(k.c.danger.fg)
-                .cursor(Cursor::Pointer)
-                .hover(k.c.hover)
-                .child(
-                    text(t(TextKey::CommonDelete))
-                        .font(caption(k))
-                        .color(Color::WHITE),
-                )
+                .role("button")
+                .label(delete_label)
+                .help(delete_label)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.danger.fg)
+                .press_on_return()
+                .child(text(delete_label).font(caption(k)).color(Color::WHITE))
                 .on_press(|s: &mut State| s.confirm_delete()),
         )
         .child(
-            row()
-                .key("delete-cancel")
+            pressable(k, "delete-cancel".to_owned())
                 .px(s.spaced(10.0))
                 .py(s.spaced(5.0))
                 .radius(6.0)
                 .center_y()
-                .cursor(Cursor::Pointer)
-                .hover(k.c.hover)
-                .child(
-                    text(t(TextKey::Cancel))
-                        .font(caption(k))
-                        .color(k.c.text_muted),
-                )
+                .role("button")
+                .label(cancel_label)
+                .help(cancel_label)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .press_on_return()
+                .autofocus()
+                .child(text(cancel_label).font(caption(k)).color(k.c.text_muted))
                 .on_press(|s: &mut State| s.cancel_delete()),
         )
 }
@@ -4560,7 +4928,8 @@ fn main(s: &State, k: &Kit) -> El {
             page = page.child(active_vault_strip(s, k));
         }
     }
-    if s.find.is_some() && s.mode != Mode::Kanban {
+    // Find searches the Write buffer; Read and the other pages have no bar.
+    if s.find.is_some() && s.mode == Mode::Editor {
         page = page.child(find_bar(s, k));
     }
     if s.startup_error.is_some() && !s.vault.notes.is_empty() {
@@ -5068,16 +5437,35 @@ fn shortcut_label(raw: &str) -> ShortcutLabel {
         ),
         _ => (raw, None),
     };
-    let chords = body
-        .split(" / ")
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(split_chord)
-        .collect();
+    let chords: Vec<Vec<String>> = if crate::keys::mac_chords() {
+        body.split(" / ")
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(split_chord)
+            .collect()
+    } else {
+        // The table stores macOS and Ctrl variants side by side. Off macOS,
+        // render the Ctrl form once: convert glyph chords and drop duplicates.
+        let mut chords: Vec<Vec<String>> = Vec::new();
+        for part in body
+            .split(" / ")
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            let chord = split_chord(part);
+            if !chords.contains(&chord) {
+                chords.push(chord);
+            }
+        }
+        chords
+    };
     ShortcutLabel { chords, note }
 }
 
 fn split_chord(raw: &str) -> Vec<String> {
+    if !crate::keys::mac_chords() && raw.chars().any(is_mac_glyph) {
+        return non_mac_chord(raw);
+    }
     // "Ctrl+K" and "Shift+Tab" are chords. A lone "+" is the zoom-in key, and
     // splitting it would throw the plus away.
     let parts: Vec<&str> = raw
@@ -5094,6 +5482,45 @@ fn split_chord(raw: &str) -> Vec<String> {
         return vec!["⌘".to_owned(), rest.to_owned()];
     }
     vec![raw.to_owned()]
+}
+
+fn is_mac_glyph(c: char) -> bool {
+    matches!(c, '⌘' | '⇧' | '⌃' | '⌥')
+}
+
+/// A macOS glyph chord rendered with words on Linux and Windows. `Ctrl` and
+/// `Shift` come first so it matches the explicit Ctrl variant in the same row.
+fn non_mac_chord(raw: &str) -> Vec<String> {
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    let mut key = String::new();
+    for ch in raw.chars() {
+        match ch {
+            '⌘' | '⌃' => ctrl = true,
+            '⌥' => alt = true,
+            '⇧' => shift = true,
+            '+' => {}
+            _ => key.push(ch),
+        }
+    }
+    let key = key.trim().to_owned();
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("Ctrl".to_owned());
+    }
+    if alt {
+        parts.push("Alt".to_owned());
+    }
+    if shift {
+        parts.push("Shift".to_owned());
+    }
+    if !key.is_empty() {
+        parts.push(key);
+    }
+    if parts.is_empty() {
+        vec![raw.to_owned()]
+    } else {
+        parts
+    }
 }
 
 /// A single letter draws in uppercase, the way a keycap is printed. Names
@@ -5462,6 +5889,370 @@ fn lock_prompt_key(s: &mut State, e: &KeyEvent, _: &mut Tx) -> bool {
     e.mods.cmd
 }
 
+/// Keys inside a Properties editor field: Escape closes the modal, every
+/// other key (including text-edit chords) belongs to the field.
+fn properties_field_key(s: &mut State, e: &KeyEvent, _: &mut Tx) -> bool {
+    if e.key == Key::Escape {
+        s.cancel_properties_edit();
+        true
+    } else {
+        false
+    }
+}
+
+/// One read-only unsupported-shape row in the Properties editor.
+fn property_edit_readonly_row(index: usize, row: &crate::state::PropertyEditRow, k: &Kit) -> El {
+    col()
+        .key(format!("properties-row-{index}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(spaced_frame(2.0))
+        .px(spaced_frame(8.0))
+        .py(spaced_frame(5.0))
+        .radius(k.radius.md)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_muted)
+        .child(
+            text(row.raw.clone())
+                .key(format!("properties-readonly-{index}"))
+                .font(k.ty.mono)
+                .color(k.c.text_muted)
+                .w_full()
+                .wrap_anywhere(),
+        )
+}
+
+/// A row marked for removal, with its Restore button.
+fn property_edit_removed_row(
+    index: usize,
+    entry: &crate::state::PropertyEditRow,
+    k: &Kit,
+    action_h: f32,
+) -> El {
+    let restore = Button::new(t(TextKey::PropertiesRestore))
+        .variant(ButtonVariant::Ghost)
+        .on_press(move |s: &mut State| {
+            s.restore_property_row(index);
+        })
+        .build(k)
+        .key(format!("properties-restore-{index}"))
+        .h(action_h);
+    row()
+        .key(format!("properties-row-{index}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(spaced_frame(8.0))
+        .px(spaced_frame(8.0))
+        .py(spaced_frame(4.0))
+        .radius(k.radius.md)
+        .center_y()
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_muted)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(spaced_frame(2.0))
+                .child(
+                    text(entry.key.text.clone())
+                        .font(k.ty.ui_compact)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                )
+                .child(
+                    text(t(TextKey::PropertiesRemoved))
+                        .font(caption(k))
+                        .color(k.c.text_faint),
+                ),
+        )
+        .child(restore)
+}
+
+/// A key or value text field for one editable row.
+fn property_edit_input(k: &Kit, index: usize, edit: &TextEdit, is_key: bool) -> El {
+    let (key, label, placeholder, field) = if is_key {
+        (
+            format!("properties-key-{index}"),
+            format!("{} {}", t(TextKey::PropertiesKey), index + 1),
+            t(TextKey::PropertiesKey),
+            "key",
+        )
+    } else {
+        (
+            format!("properties-value-{index}"),
+            format!("{} {}", t(TextKey::PropertiesValue), index + 1),
+            t(TextKey::PropertiesValue),
+            "value",
+        )
+    };
+    let mut input = text_input(edit, k.ty.ui_compact)
+        .key(key)
+        .label(label)
+        .single_line()
+        .w_full()
+        .color(k.c.text_base)
+        .caret(k.c.text_accent, k.selection())
+        .placeholder(placeholder, k.c.text_faint)
+        .on_input_key(properties_field_key)
+        .on_submit(|s: &mut State, _| {
+            s.submit_properties_edit();
+        });
+    input = input.on_edit(move |s: &mut State| {
+        let edit = s
+            .properties_edit
+            .as_mut()
+            .expect("the properties editor is open");
+        let row = &mut edit.rows[index];
+        if field == "key" {
+            &mut row.key
+        } else {
+            &mut row.value
+        }
+    });
+    input
+}
+
+/// One editable key/value row plus its Remove button.
+fn property_edit_editable_row(
+    index: usize,
+    entry: &crate::state::PropertyEditRow,
+    k: &Kit,
+    field_h: f32,
+    action_h: f32,
+) -> El {
+    let remove = Button::new(t(TextKey::PropertiesRemove))
+        .variant(ButtonVariant::Ghost)
+        .on_press(move |s: &mut State| {
+            s.remove_property_row(index);
+        })
+        .build(k)
+        .key(format!("properties-remove-{index}"))
+        .h(action_h);
+    let key_input = property_edit_input(k, index, &entry.key, true);
+    let value_input = property_edit_input(k, index, &entry.value, false);
+    row()
+        .key(format!("properties-row-{index}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(spaced_frame(8.0))
+        .items_start()
+        .child(
+            row()
+                .key(format!("properties-key-box-{index}"))
+                .grow(0.85)
+                .min_w(0.0)
+                .h(field_h)
+                .px(spaced_frame(8.0))
+                .center_y()
+                .radius(k.radius.md)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_muted)
+                .child(key_input),
+        )
+        .child(
+            row()
+                .key(format!("properties-value-box-{index}"))
+                .grow(1.3)
+                .min_w(0.0)
+                .h(field_h)
+                .px(spaced_frame(8.0))
+                .center_y()
+                .radius(k.radius.md)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_muted)
+                .child(value_input),
+        )
+        .child(remove)
+}
+
+/// The Properties editor modal: flat key/value rows, read-only unsupported
+/// shapes, Add, Remove/Restore, Save and Cancel. A real dialog modal at the
+/// window root so Escape and pointer presses outside close it.
+fn properties_edit_layer(s: &State, k: &Kit) -> El {
+    let Some(edit) = s.properties_edit.as_ref() else {
+        return el();
+    };
+    let touch = s.touch_chrome();
+    let stacked_actions = touch || s.compact() || text_scale(k) > 1.5 || main_width(s) < 520.0;
+    let field_h = if touch { 48.0 } else { 30.0 };
+    let action_h = if touch || stacked_actions { 48.0 } else { 28.0 };
+    let note_title = s
+        .vault
+        .notes
+        .get(edit.id)
+        .map_or_else(String::new, |note| note.title.clone());
+    let unsupported = edit.rows.iter().any(|row| row.read_only);
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
+    let available_h = (s.window_height.get() - safe[0] - bottom - 16.0).max(0.0);
+    let body_max_h = (available_h - 210.0).max(120.0);
+    let mut list = col()
+        .key("properties-rows")
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .max_h(body_max_h)
+        .shrink()
+        .gap(s.spaced(8.0))
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (index, row_state) in edit.rows.iter().enumerate() {
+        list = list.child(if row_state.read_only {
+            property_edit_readonly_row(index, row_state, k)
+        } else if row_state.remove {
+            property_edit_removed_row(index, row_state, k, action_h)
+        } else {
+            property_edit_editable_row(index, row_state, k, field_h, action_h)
+        });
+    }
+    if edit.rows.is_empty() {
+        list = list.child(
+            text(t(TextKey::PropertiesEmpty))
+                .key("properties-empty")
+                .font(caption(k))
+                .color(k.c.text_faint)
+                .w_full(),
+        );
+    }
+    let add = Button::new(t(TextKey::PropertiesAdd))
+        .variant(ButtonVariant::Ghost)
+        .on_press(|s: &mut State| s.add_property_row())
+        .build(k)
+        .key("properties-add")
+        .h(action_h);
+    let cancel = Button::new(t(TextKey::Cancel))
+        .variant(ButtonVariant::Ghost)
+        .on_press(|s: &mut State| s.cancel_properties_edit())
+        .build(k)
+        .key("properties-cancel")
+        .h(action_h);
+    let save = Button::new(t(TextKey::Save))
+        .variant(ButtonVariant::Submit)
+        .on_press(|s: &mut State| {
+            s.submit_properties_edit();
+        })
+        .build(k)
+        .key("properties-save")
+        .h(action_h);
+    let mut card = col()
+        .key("properties-editor")
+        .w_full()
+        .max_w(640.0)
+        .max_h(available_h)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(s.spaced(10.0))
+        .padding(s.spaced(20.0))
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .shadow(10.0, 32.0, k.alpha(k.c.black, 0.35))
+        .role("dialog")
+        .label(t(TextKey::PropertiesTitle))
+        .modal(true, |s: &mut State| s.cancel_properties_edit());
+    if let Some(key) = edit.return_key.as_deref() {
+        card = card.focus_return(key.to_owned());
+    }
+    card = card
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(s.spaced(8.0))
+                .center_y()
+                .child(
+                    icon(&ic::FILE_DOCUMENT, 16.0)
+                        .color(k.c.icon_muted)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(t(TextKey::PropertiesTitle))
+                        .key("properties-editor-title")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        )
+        .child(
+            text(note_title)
+                .key("properties-editor-note")
+                .font(caption(k))
+                .color(k.c.text_faint)
+                .truncate()
+                .w_full(),
+        );
+    if unsupported {
+        card = card.child(
+            text(t(TextKey::PropertiesUnsupportedReadOnly))
+                .key("properties-unsupported-status")
+                .font(caption(k))
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
+    if let Some(error) = edit.error {
+        card = card.child(
+            text(t(error))
+                .key("properties-edit-error")
+                .font(caption(k))
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full(),
+        );
+    }
+    let actions = if stacked_actions {
+        col()
+            .key("properties-actions")
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(8.0))
+            .child(add.w_full())
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(s.spaced(8.0))
+                    .center_y()
+                    .justify_end()
+                    .child(cancel)
+                    .child(save),
+            )
+    } else {
+        row()
+            .key("properties-actions")
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(8.0))
+            .center_y()
+            .child(add)
+            .child(spacer())
+            .child(cancel)
+            .child(save)
+    };
+    card = card.child(list).child(actions);
+    el().key("properties-editor-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(k.c.scrim)
+        .child(
+            col()
+                .key("properties-editor-safe")
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .pl(safe[3])
+                .pr(safe[1])
+                .pt(safe[0])
+                .pb(bottom)
+                .center()
+                .child(card),
+        )
+}
+
 /// v0.5: the command palette, mounted above the whole window. One input
 /// searches notes (title-first) and the fixed action list; the card animates in
 /// with the same offset + fade pair as the kit-gallery's stagger list.
@@ -5485,6 +6276,8 @@ fn palette_layer(s: &State, k: &Kit) -> El {
     // drops when its count + hint cannot fit the card width at the current
     // scale (for example a phone at 200% system text).
     let (items, image_hits) = s.palette_items_with_hits();
+    let query_snippets = palette_query_snippets(s);
+    let (palette_label, empty_text) = palette_copy(s);
     let footer_h = 34.0;
     let show_footer = palette_footer_fits(s, k, safe, margin, footer_h, available_h, items.len());
     let palette_chrome_h = 52.0 + 1.0 + if show_footer { footer_h } else { 0.0 };
@@ -5509,6 +6302,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
             item,
             index == selected,
             &image_hits,
+            &query_snippets,
         ));
     }
     if items.is_empty() {
@@ -5519,11 +6313,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .h(64.0)
                 .center()
                 .a11y_hidden()
-                .child(
-                    text(t(TextKey::PaletteEmpty))
-                        .font(caption(k))
-                        .color(k.c.text_faint),
-                ),
+                .child(text(empty_text).font(caption(k)).color(k.c.text_faint)),
         );
     }
     let mut card = col()
@@ -5538,7 +6328,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
         .shadow(10.0, 32.0, k.alpha(k.c.black, 0.35))
         .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
         .role("dialog")
-        .label(t(TextKey::PaletteTitle))
+        .label(palette_label)
         // Slice 16: a real modal, so Escape and Tab never reach the page
         // behind it and the background is inert.
         .modal(true, |s: &mut State| s.close_palette())
@@ -5554,13 +6344,13 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 .child(
                     text_input(&s.palette_field, k.ty.ui_compact)
                         .key("palette-input")
-                        .label(t(TextKey::PaletteTitle))
+                        .label(palette_label)
                         .active_descendant(format!("palette-item-{selected}"))
                         .single_line()
                         .grow(1.0)
                         .color(k.c.text_base)
                         .caret(k.c.text_accent, k.selection())
-                        .placeholder(t(TextKey::PaletteTitle), k.c.text_faint)
+                        .placeholder(palette_label, k.c.text_faint)
                         .on_edit(|s: &mut State| &mut s.palette_field)
                         .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
                             match e.key {
@@ -5604,7 +6394,7 @@ fn palette_layer(s: &State, k: &Kit) -> El {
                 })
                 .role("listbox")
                 .label(if items.is_empty() {
-                    t(TextKey::PaletteEmpty)
+                    empty_text
                 } else {
                     t(TextKey::CommonResults)
                 })
@@ -5688,6 +6478,28 @@ fn palette_footer_fits(
     count_w + hint_w <= inner_w
 }
 
+fn palette_query_snippets(s: &State) -> HashMap<usize, String> {
+    if s.template_picker {
+        return HashMap::new();
+    }
+    s.search_hits_for(&s.palette_field.text)
+        .into_iter()
+        .filter(|hit| !hit.snippet.is_empty())
+        .map(|hit| (hit.id, hit.snippet))
+        .collect()
+}
+
+fn palette_copy(s: &State) -> (&'static str, &'static str) {
+    if s.template_picker {
+        (
+            t(TextKey::TemplatePickerTitle),
+            t(TextKey::TemplatePickerEmpty),
+        )
+    } else {
+        (t(TextKey::PaletteTitle), t(TextKey::PaletteEmpty))
+    }
+}
+
 fn palette_section(k: &Kit, title: &str) -> El {
     row()
         .key(format!("palette-section-{}", title.to_lowercase()))
@@ -5705,6 +6517,33 @@ fn palette_section(k: &Kit, title: &str) -> El {
         )
 }
 
+fn palette_note_subtitle(folder: &str, snippet: Option<&String>) -> String {
+    if let Some(snippet) = snippet {
+        return if folder.is_empty() {
+            snippet.clone()
+        } else {
+            format!("{folder} · {snippet}")
+        };
+    }
+    if folder.is_empty() {
+        t(TextKey::CommonVaultRoot).to_owned()
+    } else {
+        folder.to_owned()
+    }
+}
+
+fn palette_template_text(s: &State, rel: &str) -> (String, String) {
+    let note = s.vault.notes.iter().find(|note| note.rel.as_str() == rel);
+    let title = note.map_or_else(|| rel.to_owned(), |note| note.title.clone());
+    let folder = note.map_or("", |note| note.folder());
+    let subtitle = if folder.is_empty() {
+        t(TextKey::CommonVaultRoot).to_owned()
+    } else {
+        folder.to_owned()
+    };
+    (title, subtitle)
+}
+
 fn palette_row(
     s: &State,
     k: &Kit,
@@ -5712,6 +6551,7 @@ fn palette_row(
     item: &PaletteItem,
     selected: bool,
     image_hits: &[muninn_core::AttachmentHit],
+    snippets: &HashMap<usize, String>,
 ) -> El {
     let (title, subtitle, hint, dot) = match item {
         PaletteItem::Recent(id) | PaletteItem::Note(id) => {
@@ -5721,11 +6561,11 @@ fn palette_row(
                 |n| n.title.clone(),
             );
             let folder = note.map(|n| n.folder()).unwrap_or_default();
-            let subtitle = if folder.is_empty() {
-                t(TextKey::CommonVaultRoot).to_owned()
-            } else {
-                folder.to_owned()
-            };
+            let subtitle = palette_note_subtitle(folder, snippets.get(id));
+            (title, subtitle, String::new(), k.c.text_accent)
+        }
+        PaletteItem::Template(rel) => {
+            let (title, subtitle) = palette_template_text(s, rel);
             (title, subtitle, String::new(), k.c.text_accent)
         }
         PaletteItem::Kanban(id) => {
@@ -6167,47 +7007,45 @@ fn help_trash(s: &State, k: &Kit) -> El {
         trash_summary(files, &trash_bytes(bytes))
     };
     let empty = files == 0;
+    let open_trash_button = trash_action_button(
+        s,
+        k,
+        "help-open-trash",
+        t(TextKey::PaletteActionOpenTrash),
+        true,
+        |s: &mut State| s.open_trash(),
+    );
+    let empty_trash_button = trash_action_button(
+        s,
+        k,
+        "help-empty-trash",
+        t(TextKey::TrashEmptyAction),
+        !empty,
+        |s: &mut State| {
+            if s.trash_size().0 > 0 {
+                open_trash_confirm(s);
+            } else {
+                let _ = s.empty_trash();
+            }
+        },
+    );
     help_card(s, k, "help-trash", t(TextKey::TrashTitle))
+        .child(
+            text(summary)
+                .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
+                .color(k.c.text_base)
+                .wrap()
+                .w_full()
+                .min_w(0.0),
+        )
         .child(
             row()
                 .w_full()
                 .min_w(0.0)
-                .gap(s.spaced(10.0))
-                .center_y()
-                .child(
-                    text(summary)
-                        .font(k.ty.ui_compact.lh(scaled_line(k, 18.0)))
-                        .color(k.c.text_base)
-                        .wrap()
-                        .grow(1.0)
-                        .min_w(0.0),
-                )
-                .child(
-                    pressable(k, "help-empty-trash".to_owned())
-                        .min_h(if s.touch_chrome() { 48.0 } else { 0.0 })
-                        .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
-                        .px(s.spaced(10.0))
-                        .py(s.spaced(5.0))
-                        .border(1.0, k.c.border_base)
-                        .role("button")
-                        .label(t(TextKey::TrashEmptyAction))
-                        .help(t(TextKey::TrashEmptyAction))
-                        .focusable(true)
-                        .focus_ring(2.0, 1.0, k.c.text_accent)
-                        .press_on_return()
-                        .child(
-                            text(t(TextKey::TrashEmptyAction))
-                                .font(k.ty.ui_compact)
-                                .color(if empty {
-                                    k.c.text_faint
-                                } else {
-                                    k.c.text_accent
-                                }),
-                        )
-                        .on_press(|s: &mut State| {
-                            s.empty_trash();
-                        }),
-                ),
+                .gap(s.spaced(8.0))
+                .flex_wrap()
+                .child(open_trash_button)
+                .child(empty_trash_button),
         )
         .child(
             text(t(TextKey::TrashExplainer))
@@ -6215,6 +7053,716 @@ fn help_trash(s: &State, k: &Kit) -> El {
                 .color(k.c.text_muted)
                 .wrap()
                 .w_full(),
+        )
+}
+
+/// The Trash browser modal: cached entries from `vault.list_trash()` with a
+/// per-item Restore button, Restore all, and the confirmed Empty trash action.
+fn trash_layer(s: &State, k: &Kit) -> El {
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
+    let margin = if s.compact() { 8.0 } else { 16.0 };
+    let available_h = (s.window_height.get() - safe[0] - bottom - margin * 2.0).max(0.0);
+    let touch = s.touch_chrome();
+    let (files, bytes) = s.trash_size();
+    let summary = if files == 0 {
+        trash_empty().to_owned()
+    } else {
+        trash_summary(files, &trash_bytes(bytes))
+    };
+    let close = if touch {
+        close_button_compact(k, "trash-close", |s: &mut State| s.close_trash())
+    } else {
+        close_button(k, "trash-close", |s: &mut State| s.close_trash())
+    };
+    let mut body = col()
+        .key("trash-body")
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(10.0))
+        .px(s.spaced(if touch { 14.0 } else { 18.0 }))
+        .pt(s.spaced(if touch { 12.0 } else { 14.0 }))
+        .pb(s.spaced(14.0))
+        .child(
+            text(t(TextKey::TrashSubtitle))
+                .key("trash-subtitle")
+                .font(caption(k))
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full()
+                .min_w(0.0),
+        );
+    if s.trash_entries.is_empty() {
+        body = body.child(
+            col()
+                .key("trash-empty-state")
+                .w_full()
+                .min_w(0.0)
+                .gap(s.spaced(4.0))
+                .padding(s.spaced(16.0))
+                .items_center()
+                .child(
+                    text(trash_empty())
+                        .key("trash-empty")
+                        .font(k.ty.ui_compact)
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(t(TextKey::TrashEmptyHint))
+                        .key("trash-empty-hint")
+                        .font(caption(k))
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .w_full()
+                        .min_w(0.0)
+                        .align(Align::Center),
+                ),
+        );
+    } else {
+        let mut list = col()
+            .key("trash-list")
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(4.0))
+            .role("list");
+        for (index, entry) in s.trash_entries.iter().enumerate() {
+            list = list.child(trash_row(s, k, index, entry));
+        }
+        body = body.child(list);
+    }
+    let restore_all = trash_action_button(
+        s,
+        k,
+        "trash-restore-all",
+        t(TextKey::TrashRestoreAll),
+        !s.trash_entries.is_empty(),
+        |s: &mut State| {
+            s.restore_all_trash();
+        },
+    );
+    let empty_trash = trash_action_button(
+        s,
+        k,
+        "trash-empty-action",
+        t(TextKey::TrashEmptyAction),
+        files > 0,
+        |s: &mut State| {
+            if s.trash_size().0 > 0 {
+                open_trash_confirm(s);
+            } else {
+                let _ = s.empty_trash();
+            }
+        },
+    );
+    let focus_return = if s.help {
+        "help-open-trash".to_owned()
+    } else if s.mode == Mode::Editor && s.selected.is_some() {
+        "editor".to_owned()
+    } else {
+        "topbar".to_owned()
+    };
+    let card = col()
+        .key("trash-panel")
+        .w_full()
+        .max_w(640.0)
+        .h(available_h)
+        .max_h(available_h)
+        .min_h(0.0)
+        .min_w(0.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .shadow(10.0, 32.0, k.alpha(k.c.black, 0.35))
+        .role("dialog")
+        .label(t(TextKey::TrashTitle))
+        .modal(true, |s: &mut State| s.close_trash())
+        .focus_return(focus_return)
+        .child(
+            row()
+                .key("trash-header")
+                .w_full()
+                .min_h(if touch { 64.0 } else { 58.0 })
+                .min_w(0.0)
+                .px(s.spaced(if touch { 14.0 } else { 18.0 }))
+                .gap(s.spaced(10.0))
+                .center_y()
+                .child(
+                    text(t(TextKey::TrashTitle))
+                        .key("trash-title")
+                        .font(TextStyle::new(16.0, 600.0).lh(22.0))
+                        .color(k.c.text_base)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(summary)
+                        .key("trash-summary")
+                        .font(caption(k))
+                        .color(k.c.text_faint)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(close),
+        )
+        .child(divider_h(k))
+        .child(
+            col()
+                .key("trash-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .min_w(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        )
+        .child(divider_h(k))
+        .child(
+            row()
+                .key("trash-actions")
+                .w_full()
+                .min_w(0.0)
+                .gap(s.spaced(8.0))
+                .px(s.spaced(if touch { 14.0 } else { 18.0 }))
+                .py(s.spaced(if touch { 10.0 } else { 12.0 }))
+                .flex_wrap()
+                .justify_end()
+                .child(restore_all)
+                .child(empty_trash),
+        );
+    el().key("trash-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(k.c.scrim)
+        .child(
+            col()
+                .key("trash-safe")
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .pl(safe[3] + margin)
+                .pr(safe[1] + margin)
+                .pt(safe[0] + margin)
+                .pb(bottom + margin)
+                .center()
+                .child(card),
+        )
+}
+
+fn trash_action_button(
+    s: &State,
+    k: &Kit,
+    key: &'static str,
+    label: &str,
+    enabled: bool,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    let touch = s.touch_chrome();
+    pressable(k, key.to_owned())
+        .min_h(if touch { 48.0 } else { 30.0 })
+        .min_w(if touch { 48.0 } else { 0.0 })
+        .px(s.spaced(if touch { 14.0 } else { 10.0 }))
+        .center_y()
+        .border(1.0, k.c.border_base)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui_compact)
+                .color(if enabled {
+                    k.c.text_accent
+                } else {
+                    k.c.text_faint
+                })
+                .wrap(),
+        )
+        .on_press(on_press)
+}
+
+/// The local version history modal: snapshots of the selected note, newest
+/// first, each with a Restore button, plus Refresh and Close.
+fn history_layer(s: &State, k: &Kit) -> El {
+    let Some(modal) = &s.history_browser else {
+        return el();
+    };
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
+    let margin = if s.compact() { 8.0 } else { 16.0 };
+    let available_h = (s.window_height.get() - safe[0] - bottom - margin * 2.0).max(0.0);
+    let touch = s.touch_chrome();
+    let locked = s
+        .vault
+        .notes
+        .iter()
+        .find(|note| note.rel.as_str() == modal.rel.as_str())
+        .is_some_and(|note| note.is_locked());
+    let close = if touch {
+        close_button_compact(k, "history-close", |s: &mut State| s.close_history())
+    } else {
+        close_button(k, "history-close", |s: &mut State| s.close_history())
+    };
+    let mut body = col()
+        .key("history-body")
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(10.0))
+        .px(s.spaced(if touch { 14.0 } else { 18.0 }))
+        .pt(s.spaced(if touch { 12.0 } else { 14.0 }))
+        .pb(s.spaced(14.0))
+        .child(
+            text(t(TextKey::HistorySubtitle))
+                .key("history-subtitle")
+                .font(caption(k))
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full()
+                .min_w(0.0),
+        );
+    if locked {
+        body = body.child(
+            text(t(TextKey::HistoryLockedHint))
+                .key("history-locked-hint")
+                .font(caption(k))
+                .color(k.c.warning.fg)
+                .wrap()
+                .w_full()
+                .min_w(0.0),
+        );
+    }
+    if modal.versions.is_empty() {
+        body = body.child(
+            col()
+                .key("history-empty-state")
+                .w_full()
+                .min_w(0.0)
+                .gap(s.spaced(4.0))
+                .padding(s.spaced(16.0))
+                .items_center()
+                .child(
+                    text(t(TextKey::HistoryEmpty))
+                        .key("history-empty")
+                        .font(k.ty.ui_compact)
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(t(TextKey::HistoryEmptyHint))
+                        .key("history-empty-hint")
+                        .font(caption(k))
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .w_full()
+                        .min_w(0.0)
+                        .align(Align::Center),
+                ),
+        );
+    } else {
+        let mut list = col()
+            .key("history-list")
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(4.0))
+            .role("list");
+        for (index, version) in modal.versions.iter().enumerate() {
+            list = list.child(history_row(s, k, index, version));
+        }
+        body = body.child(list);
+    }
+    let refresh = history_action_button(s, k, "history-refresh", t(TextKey::HistoryRefresh), |s| {
+        s.refresh_history();
+    });
+    let focus_return = if s.mode == Mode::Editor && s.selected.is_some() {
+        "editor".to_owned()
+    } else {
+        "topbar".to_owned()
+    };
+    let card = col()
+        .key("history-panel")
+        .w_full()
+        .max_w(640.0)
+        .h(available_h)
+        .max_h(available_h)
+        .min_h(0.0)
+        .min_w(0.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .shadow(10.0, 32.0, k.alpha(k.c.black, 0.35))
+        .role("dialog")
+        .label(t(TextKey::HistoryTitle))
+        .modal(true, |s: &mut State| s.close_history())
+        .focus_return(focus_return)
+        .child(
+            row()
+                .key("history-header")
+                .w_full()
+                .min_h(if touch { 64.0 } else { 58.0 })
+                .min_w(0.0)
+                .px(s.spaced(if touch { 14.0 } else { 18.0 }))
+                .gap(s.spaced(10.0))
+                .center_y()
+                .child(
+                    text(t(TextKey::HistoryTitle))
+                        .key("history-title")
+                        .font(TextStyle::new(16.0, 600.0).lh(22.0))
+                        .color(k.c.text_base)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(modal.rel.clone())
+                        .key("history-rel")
+                        .font(caption(k))
+                        .color(k.c.text_faint)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(close),
+        )
+        .child(divider_h(k))
+        .child(
+            col()
+                .key("history-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .min_w(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        )
+        .child(divider_h(k))
+        .child(
+            row()
+                .key("history-actions")
+                .w_full()
+                .min_w(0.0)
+                .gap(s.spaced(8.0))
+                .px(s.spaced(if touch { 14.0 } else { 18.0 }))
+                .py(s.spaced(if touch { 10.0 } else { 12.0 }))
+                .flex_wrap()
+                .justify_end()
+                .child(refresh),
+        );
+    el().key("history-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(k.c.scrim)
+        .child(
+            col()
+                .key("history-safe")
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .pl(safe[3] + margin)
+                .pr(safe[1] + margin)
+                .pt(safe[0] + margin)
+                .pb(bottom + margin)
+                .center()
+                .child(card),
+        )
+}
+
+fn history_row(s: &State, k: &Kit, index: usize, version: &muninn_core::HistoryVersion) -> El {
+    let touch = s.touch_chrome();
+    let size = trash_bytes(version.size);
+    let meta = match trash_deleted_at(version.saved_at) {
+        Some(stamp) => format!("{stamp} · {size}"),
+        None => size,
+    };
+    let restore_label = format!("{}: {}", t(TextKey::HistoryRestore), meta);
+    row()
+        .key(format!("history-entry-{index}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(10.0))
+        .items_start()
+        .py(s.spaced(8.0))
+        .role("listitem")
+        .child(
+            col().grow(1.0).min_w(0.0).gap(s.spaced(2.0)).child(
+                text(meta)
+                    .key(format!("history-entry-{index}-meta"))
+                    .font(caption(k))
+                    .color(k.c.text_faint)
+                    .wrap()
+                    .min_w(0.0),
+            ),
+        )
+        .child(
+            pressable(k, format!("history-restore-{index}"))
+                .min_h(if touch { 48.0 } else { 30.0 })
+                .min_w(if touch { 48.0 } else { 0.0 })
+                .px(s.spaced(if touch { 12.0 } else { 10.0 }))
+                .center_y()
+                .border(1.0, k.c.border_muted)
+                .role("button")
+                .label(restore_label.clone())
+                .help(restore_label)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.text_accent)
+                .press_on_return()
+                .child(
+                    text(t(TextKey::HistoryRestore))
+                        .font(k.ty.ui_compact)
+                        .color(k.c.text_accent),
+                )
+                .on_press(move |s: &mut State| {
+                    s.restore_history_version(index);
+                }),
+        )
+}
+
+fn history_action_button(
+    s: &State,
+    k: &Kit,
+    key: &'static str,
+    label: &str,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    let touch = s.touch_chrome();
+    pressable(k, key.to_owned())
+        .min_h(if touch { 48.0 } else { 30.0 })
+        .min_w(if touch { 48.0 } else { 0.0 })
+        .px(s.spaced(if touch { 14.0 } else { 10.0 }))
+        .center_y()
+        .border(1.0, k.c.border_base)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
+        .child(
+            text(label.to_owned())
+                .font(k.ty.ui_compact)
+                .color(k.c.text_accent)
+                .wrap(),
+        )
+        .on_press(on_press)
+}
+
+fn trash_row(s: &State, k: &Kit, index: usize, entry: &muninn_core::TrashEntry) -> El {
+    let touch = s.touch_chrome();
+    let title = trash_entry_title(&entry.original);
+    let path = entry.original.clone();
+    let size = trash_bytes(entry.size_bytes);
+    let meta = match trash_deleted_at(entry.deleted_at) {
+        Some(deleted) => format!("{} {} · {}", t(TextKey::TrashDeletedLabel), deleted, size),
+        None => size,
+    };
+    let restore_label = format!("{}: {}", t(TextKey::TrashRestore), path);
+    let rel = entry.rel.clone();
+    row()
+        .key(format!("trash-entry-{index}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(10.0))
+        .items_start()
+        .py(s.spaced(8.0))
+        .role("listitem")
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(s.spaced(2.0))
+                .child(
+                    text(title)
+                        .key(format!("trash-entry-{index}-title"))
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .min_w(0.0),
+                )
+                .child(
+                    text(path)
+                        .key(format!("trash-entry-{index}-path"))
+                        .font(caption(k))
+                        .color(k.c.text_muted)
+                        .wrap_anywhere()
+                        .min_w(0.0),
+                )
+                .child(
+                    text(meta)
+                        .key(format!("trash-entry-{index}-meta"))
+                        .font(caption(k))
+                        .color(k.c.text_faint)
+                        .wrap()
+                        .min_w(0.0),
+                ),
+        )
+        .child(
+            pressable(k, format!("trash-restore-{index}"))
+                .min_h(if touch { 48.0 } else { 30.0 })
+                .min_w(if touch { 48.0 } else { 0.0 })
+                .px(s.spaced(if touch { 12.0 } else { 10.0 }))
+                .center_y()
+                .border(1.0, k.c.border_muted)
+                .role("button")
+                .label(restore_label.clone())
+                .help(restore_label)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.text_accent)
+                .press_on_return()
+                .child(
+                    text(t(TextKey::TrashRestore))
+                        .font(k.ty.ui_compact)
+                        .color(k.c.text_accent),
+                )
+                .on_press(move |s: &mut State| {
+                    s.restore_trash_entry(&rel);
+                }),
+        )
+}
+
+fn trash_entry_title(original: &str) -> String {
+    std::path::Path::new(original)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(original)
+        .to_owned()
+}
+
+/// A deleted timestamp formatted in UTC, or `None` when it is not usable.
+fn trash_deleted_at(secs: u64) -> Option<String> {
+    if secs == 0 {
+        return None;
+    }
+    let date = muninn_core::CivilDate::from_days_since_epoch((secs / 86_400) as i64);
+    let time = secs % 86_400;
+    Some(format!(
+        "{}-{:02}-{:02} {:02}:{:02} UTC",
+        date.year(),
+        date.month(),
+        date.day(),
+        time / 3_600,
+        (time % 3_600) / 60
+    ))
+}
+
+/// Confirmation before Empty trash permanently removes the vault-local
+/// trash. Cancel is the default focus; the dialog names the count and size
+/// being deleted and Escape or a press outside cancels.
+fn trash_confirm_layer(s: &State, k: &Kit) -> El {
+    let (files, bytes) = s.trash_size();
+    let summary = trash_summary(files, &trash_bytes(bytes));
+    let title = t(TextKey::TrashEmptyAction);
+    let warning = t(TextKey::TrashEmptyConfirm);
+    let cancel_label = t(TextKey::Cancel).to_owned();
+    let confirm_label = t(TextKey::TrashEmptyAction).to_owned();
+    let touch = s.touch_chrome();
+    let action_h = if touch { 48.0 } else { 30.0 };
+    let cancel = pressable(k, "trash-confirm-cancel".to_owned())
+        .min_h(action_h)
+        .px(s.spaced(if touch { 14.0 } else { 10.0 }))
+        .py(s.spaced(if touch { 8.0 } else { 5.0 }))
+        .center_y()
+        .border(1.0, k.c.border_muted)
+        .role("button")
+        .label(cancel_label.clone())
+        .help(cancel_label.clone())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .press_on_return()
+        .autofocus()
+        .child(
+            text(cancel_label)
+                .font(k.ty.ui_compact)
+                .color(k.c.text_base),
+        )
+        .on_press(|_s: &mut State| close_trash_confirm());
+    let confirm = pressable(k, "trash-confirm-yes".to_owned())
+        .min_h(action_h)
+        .px(s.spaced(if touch { 14.0 } else { 10.0 }))
+        .py(s.spaced(if touch { 8.0 } else { 5.0 }))
+        .center_y()
+        .fill(k.c.danger.fg)
+        .border(1.0, k.c.danger.fg)
+        .role("button")
+        .label(confirm_label.clone())
+        .help(confirm_label.clone())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
+        .child(
+            text(confirm_label)
+                .font(k.ty.ui_compact)
+                .color(Color::WHITE),
+        )
+        .on_press(|s: &mut State| {
+            close_trash_confirm();
+            let _ = s.empty_trash();
+        });
+    let card = col()
+        .key("trash-confirm")
+        .w_full()
+        .max_w(440.0)
+        .min_w(0.0)
+        .gap(s.spaced(10.0))
+        .padding(s.spaced(22.0))
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .shadow(10.0, 32.0, k.alpha(k.c.black, 0.35))
+        .role("alertdialog")
+        .label(title)
+        .modal(true, |_s: &mut State| close_trash_confirm())
+        .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(
+            text(summary)
+                .key("trash-confirm-summary")
+                .font(caption(k))
+                .color(k.c.text_base)
+                .wrap()
+                .w_full(),
+        )
+        .child(
+            text(warning)
+                .key("trash-confirm-warning")
+                .font(caption(k))
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full(),
+        )
+        .child(
+            row()
+                .key("trash-confirm-actions")
+                .w_full()
+                .min_w(0.0)
+                .gap(s.spaced(8.0))
+                .justify_end()
+                .child(cancel)
+                .child(confirm),
+        );
+    let safe = s.safe_area.get();
+    let bottom = s.keyboard_inset.get().max(safe[2]);
+    el().key("trash-confirm-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(k.c.scrim)
+        .child(
+            col()
+                .key("trash-confirm-safe")
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .pl(safe[3])
+                .pr(safe[1])
+                .pt(safe[0])
+                .pb(bottom)
+                .center()
+                .child(card),
         )
 }
 
@@ -7534,6 +9082,36 @@ fn find_bar(s: &State, k: &Kit) -> El {
         )
 }
 
+/// Editor field key handling: completion first, then Tab indent / Shift+Tab
+/// outdent, then shell shortcuts and the unclaimed Escape blur.
+fn editor_input_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // EDT-03: the completion claims Up/Down/Enter/Tab/Escape (and, in the
+    // Cmd+P picker, the typed filter) before the field.
+    if s.complete_key(e) {
+        return true;
+    }
+    // EDT-05: Tab indents instead of moving focus out of the note;
+    // Shift+Tab outdents the caret's line by one level.
+    if e.key == Key::Tab && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt {
+        if e.mods.shift {
+            s.editor_shift_tab();
+        } else {
+            s.editor_tab();
+        }
+        return true;
+    }
+    // Let menus/prompts/graph shortcuts claim Escape first; an unclaimed
+    // Escape blurs in the same event (EDT-06) so the typing gate cannot
+    // leave F2/Delete disabled until the next frame.
+    let handled = crate::shortcut(s, e, tx);
+    if e.key == Key::Escape && !handled {
+        s.blur_text();
+        tx.blur();
+        return true;
+    }
+    handled
+}
+
 fn editor(s: &State, k: &Kit) -> El {
     if s.selected.is_none() {
         return no_note(k);
@@ -7552,29 +9130,7 @@ fn editor(s: &State, k: &Kit) -> El {
         .on_input_paste(|s: &mut State, content, _| s.editor_paste(content))
         // EDT-05: Enter closes `[[`, continues lists, or inserts a newline.
         .on_submit(|s: &mut State, _| s.editor_enter())
-        .on_input_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-            // EDT-03: the completion claims Up/Down/Enter/Tab/Escape (and,
-            // in the Cmd+P picker, the typed filter) before the field.
-            if s.complete_key(e) {
-                return true;
-            }
-            // EDT-05: Tab indents instead of moving focus out of the note.
-            if e.key == Key::Tab && !e.mods.shift && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt {
-                s.editor_tab();
-                return true;
-            }
-            // Let menus/prompts/graph shortcuts claim Escape first; an
-            // unclaimed Escape blurs in the same event (EDT-06) so the
-            // typing gate cannot leave F2/Delete disabled until the next
-            // frame. Mirrors the search field's handler above.
-            let handled = crate::shortcut(s, e, tx);
-            if e.key == Key::Escape && !handled {
-                s.blur_text();
-                tx.blur();
-                return true;
-            }
-            handled
-        });
+        .on_input_key(editor_input_key);
     // #112: Focus mode dims every paragraph but the caret's. Rune's
     // `text_input` has no inactive-line style, but `spans` paints byte ranges
     // over the field without touching the buffer, so each other block gets a
@@ -7843,7 +9399,7 @@ enum PropertyValue {
 /// Original frontmatter lines between the `---` delimiters, without the
 /// delimiters. Mirrors `Frontmatter::parse`'s boundary rules so a thematic
 /// break (`---` with no `key: value` line) stays ordinary body text.
-fn raw_frontmatter_lines(source: &str) -> Option<Vec<&str>> {
+pub(crate) fn raw_frontmatter_lines(source: &str) -> Option<Vec<&str>> {
     let start = if source.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
@@ -8192,31 +9748,26 @@ fn property_row(s: &State, k: &Kit, id: usize, index: usize, property: &Property
         .child(property_value(s, k, id, index, property))
 }
 
-/// #561: a compact, read-only Properties section above the Markdown body,
-/// built from the original parsed frontmatter. Never writes the note.
-fn properties_block(s: &State, front: &Frontmatter, id: usize, k: &Kit) -> El {
-    let visibility = s.properties_visibility();
-    if visibility == PropertiesVisibility::Hidden {
-        return el();
-    }
-    let raw_lines = match raw_frontmatter_lines(&s.editor.text) {
-        Some(lines) => lines,
-        None => return el(),
-    };
-    let rows = property_rows(&s.editor.text, front);
-    if rows.is_empty() && raw_lines.is_empty() {
-        return el();
-    }
-    let collapsed = s.properties_collapsed;
+/// The Read Properties header's Edit button; opens the flat Properties modal.
+fn properties_edit_button(s: &State, k: &Kit) -> El {
+    Button::new(t(TextKey::PropertiesEditButton))
+        .variant(ButtonVariant::Ghost)
+        .on_press(|s: &mut State| {
+            s.open_properties_edit();
+        })
+        .build(k)
+        .key("properties-edit-button")
+        .h(if s.touch_chrome() { 48.0 } else { 28.0 })
+        .min_w(if s.touch_chrome() { 48.0 } else { 0.0 })
+}
+
+/// The collapsible Properties header row: disclosure toggle plus Edit button.
+fn properties_header(s: &State, k: &Kit, collapsed: bool, title: &str, count: usize) -> El {
     let chevron = if collapsed { "▸" } else { "▾" };
-    let title = if visibility == PropertiesVisibility::RawSource {
-        t(TextKey::PreviewPropertiesRawTitle)
-    } else {
-        t(TextKey::PreviewPropertiesTitle)
-    };
-    let header = row()
+    let toggle = row()
         .key("properties-header")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .gap(s.spaced(8.0))
         .center_y()
         .cursor(Cursor::Pointer)
@@ -8239,18 +9790,49 @@ fn properties_block(s: &State, front: &Frontmatter, id: usize, k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
         .child(
-            text(
-                if visibility == PropertiesVisibility::RawSource {
-                    raw_lines.len()
-                } else {
-                    rows.len()
-                }
-                .to_string(),
-            )
-            .key("properties-count")
-            .font(caption(k))
-            .color(k.c.text_faint),
+            text(count.to_string())
+                .key("properties-count")
+                .font(caption(k))
+                .color(k.c.text_faint),
         );
+    row()
+        .key("properties-header-row")
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(8.0))
+        .center_y()
+        .child(toggle)
+        .child(properties_edit_button(s, k))
+}
+
+/// #561: a compact Properties section above the Markdown body, built from
+/// the original parsed frontmatter. Values stay display-only here; the Edit
+/// button opens the modal that splices explicit flat edits.
+fn properties_block(s: &State, front: &Frontmatter, id: usize, k: &Kit) -> El {
+    let visibility = s.properties_visibility();
+    if visibility == PropertiesVisibility::Hidden {
+        return el();
+    }
+    let raw_lines = match raw_frontmatter_lines(&s.editor.text) {
+        Some(lines) => lines,
+        None => return el(),
+    };
+    let rows = property_rows(&s.editor.text, front);
+    if rows.is_empty() && raw_lines.is_empty() {
+        return el();
+    }
+    let collapsed = s.properties_collapsed;
+    let title = if visibility == PropertiesVisibility::RawSource {
+        t(TextKey::PreviewPropertiesRawTitle)
+    } else {
+        t(TextKey::PreviewPropertiesTitle)
+    };
+    let count = if visibility == PropertiesVisibility::RawSource {
+        raw_lines.len()
+    } else {
+        rows.len()
+    };
+    let header = properties_header(s, k, collapsed, title, count);
     let mut section = col()
         .key("properties")
         .w_full()
@@ -8849,7 +10431,10 @@ fn status_meta(s: &State, k: &Kit) -> El {
         .selected
         .and_then(|id| s.vault.notes.get(id))
         .map_or(0, |n| n.backlinks.len());
-    text(status_counts(s.words(), count, back))
+    let words = s.words();
+    let reading = format!("{} {}", s.reading_minutes(), t(TextKey::StatusReadingTime));
+    text(status_counts(words, count, back))
+        .help(reading)
         .font(caption(k))
         .color(k.c.text_faint)
         .truncate()
@@ -8899,6 +10484,56 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
     if note.backlinks.is_empty() {
         backlinks = backlinks.child(empty(k, t(TextKey::PreviewNoBacklinks)));
     }
+    let mut scroll = col()
+        .key("rail-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(s.spaced(11.0))
+        .py(s.spaced(12.0))
+        .gap(s.spaced(18.0))
+        .focus_group()
+        .role("list")
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    if !headings(&s.editor.text).is_empty() {
+        scroll = scroll.child(outline_section(s, k));
+    }
+    scroll = scroll
+        .child(section(
+            s,
+            k,
+            t(TextKey::PreviewOutgoing),
+            note.links.len(),
+            outgoing,
+        ))
+        .child(section(
+            s,
+            k,
+            t(TextKey::PreviewBacklinks),
+            note.backlinks.len(),
+            backlinks,
+        ))
+        .child(
+            col()
+                .gap(s.spaced(7.0))
+                .child(section(
+                    s,
+                    k,
+                    t(TextKey::PreviewGraph),
+                    0,
+                    col()
+                        .w_full()
+                        .gap(s.spaced(6.0))
+                        .child(local_graph_button(s, k)),
+                ))
+                .child(
+                    text(t(TextKey::PreviewGraphHint))
+                        .font(caption(k))
+                        .color(k.c.text_faint),
+                ),
+        );
     col()
         .key("rail")
         .w(width)
@@ -8918,54 +10553,110 @@ fn rail(s: &State, k: &Kit, width: f32) -> El {
                 .child(spacer()),
         )
         .child(divider_h(k))
+        .child(scroll)
+}
+
+/// Heading nesting level for an offset returned by `muninn_core::headings`.
+fn outline_heading_level(source: &str, offset: usize) -> usize {
+    let line = source.get(offset..).unwrap_or("");
+    let hashes = line.bytes().take_while(|&byte| byte == b'#').count();
+    hashes.clamp(1, 6)
+}
+
+/// The collapsible Outline section in the links rail: every ATX heading
+/// outside frontmatter and fences, in document order. Clicking a row uses
+/// [`State::jump_to_heading`] (the deep-link path). Hidden with no headings.
+fn outline_section(s: &State, k: &Kit) -> El {
+    let entries = headings(&s.editor.text);
+    if entries.is_empty() {
+        return el();
+    }
+    let collapsed = s.outline_collapsed;
+    let chevron = if collapsed { "▸" } else { "▾" };
+    let header = row()
+        .key("outline-header")
+        .w_full()
+        .min_h(if s.touch_chrome() { 48.0 } else { 28.0 })
+        .px(s.spaced(4.0))
+        .gap(s.spaced(7.0))
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .hover(k.c.hover)
+        .role("button")
+        .expanded(!collapsed)
+        .label(t(TextKey::PreviewOutlineToggle))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.text_accent)
+        .press_on_return()
+        .on_press(|s: &mut State| s.toggle_outline_collapsed())
         .child(
-            col()
-                .key("rail-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .px(s.spaced(11.0))
-                .py(s.spaced(12.0))
-                .gap(s.spaced(18.0))
-                .focus_group()
-                .role("list")
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(section(
-                    s,
-                    k,
-                    t(TextKey::PreviewOutgoing),
-                    note.links.len(),
-                    outgoing,
-                ))
-                .child(section(
-                    s,
-                    k,
-                    t(TextKey::PreviewBacklinks),
-                    note.backlinks.len(),
-                    backlinks,
-                ))
-                .child(
-                    col()
-                        .gap(s.spaced(7.0))
-                        .child(section(
-                            s,
-                            k,
-                            t(TextKey::PreviewGraph),
-                            0,
-                            col()
-                                .w_full()
-                                .gap(s.spaced(6.0))
-                                .child(local_graph_button(s, k)),
-                        ))
-                        .child(
-                            text(t(TextKey::PreviewGraphHint))
-                                .font(caption(k))
-                                .color(k.c.text_faint),
-                        ),
-                ),
+            text(chevron)
+                .font(TextStyle::new(10.0, 600.0))
+                .color(k.c.text_faint),
         )
+        .child(
+            text(t(TextKey::PreviewOutline))
+                .font(TextStyle::new(10.0, 650.0).tracking(0.9))
+                .color(k.c.text_muted),
+        )
+        .child(spacer())
+        .child(
+            text(entries.len().to_string())
+                .font(caption(k))
+                .color(k.c.text_faint),
+        );
+    let mut body = col()
+        .key("outline-list")
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(2.0))
+        .role("list");
+    if !collapsed {
+        for (index, (offset, heading)) in entries.iter().enumerate() {
+            let level = outline_heading_level(&s.editor.text, *offset);
+            let indent = s.spaced(8.0 + (level.saturating_sub(1) as f32) * 10.0);
+            let jump = heading.clone();
+            let jump_offset = *offset;
+            body = body.child(
+                row()
+                    .key(format!("outline-link-{index}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .min_h(if s.touch_chrome() { 48.0 } else { 30.0 })
+                    .pl(indent)
+                    .pr(s.spaced(8.0))
+                    .py(s.spaced(4.0))
+                    .gap(s.spaced(6.0))
+                    .radius(6.0)
+                    .center_y()
+                    .hover(k.c.hover)
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label(heading.clone())
+                    .focusable(true)
+                    .tab_index(1)
+                    .focus_ring(2.0, 1.0, k.c.text_accent)
+                    .press_on_return()
+                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        s.jump_to_outline_heading(jump_offset, &jump, tx);
+                    })
+                    .child(
+                        text(heading.clone())
+                            .key(format!("outline-text-{index}"))
+                            .font(k.ty.ui_compact)
+                            .color(k.c.text_base)
+                            .truncate(),
+                    ),
+            );
+        }
+    }
+    col()
+        .key("outline-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(s.spaced(5.0))
+        .child(header)
+        .child(body)
 }
 
 /// Phone fallback for the Links rail: a bottom sheet over the note, with the
@@ -9130,14 +10821,31 @@ mod help_layout_tests {
     #[test]
     fn shortcut_labels_keep_every_chord_and_context() {
         let search = shortcut_label("⌘K / Ctrl+K");
-        assert_eq!(
-            search.chords,
-            vec![
-                vec!["⌘".to_owned(), "K".to_owned()],
-                vec!["Ctrl".to_owned(), "K".to_owned()]
-            ]
-        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                search.chords,
+                vec![
+                    vec!["⌘".to_owned(), "K".to_owned()],
+                    vec!["Ctrl".to_owned(), "K".to_owned()]
+                ]
+            );
+        } else {
+            assert_eq!(
+                search.chords,
+                vec![vec!["Ctrl".to_owned(), "K".to_owned()]],
+                "off macOS the glyph and Ctrl variants collapse to one Ctrl chord"
+            );
+        }
         assert!(search.note.is_none());
+        let focus = shortcut_label("⌘+⇧+F / Ctrl+Shift+F");
+        if cfg!(target_os = "macos") {
+            assert_eq!(focus.chords.len(), 2);
+        } else {
+            assert_eq!(
+                focus.chords,
+                vec![vec!["Ctrl".to_owned(), "Shift".to_owned(), "F".to_owned()]]
+            );
+        }
 
         let noted = shortcut_label("↑ / ↓ (search)");
         assert_eq!(noted.note.as_deref(), Some("search"));
@@ -9169,7 +10877,11 @@ mod help_layout_tests {
         );
         assert_eq!(
             shortcut_label("⌘?").chords,
-            vec![vec!["⌘".to_owned(), "?".to_owned()]]
+            if cfg!(target_os = "macos") {
+                vec![vec!["⌘".to_owned(), "?".to_owned()]]
+            } else {
+                vec![vec!["Ctrl".to_owned(), "?".to_owned()]]
+            }
         );
     }
 

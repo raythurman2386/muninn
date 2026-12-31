@@ -946,6 +946,43 @@ impl VaultStore for SafStore {
         }
     }
 
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let rel = self.rel_of(path)?;
+        if rel.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "the SAF vault root is a folder",
+            ));
+        }
+        // Refuse anything that already names the path before asking the
+        // provider to create a document: unlike `write_atomic`, an exclusive
+        // create must never overwrite an existing file (or shadow a folder).
+        match self.resolve(&rel) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} already exists", path.display()),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let (parent, name) = Self::split(&rel)?;
+        let parent_id = self.resolve(parent)?;
+        self.require_flag(&parent_id, FLAG_DIR_SUPPORTS_CREATE, "create")?;
+        // The provider names the document at creation; a provider that
+        // enforces unique names fails AlreadyExists here too. A new document
+        // is removed if its bytes cannot be written, so no empty orphan leaks.
+        let entry = self.backend.create(&parent_id, name, false)?;
+        self.accept_created(parent, name, &entry)?;
+        if let Err(error) = self.backend.write(&entry.id, bytes) {
+            let _ = self.backend.delete(&entry.id);
+            self.forget(&rel, &entry.id);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let from_rel = self.rel_of(from)?;
         let to_rel = self.rel_of(to)?;
@@ -1329,6 +1366,8 @@ mod tests {
         create_override: Mutex<Option<SafEntry>>,
         /// Make rename fail with PermissionDenied (test-only).
         rename_denied: AtomicBool,
+        /// Make write fail with PermissionDenied (test-only).
+        write_denied: AtomicBool,
         renames: AtomicUsize,
         deletes: AtomicUsize,
     }
@@ -1471,6 +1510,12 @@ mod tests {
         }
 
         fn write(&self, id: &str, bytes: &[u8]) -> io::Result<()> {
+            if self.write_denied.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("document {id} cannot be written"),
+                ));
+            }
             let stamp = self.stamp();
             let mut inner = self.inner.lock().unwrap();
             let doc = inner.documents.get_mut(id).ok_or_else(|| {
@@ -1608,6 +1653,45 @@ mod tests {
             "content://com.android.externalstorage.documents/tree/primary%3AMuninn",
         ));
         (store, tree)
+    }
+
+    #[test]
+    fn create_new_is_exclusive_and_removes_a_document_it_could_not_fill() {
+        let (store, tree) = fake_store();
+        let path = store.root().join("New.md");
+        store.create_new(&path, b"first").expect("fresh create");
+        assert_eq!(store.read_to_string(&path).expect("read"), "first");
+        let error = store
+            .create_new(&path, b"second")
+            .expect_err("an existing document is never overwritten");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(store.read_to_string(&path).expect("read"), "first");
+
+        let folder = store.root().join("Folder");
+        store.create_dir(&folder).expect("folder");
+        let error = store
+            .create_new(&folder, b"x")
+            .expect_err("a folder already names the path");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+
+        tree.write_denied.store(true, Ordering::SeqCst);
+        let failed = store.root().join("Failed.md");
+        let error = store
+            .create_new(&failed, b"never written")
+            .expect_err("write refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        tree.write_denied.store(false, Ordering::SeqCst);
+        let names: Vec<String> = store
+            .read_dir(store.root())
+            .expect("listing")
+            .into_iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["Folder", "New.md"],
+            "a failed create left no partial document behind"
+        );
     }
 
     #[test]

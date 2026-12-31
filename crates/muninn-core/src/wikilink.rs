@@ -15,16 +15,21 @@ pub struct WikiLink {
     pub target: String,
     pub heading: Option<String>,
     pub alias: Option<String>,
+    /// True when the alias separator was written `\|` (the Markdown-table
+    /// escape). Rewriters keep that spelling so a link inside a table stays in
+    /// its cell instead of being split into two columns.
+    pub alias_escaped: bool,
 }
 
 impl WikiLink {
     fn parse(inner: &str, start: usize, end: usize) -> Option<WikiLink> {
-        let (left, alias) = match inner.split_once('|') {
-            Some((left, alias)) => (
+        let (left, alias, alias_escaped) = match split_alias(inner) {
+            Some((left, alias, escaped)) => (
                 left,
                 Some(alias.trim().to_owned()).filter(|s| !s.is_empty()),
+                escaped,
             ),
-            None => (inner, None),
+            None => (inner, None, false),
         };
         let (target, heading) = match left.split_once('#') {
             Some((target, heading)) => (
@@ -40,13 +45,22 @@ impl WikiLink {
         if target.is_empty() && heading.is_none() {
             return None;
         }
+        let alias_present = alias.is_some();
         Some(WikiLink {
             start,
             end,
             target,
             heading,
             alias,
+            alias_escaped: alias_escaped && alias_present,
         })
+    }
+
+    /// The alias separator as the author wrote it: `\|` for a table-escaped
+    /// alias, otherwise `|`.
+    #[must_use]
+    pub fn alias_separator(&self) -> &'static str {
+        if self.alias_escaped { "\\|" } else { "|" }
     }
 
     /// The text a link shows when it has no alias.
@@ -62,6 +76,19 @@ impl WikiLink {
                 .unwrap_or_else(|| muninn_i18n::t(muninn_i18n::Key::LinkThisNote).to_owned());
         }
         self.target.clone()
+    }
+}
+
+/// Split `[[...]]`'s inner text at the alias pipe. A pipe escaped as `\|`
+/// (how a wikilink alias survives a Markdown table cell) is also a separator;
+/// the escape is removed from the target and reported so a rewrite can keep it.
+fn split_alias(inner: &str) -> Option<(&str, &str, bool)> {
+    let (left, alias) = inner.split_once('|')?;
+    let trailing = left.bytes().rev().take_while(|&b| b == b'\\').count();
+    if trailing % 2 == 1 {
+        Some((&left[..left.len() - 1], alias, true))
+    } else {
+        Some((left, alias, false))
     }
 }
 
@@ -137,20 +164,60 @@ pub fn unclosed_link(source: &str, caret: usize) -> Option<(usize, String)> {
     Some((line_start + start, query.to_owned()))
 }
 
-/// Offset of the first line whose ATX heading (`#`, `##`, …) matches `heading`
-/// case-insensitively, outside fenced code blocks. Used by heading deep links:
-/// the offset is where the Read view scrolls to and where the Write view puts
-/// the caret. `None` means the note has no such heading.
+/// Offset of the heading a fragment names, outside fences and frontmatter.
+///
+/// The comparison is Unicode case-insensitive (so `café` matches `CAFÉ`),
+/// and a nested path like `H1#H2` resolves against the heading hierarchy:
+/// each part must match one heading on the ancestor chain ending at the
+/// deepest matched heading, which is the offset returned. A single part keeps
+/// the original "first heading with this text" behaviour. `None` means the
+/// note has no such heading.
 #[must_use]
 pub fn heading_offset(source: &str, heading: &str) -> Option<usize> {
     let target = heading.trim().trim_start_matches('#').trim();
     if target.is_empty() {
         return None;
     }
-    headings(source)
-        .into_iter()
-        .find(|(_, text)| text.eq_ignore_ascii_case(target))
-        .map(|(offset, _)| offset)
+    let entries = heading_lines(source);
+    // A fragment without a hierarchy path keeps matching a heading whose
+    // literal text is the whole fragment (including titles like `C#`).
+    let whole = target.to_lowercase();
+    if let Some((offset, _, _)) = entries
+        .iter()
+        .find(|(_, _, text)| text.to_lowercase() == whole)
+    {
+        return Some(*offset);
+    }
+    let parts: Vec<String> = target
+        .split('#')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut path: Vec<(u8, String)> = Vec::new();
+    for (offset, level, text) in entries {
+        // Keep only the ancestors of this heading: headings at the same or a
+        // deeper level start a sibling subtree, not a child.
+        while path.last().is_some_and(|(ancestor, _)| *ancestor >= level) {
+            path.pop();
+        }
+        path.push((level, text.to_lowercase()));
+        if path.len() < parts.len() {
+            continue;
+        }
+        let start = path.len() - parts.len();
+        if parts
+            .iter()
+            .zip(&path[start..])
+            .all(|(want, (_, have))| want == have)
+        {
+            return Some(offset);
+        }
+    }
+    None
 }
 
 /// Where a `[[note#fragment]]` link lands.
@@ -256,6 +323,15 @@ fn trailing_block_id(trimmed: &str) -> Option<String> {
 /// its leading hashes and any closing hashes removed; it is not case-folded.
 #[must_use]
 pub fn headings(source: &str) -> Vec<(usize, String)> {
+    heading_lines(source)
+        .into_iter()
+        .map(|(offset, _, text)| (offset, text))
+        .collect()
+}
+
+/// ATX headings with their level, in document order, outside fences and
+/// frontmatter. Shared by [`headings`] and hierarchical heading resolution.
+fn heading_lines(source: &str) -> Vec<(usize, u8, String)> {
     let body_start = Frontmatter::parse(source).body_start();
     let body = source.get(body_start..).unwrap_or_default();
     let mut out = Vec::new();
@@ -271,9 +347,9 @@ pub fn headings(source: &str) -> Vec<(usize, String)> {
         fence_step(&mut fence, line);
         if before.is_none()
             && fence.is_none()
-            && let Some(text) = atx_heading(line)
+            && let Some((level, text)) = atx_heading(line)
         {
-            out.push((offset, text.to_owned()));
+            out.push((offset, level, text.to_owned()));
         }
         offset += raw.len();
     }
@@ -295,8 +371,9 @@ fn fence_step(fence: &mut Option<(u8, usize)>, line: &str) {
     }
 }
 
-/// The heading text of an ATX line (`## Title ##` → `Title`), or `None`.
-fn atx_heading(line: &str) -> Option<&str> {
+/// The level and heading text of an ATX line (`## Title ##` → `(2, "Title")`),
+/// or `None`.
+fn atx_heading(line: &str) -> Option<(u8, &str)> {
     let trimmed = line.trim_start();
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
     if hashes == 0 || hashes > 6 {
@@ -317,7 +394,7 @@ fn atx_heading(line: &str) -> Option<&str> {
         }
         _ => text,
     };
-    (!text.is_empty()).then_some(text)
+    (!text.is_empty()).then_some((hashes as u8, text))
 }
 
 /// The last unclosed `[[` in `prefix`, skipping escaped characters, inline code
@@ -449,6 +526,71 @@ mod tests {
         assert_eq!(links[1].label(), "Local");
         assert_eq!(links[2].target, "Target");
     }
+
+    #[test]
+    fn table_escaped_alias_separator_is_parsed_and_flagged() {
+        let links = parse_links("| [[Note\\|Alias]] | [[Other#H|x]] |");
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].target, "Note");
+        assert_eq!(links[0].alias.as_deref(), Some("Alias"));
+        assert!(links[0].alias_escaped);
+        assert_eq!(links[0].label(), "Alias");
+        assert_eq!(links[0].alias_separator(), "\\|");
+        assert_eq!(links[1].target, "Other");
+        assert_eq!(links[1].heading.as_deref(), Some("H"));
+        assert_eq!(links[1].alias.as_deref(), Some("x"));
+        assert!(!links[1].alias_escaped);
+        assert_eq!(links[1].alias_separator(), "|");
+        // A table-escaped alias after a heading keeps both parts.
+        let heading = parse_links("[[Note#H1#H2\\|Alias]]");
+        assert_eq!(heading[0].target, "Note");
+        assert_eq!(heading[0].heading.as_deref(), Some("H1#H2"));
+        assert_eq!(heading[0].alias.as_deref(), Some("Alias"));
+        assert!(heading[0].alias_escaped);
+    }
+}
+
+#[cfg(test)]
+mod heading_path_tests {
+    use super::*;
+
+    #[test]
+    fn nested_heading_paths_follow_the_hierarchy_and_target_the_deepest() {
+        let src = "# One\n\n## Shared\n\ntext\n\n# Two\n\n## Shared\n\n### Deep\n\n## Other\n";
+        let first = src.find("## Shared").unwrap();
+        let second = src.find("# Two").unwrap() + "# Two\n\n".len();
+        let deep = src.find("### Deep").unwrap();
+        assert_eq!(heading_offset(src, "One#Shared"), Some(first));
+        assert_eq!(heading_offset(src, "Two#Shared"), Some(second));
+        assert_eq!(heading_offset(src, "Two#Shared#Deep"), Some(deep));
+        assert_eq!(jump_offset(src, "two#shared#deep"), Some(deep));
+        // A heading under the wrong parent does not resolve.
+        assert_eq!(heading_offset(src, "One#Deep"), None);
+        // Single-heading behaviour still picks the first matching text.
+        assert_eq!(heading_offset(src, "shared"), Some(first));
+        assert_eq!(
+            jump_offset(src, "Other"),
+            Some(src.find("## Other").unwrap())
+        );
+        // Sibling headings end the previous subtree.
+        assert_eq!(heading_offset(src, "Deep#Other"), None);
+    }
+
+    #[test]
+    fn nested_heading_paths_ignore_frontmatter_and_fences_and_fold_unicode() {
+        let src =
+            "---\ntitle: x\n# Fake\n---\n# CAFÉ\n## 日本語\n```\n# Big\n## Café\n```\n## Café\n";
+        let cafe = src.find("# CAFÉ").unwrap();
+        let cjk = src.find("## 日本語").unwrap();
+        let body_cafe = src.rfind("## Café").unwrap();
+        assert_eq!(heading_offset(src, "café"), Some(cafe));
+        assert_eq!(heading_offset(src, "CAFÉ#日本語"), Some(cjk));
+        assert_eq!(jump_offset(src, "café#日本語"), Some(cjk));
+        assert_eq!(heading_offset(src, "CAFÉ#Café"), Some(body_cafe));
+        assert_eq!(heading_offset(src, "Fake"), None);
+        assert_eq!(heading_offset(src, "Big"), None);
+        assert_eq!(heading_offset(src, "CAFÉ#Big"), None);
+    }
 }
 
 #[cfg(test)]
@@ -497,6 +639,7 @@ mod completion_tests {
         assert_eq!(all[1], (13, "Second".to_owned()));
         // A trailing hash that is not a closing sequence is part of the title.
         assert_eq!(headings("## C#\n")[0].1, "C#");
+        assert_eq!(heading_offset("## C#\n", "C#"), Some(0));
         assert_eq!(headings("#\n"), Vec::new());
     }
 

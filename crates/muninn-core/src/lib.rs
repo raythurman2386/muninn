@@ -16,8 +16,10 @@
 
 mod board;
 mod frontmatter;
+mod history;
 #[cfg(not(target_family = "wasm"))]
 mod host_process;
+mod html;
 mod kanban;
 mod note;
 mod note_lock;
@@ -42,7 +44,16 @@ pub use board::{
     SCENE_VERSION, Shape, ShapeKind, TEXT_FONT_FAMILY, TEXT_FONT_SIZE, TEXT_LINE_HEIGHT, TextBody,
     index_after, list_boards, note_link, note_link_target,
 };
-pub use frontmatter::{Frontmatter, FrontmatterValue};
+pub use frontmatter::{
+    Frontmatter, FrontmatterEditError, FrontmatterValue, remove_property, set_property,
+};
+pub use history::{
+    FolderMoveReport, HISTORY_KEY_PREFIX, HistoryLimits, HistoryStore, HistoryVersion,
+};
+pub use html::{
+    HtmlOptions, HtmlTheme, render_note_html, render_vault_note_html,
+    render_vault_note_html_with_options,
+};
 pub use kanban::{
     ARCHIVE_DATE_FORMAT, ARCHIVE_DATE_POSITION, ARCHIVE_DATE_SEPARATOR, ARCHIVE_WITH_DATE, Archive,
     ArchiveDatePosition, ArchiveSettings, Card, CardOrder, CardText, ChecklistItem, CivilDate,
@@ -65,8 +76,8 @@ pub use kanban::{
 };
 pub use note::Note;
 pub use note_lock::{
-    LOCK_MAGIC, LOCK_VERSION, LockError, SessionKey, is_locked, lock, note_id, unlock,
-    unlock_session,
+    LOCK_MAGIC, LOCK_VERSION, LockError, SessionKey, is_locked, lock, note_id, rebind_envelope,
+    unlock, unlock_session,
 };
 // Fuzz-harness seam; see the `fuzzing` feature in Cargo.toml.
 #[cfg(not(target_family = "wasm"))]
@@ -78,7 +89,10 @@ pub use host_process::{
 #[cfg(feature = "fuzzing")]
 pub use note_lock::parse_for_fuzzing;
 pub use preview::{Attachment, is_inline_image};
-pub use search::{AttachmentHit, AttachmentLine, DerivedAttachment};
+pub use search::{
+    AttachmentHit, AttachmentLine, DerivedAttachment, MatchField, QuickOpenHit, SearchClause,
+    SearchMatch, SearchQuery, SearchResult, SearchScope, SearchTerm, fuzzy_score,
+};
 pub use state_home::{MemoryStateHome, StateHome};
 pub use store::{
     EntryKind, FsStore, MemoryStore, StoreCapabilities, StoreEntry, StoreMeta, VaultStore,
@@ -86,7 +100,8 @@ pub use store::{
 };
 pub use tags::{note_tags, tag_key, unclosed_tag};
 pub use vault::{
-    BrokenLink, NoteSource, ScanJob, TagEntry, Vault, VaultFile, board_name, rel_path, slash_path,
+    BrokenLink, NoteSource, ScanJob, TagEntry, TrashEntry, Vault, VaultFile, board_name, rel_path,
+    slash_path,
 };
 pub use wikilink::{
     WikiLink, block_anchors, block_offset, heading_offset, headings, jump_offset, parse_links,
