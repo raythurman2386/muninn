@@ -1452,6 +1452,13 @@ struct TableRow {
 /// positions become empty cells so later columns stay under the right header;
 /// returns `None` when the expansion would exceed the table cell budget.
 fn expand_table_rows(rows: &[TableRow]) -> Option<Vec<TableRow>> {
+    expand_table_rows_with(rows, |_, _| {})
+}
+
+fn expand_table_rows_with(
+    rows: &[TableRow],
+    mut on_resize: impl FnMut(usize, usize),
+) -> Option<Vec<TableRow>> {
     let mut grid: Vec<Vec<Option<TableCell>>> = vec![Vec::new(); rows.len()];
     let mut slots = 0usize;
     let mut width = 0usize;
@@ -1478,6 +1485,7 @@ fn expand_table_rows(rows: &[TableRow]) -> Option<Vec<TableRow>> {
                 let target = row_index + dr;
                 let end = col + colspan;
                 if grid[target].len() < end {
+                    on_resize(target, end);
                     grid[target].resize(end, None);
                 }
                 for dc in 0..colspan {
@@ -2159,25 +2167,25 @@ mod html_extension_tests {
 
     #[test]
     fn a_rowspan_rectangle_is_rejected_before_resizing_the_grid() {
-        let width = MAX_TABLE_CELLS / 2 + 1;
-        let rows_count = MAX_TABLE_CELLS - width + 2;
+        let width = MAX_TABLE_CELLS / 2;
+        let rows_count = width;
         let mut rows = Vec::with_capacity(rows_count);
-        let mut cells = Vec::with_capacity(width);
+        let mut cells: Vec<TableCell> = (0..width.saturating_sub(1))
+            .map(|_| TableCell {
+                text: "x".to_owned(),
+                align: None,
+                rowspan: 1,
+                colspan: 1,
+            })
+            .collect();
+        // Place the tall cell after the ordinary cells so processing it would
+        // resize every row to the full width before the final rectangle check.
         cells.push(TableCell {
             text: "span".to_owned(),
             align: None,
             rowspan: rows_count,
             colspan: 1,
         });
-        // Fill the first row with ordinary cells before the tall rowspan cell.
-        for _ in 0..width.saturating_sub(2) {
-            cells.push(TableCell {
-                text: "x".to_owned(),
-                align: None,
-                rowspan: 1,
-                colspan: 1,
-            });
-        }
         rows.push(TableRow {
             header: true,
             cells,
@@ -2185,17 +2193,22 @@ mod html_extension_tests {
         for _ in 1..rows_count {
             rows.push(TableRow {
                 header: false,
-                cells: vec![TableCell {
-                    text: "y".to_owned(),
-                    align: None,
-                    rowspan: 1,
-                    colspan: 1,
-                }],
+                cells: Vec::new(),
             });
         }
+        let mut lengths = vec![0usize; rows.len()];
+        let mut max_allocated = 0usize;
+        let result = expand_table_rows_with(&rows, |row, len| {
+            if len > lengths[row] {
+                lengths[row] = len;
+            }
+            let total: usize = lengths.iter().sum();
+            max_allocated = max_allocated.max(total);
+        });
+        assert!(result.is_none(), "the oversized grid is rejected");
         assert!(
-            expand_table_rows(&rows).is_none(),
-            "the running width check rejects a padding-heavy rowspan grid"
+            max_allocated <= MAX_TABLE_CELLS,
+            "rejected before the rowspan resize allocates past the budget: {max_allocated}"
         );
     }
 

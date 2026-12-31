@@ -604,7 +604,11 @@ fn volume_is_case_insensitive(path: &Path) -> bool {
             return fs::canonicalize(path.join(toggled)).is_ok_and(|other| other == real);
         }
     }
-    cfg!(any(target_os = "windows", target_os = "macos"))
+    // With no entry inside the vault to probe, a read-only check cannot tell
+    // the volume's case rules apart. Keep distinct lexical identities instead
+    // of silently collapsing paths that may be different on a case-sensitive
+    // volume; the limitation is documented in docs/compatibility.md.
+    false
 }
 
 /// The number of names a file has, where the platform can tell.
@@ -1414,11 +1418,11 @@ mod tests {
     fn fs_store_missing_identities_follow_the_volume_case_rules() {
         let tmp = crate::testing::TempVault::new(&[]);
         let disk = FsStore::new(tmp.path().to_path_buf());
-        let upper = disk.path_identity(&tmp.path().join("Foo.md"));
-        let lower = disk.path_identity(&tmp.path().join("foo.md"));
         let probe = tmp.path().join("Probe.md");
         fs::write(&probe, b"x").unwrap();
         let insensitive = fs::metadata(tmp.path().join("PROBE.md")).is_ok();
+        let upper = disk.path_identity(&tmp.path().join("Foo.md"));
+        let lower = disk.path_identity(&tmp.path().join("foo.md"));
         let _ = fs::remove_file(&probe);
         if insensitive {
             assert_eq!(upper, lower, "case-insensitive volume shares identity");

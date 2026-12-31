@@ -1338,7 +1338,7 @@ mod tests {
     use super::*;
     use crate::Settings;
     use muninn_core::VaultStore;
-    use muninn_core::testing::TempVault;
+    use muninn_core::testing::{TempVault, cleaned_up};
     use muninn_core::{MemoryStateHome, MemoryStore};
 
     /// A state over an in-memory store: the browser's shape without OPFS. The
@@ -1349,8 +1349,8 @@ mod tests {
         let root = vault.path().to_path_buf();
         let mut state = State::with_settings(
             root.clone(),
-            root.with_extension("state"),
-            root.with_extension("config"),
+            cleaned_up(root.with_extension("state")),
+            cleaned_up(root.with_extension("config")),
             Settings::default(),
         );
         let store = Arc::new(MemoryStore::new(root));

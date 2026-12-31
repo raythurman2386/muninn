@@ -448,13 +448,13 @@ mod tests {
         let unrelated = dir.join("muninn/unrelated");
         fs::create_dir_all(&unrelated).unwrap();
         fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o000)).unwrap();
-        let readable = fs::read_dir(&unrelated).is_err();
+        let denied = fs::read_dir(&unrelated).is_err();
         assert_eq!(
             home.list_checked("muninn/history/aa/61/").unwrap(),
             vec![key]
         );
         assert_eq!(home.list("muninn/history/aa/61/"), vec![key]);
-        if !readable {
+        if denied {
             assert!(
                 home.list_checked("muninn/unrelated/").is_err(),
                 "errors inside the requested subtree still propagate"

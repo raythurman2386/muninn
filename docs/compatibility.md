@@ -230,7 +230,10 @@ Tests: `search_text_and_json_are_deterministic_and_keep_locked_bodies_closed`,
 `export_zip_is_atomic_read_only_and_keeps_envelopes_and_attachments`.
 
 **Vault archives:** `muninn-transfer`'s stored-zip contract keeps notes, boards, attachments,
-locked-note envelopes verbatim and empty folders on export/import. A default export excludes the
+locked-note envelopes verbatim and empty folders on export/import. On an empty vault, `FsStore`
+cannot probe the volume's case-sensitivity rules without writing; missing paths therefore keep
+distinct lexical identities, so `preview_import` may report two additions where a case-insensitive
+volume will end up with one file. A default export excludes the
 vault-local root `.muninn-trash/` folder so deleted notes cannot leak into backups or a shared
 archive; explicit `ExportOptions { include_trash: true }` opts in and callers are expected to
 warn. `preview_import` and `changed_paths` are read-only dry runs (they validate paths like

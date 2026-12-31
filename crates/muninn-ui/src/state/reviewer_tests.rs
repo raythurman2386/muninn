@@ -88,6 +88,7 @@ fn dirty_parked_locked_draft_keeps_its_session_alive() {
             expected_disk: None,
             conflict: None,
             dirty_at: Some(0.0),
+            locked: false,
         },
     );
     let now = SESSION_IDLE_SECS + 10.0;
@@ -265,6 +266,7 @@ fn archive_import_refuses_while_a_parked_draft_exists() {
             expected_disk: None,
             conflict: None,
             dirty_at: Some(0.0),
+            locked: false,
         },
     );
     assert_eq!(
@@ -297,6 +299,7 @@ fn opening_a_locked_note_with_a_parked_draft_refuses_instead_of_dropping_it() {
             expected_disk: None,
             conflict: None,
             dirty_at: Some(0.0),
+            locked: false,
         },
     );
     state.load_note(a, false);
@@ -333,4 +336,99 @@ fn failed_history_rename_queues_both_cleanup_paths_only_when_pending() {
     assert!(state.pending_history_cleanup.is_empty());
     assert!(state.history_versions("Secret.md").is_empty());
     assert!(state.history_versions("Renamed.md").is_empty());
+}
+
+#[test]
+fn recovery_persistence_failure_retains_draft_and_restore_action_recovers_it() {
+    let tmp = TempVault::new(&[("A.md", "# A\n")]);
+    let state_home =
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("blocked-recovery"));
+    std::fs::create_dir_all(state_home.join("muninn")).unwrap();
+    // A file where the recovery directory belongs makes every recovery save fail.
+    std::fs::write(state_home.join("muninn/recovery"), b"blocked").unwrap();
+    let mut state = State::with_state_home(tmp.path().to_path_buf(), state_home);
+    let id = state.vault.resolve("A").unwrap();
+    state.open_note(id);
+    state.editor.replace_text("# A unsaved draft\n");
+    std::fs::remove_file(tmp.path().join("A.md")).unwrap();
+    state.refresh_index_only();
+
+    assert!(state.selected.is_none());
+    assert!(state.editor.text.is_empty());
+    assert!(state.error.is_some(), "the persistence failure is reported");
+    let path = tmp.path().join("A.md");
+    let draft = state
+        .parked_drafts
+        .get(&path)
+        .expect("failed recovery keeps the draft in memory");
+    assert_eq!(draft.text, "# A unsaved draft\n");
+    assert!(!draft.locked);
+    assert!(
+        state
+            .recovered
+            .iter()
+            .any(|entry| entry.rel == "A.md" && entry.slot == crate::RecoverySlot::Editor),
+        "the retained draft is offered through the recovery banner"
+    );
+    assert!(state.restore_recovery("A.md"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# A unsaved draft\n"
+    );
+    assert!(!state.has_parked_drafts());
+}
+
+#[test]
+fn a_vanished_locked_draft_stays_in_memory_and_never_writes_recovery() {
+    let tmp = TempVault::new(&[("Secret.md", "# Secret\n")]);
+    let mut state = state_for(&tmp, "locked-vanish");
+    let id = state.vault.resolve("Secret").unwrap();
+    state.open_note(id);
+    state.begin_lock_note(id);
+    let prompt = state.lock_prompt.as_mut().expect("lock prompt");
+    prompt.password.replace_text("pw");
+    prompt.confirm.replace_text("pw");
+    state.submit_lock_prompt();
+    state.begin_unlock_note(id);
+    state
+        .lock_prompt
+        .as_mut()
+        .expect("unlock prompt")
+        .password
+        .replace_text("pw");
+    state.submit_lock_prompt();
+    state
+        .editor
+        .replace_text("# Secret\n\nunsaved locked draft\n");
+    let path = tmp.path().join("Secret.md");
+    std::fs::remove_file(&path).unwrap();
+    state.refresh_index_only();
+
+    assert!(state.selected.is_none());
+    let draft = state
+        .parked_drafts
+        .get(&path)
+        .expect("vanished locked draft stays in memory");
+    assert_eq!(draft.text, "# Secret\n\nunsaved locked draft\n");
+    assert!(draft.locked);
+    assert!(
+        !state.recovery_path("Secret.md").exists(),
+        "a locked draft never writes plaintext to RecoveryStore"
+    );
+    assert!(state.recovered.iter().any(|entry| entry.rel == "Secret.md"));
+    assert!(
+        !state.restore_recovery("Secret.md"),
+        "restoring a locked vanished draft to disk is refused"
+    );
+    assert!(state.parked_drafts.contains_key(&path));
+    assert!(
+        !state.flush_before_quit(),
+        "the retained locked draft blocks quit until discarded"
+    );
+    assert!(state.discard_recovery("Secret.md"));
+    assert!(!state.has_parked_drafts());
+    assert!(
+        state.flush_before_quit(),
+        "discarding the retained draft unblocks quit"
+    );
 }

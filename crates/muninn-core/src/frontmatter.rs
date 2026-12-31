@@ -604,7 +604,12 @@ fn flow_collection_ranges(content: &[EditLine<'_>]) -> Vec<(usize, usize)> {
             index += 1;
             continue;
         };
-        let (mut balance, quote_open) = flow_balance(&line.text[colon + 1..]);
+        let raw = line.text[colon + 1..].trim_start();
+        if !raw.starts_with(['[', '{']) {
+            index += 1;
+            continue;
+        }
+        let (mut balance, quote_open) = flow_balance(raw);
         if balance <= 0 || quote_open {
             index += 1;
             continue;
@@ -715,7 +720,7 @@ fn entry_unsupported(content: &[EditLine<'_>], top: &TopKey<'_>, next_index: usi
     if value.starts_with(['|', '>', '{', '&', '*', '!', '%', '@', '`']) {
         return true;
     }
-    if flow_balance(raw).0 > 0 {
+    if value.starts_with('[') && flow_balance(value).0 > 0 {
         return true;
     }
     for line in &content[top.index + 1..next_index] {
@@ -1970,6 +1975,19 @@ mod edit_tests {
             let other = set_property(source, "other", "later").unwrap();
             assert_eq!(other, source.replacen("other: x", "other: later", 1));
         }
+    }
+
+    #[test]
+    fn plain_scalars_with_brackets_remain_editable() {
+        let source = "---\ntitle: Hello [world\nstatus: draft\n---\n";
+        let title = set_property(source, "title", "New").unwrap();
+        assert_eq!(title, "---\ntitle: New\nstatus: draft\n---\n");
+        let status = set_property(source, "status", "ready").unwrap();
+        assert_eq!(status, "---\ntitle: Hello [world\nstatus: ready\n---\n");
+        assert_eq!(
+            remove_property(source, "status").unwrap(),
+            "---\ntitle: Hello [world\n---\n"
+        );
     }
 
     #[test]
