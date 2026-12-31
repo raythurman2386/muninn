@@ -1114,17 +1114,17 @@ pub struct Settings {
     /// 4096 characters.
     pub note_template: String,
     /// Vault-relative folder for daily notes (`YYYY-MM-DD.md`). Defaults to
-    /// [`DEFAULT_DAILY_NOTES_FOLDER`]; a blank or invalid stored value falls
+    /// `DEFAULT_DAILY_NOTES_FOLDER`; a blank or invalid stored value falls
     /// back to that default.
     pub daily_notes_folder: String,
     /// Vault-relative folder searched for file-based note templates. Defaults
-    /// to [`DEFAULT_TEMPLATES_FOLDER`]; invalid stored values fall back to it.
+    /// to `DEFAULT_TEMPLATES_FOLDER`; invalid stored values fall back to it.
     pub templates_folder: String,
     /// Pinned note paths per vault, keyed by the stable vault id. Paths are
     /// vault-relative and never rewrite note bytes.
     pub pinned_notes: BTreeMap<String, Vec<String>>,
     /// Recent note paths per vault, newest first, capped at
-    /// [`RECENT_NOTES_MAX`].
+    /// `RECENT_NOTES_MAX`.
     pub recent_notes: BTreeMap<String, Vec<String>>,
     /// Per-vault sync bindings. Tokens are not stored here.
     pub sync: SyncPrefs,
@@ -1441,7 +1441,7 @@ impl Settings {
     }
 
     /// Promote `rel` to the front of the recent list for `vault`, de-duplicating
-    /// and capping at [`RECENT_NOTES_MAX`].
+    /// and capping at `RECENT_NOTES_MAX`.
     pub fn push_recent_note(&mut self, vault: &str, rel: &str) {
         let Some(rel) = normalise_note_rel(rel) else {
             return;

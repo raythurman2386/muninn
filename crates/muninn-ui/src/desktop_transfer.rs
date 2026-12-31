@@ -1,7 +1,7 @@
 //! Desktop's file half of vault export and import (#468).
 //!
 //! [`muninn_transfer::transfer`] owns the archive bytes and
-//! [`muninn_ui::vault_transfer`] owns the palette seam and the import guard;
+//! `crate::vault_transfer` owns the palette seam and the import guard;
 //! this module supplies the desktop's native save/open dialogs. Two callbacks
 //! are registered on non-headless startup, before the first frame:
 //!
@@ -14,7 +14,7 @@
 //!
 //! Desktop reaches Rune's native handle-based dialogs just as the Android host
 //! does, so blocking file I/O stays off the frame thread. Worker threads never
-//! touch `State`: they push one outcome into [`PENDING`] and [`drain`] applies
+//! touch `State`: they push one outcome into `PENDING` and [`drain`] applies
 //! it on the UI thread in the next poll. Headless runs never install these
 //! hooks, so palette and Settings tests keep their host-neutral expectations.
 
@@ -170,7 +170,7 @@ fn spawn(work: impl FnOnce() -> Pending + Send + 'static) {
     });
 }
 
-/// Releases one [`ACTIVE`] slot when a worker ends, however it ends.
+/// Releases one `ACTIVE` slot when a worker ends, however it ends.
 struct Active;
 
 impl Drop for Active {
