@@ -89,6 +89,7 @@ fn dirty_parked_locked_draft_keeps_its_session_alive() {
             conflict: None,
             dirty_at: Some(0.0),
             locked: false,
+            retained_recovery: false,
         },
     );
     let now = SESSION_IDLE_SECS + 10.0;
@@ -267,6 +268,7 @@ fn archive_import_refuses_while_a_parked_draft_exists() {
             conflict: None,
             dirty_at: Some(0.0),
             locked: false,
+            retained_recovery: false,
         },
     );
     assert_eq!(
@@ -300,6 +302,7 @@ fn opening_a_locked_note_with_a_parked_draft_refuses_instead_of_dropping_it() {
             conflict: None,
             dirty_at: Some(0.0),
             locked: false,
+            retained_recovery: false,
         },
     );
     state.load_note(a, false);
@@ -430,5 +433,183 @@ fn a_vanished_locked_draft_stays_in_memory_and_never_writes_recovery() {
     assert!(
         state.flush_before_quit(),
         "discarding the retained draft unblocks quit"
+    );
+}
+
+#[test]
+fn a_retained_memory_row_survives_a_later_recovery_scan() {
+    let tmp = TempVault::new(&[("Locked.md", "# Locked\n"), ("Plain.md", "# Plain\n")]);
+    let mut state = state_for(&tmp, "retained-merge");
+    let locked_id = state.vault.resolve("Locked").unwrap();
+    state.open_note(locked_id);
+    state.begin_lock_note(locked_id);
+    let prompt = state.lock_prompt.as_mut().expect("lock prompt");
+    prompt.password.replace_text("pw");
+    prompt.confirm.replace_text("pw");
+    state.submit_lock_prompt();
+    state.begin_unlock_note(locked_id);
+    state
+        .lock_prompt
+        .as_mut()
+        .expect("unlock prompt")
+        .password
+        .replace_text("pw");
+    state.submit_lock_prompt();
+    state.editor.replace_text("# Locked\n\nsecret draft\n");
+    std::fs::remove_file(tmp.path().join("Locked.md")).unwrap();
+    state.refresh_index_only();
+    assert!(state.recovered.iter().any(|entry| entry.rel == "Locked.md"));
+
+    let plain_id = state.vault.resolve("Plain").unwrap();
+    state.open_note(plain_id);
+    state.editor.replace_text("# Plain\n\nplain draft\n");
+    std::fs::remove_file(tmp.path().join("Plain.md")).unwrap();
+    state.refresh_index_only();
+
+    assert!(
+        state.recovery_path("Plain.md").is_file(),
+        "the plain draft was persisted, replacing recovered with a disk scan"
+    );
+    assert!(
+        state
+            .recovered
+            .iter()
+            .any(|entry| entry.rel == "Locked.md" && entry.slot == crate::RecoverySlot::Editor),
+        "the earlier memory-only row is merged back into the scanned rows"
+    );
+    assert!(state.has_parked_drafts());
+    assert!(state.dismiss_recovery());
+    assert!(!state.has_parked_drafts(), "Dismiss reaches both drafts");
+    assert!(state.recovered.is_empty());
+}
+
+#[test]
+fn a_retained_draft_reappears_through_the_guarded_note_opening_path() {
+    let tmp = TempVault::new(&[("A.md", "# A\n")]);
+    let state_home =
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("blocked-reappear"));
+    std::fs::create_dir_all(state_home.join("muninn")).unwrap();
+    std::fs::write(state_home.join("muninn/recovery"), b"blocked").unwrap();
+    let mut state = State::with_state_home(tmp.path().to_path_buf(), state_home);
+    let id = state.vault.resolve("A").unwrap();
+    state.open_note(id);
+    state.editor.replace_text("# A unsaved draft\n");
+    std::fs::remove_file(tmp.path().join("A.md")).unwrap();
+    state.refresh_index_only();
+    let path = tmp.path().join("A.md");
+    assert!(state.parked_drafts.contains_key(&path));
+
+    std::fs::write(&path, "# A\n\nchanged on disk\n").unwrap();
+    state.refresh_index_only();
+    let reappeared = state.vault.resolve("A").expect("the note is indexed again");
+    assert!(state.restore_recovery("A.md"));
+    assert_eq!(state.selected, Some(reappeared));
+    assert_eq!(state.editor.text, "# A unsaved draft\n");
+    assert!(state.dirty());
+    assert!(!state.parked_drafts.contains_key(&path));
+    assert!(
+        !state
+            .recovered
+            .iter()
+            .any(|entry| entry.rel == "A.md" && entry.slot == crate::RecoverySlot::Editor)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# A\n\nchanged on disk\n",
+        "restoring opens the draft instead of overwriting the reappeared file"
+    );
+}
+
+#[test]
+fn dismissing_an_older_kanban_row_keeps_the_unlisted_write_draft() {
+    let tmp = TempVault::new(&[("A.md", "# A\n")]);
+    let mut state = state_for(&tmp, "dismiss-slot");
+    let path = tmp.path().join("A.md");
+    state.parked_drafts.insert(
+        path.clone(),
+        ParkedDraft {
+            text: "# A\n\nparked write\n".into(),
+            saved: "# A\n".into(),
+            expected_disk: None,
+            conflict: None,
+            dirty_at: Some(0.0),
+            locked: false,
+            retained_recovery: false,
+        },
+    );
+    state.recovered = vec![crate::RecoveryEntry {
+        rel: "A.md".into(),
+        ts: 1,
+        slot: crate::RecoverySlot::Kanban,
+    }];
+    assert!(state.dismiss_recovery());
+    assert!(
+        state.parked_drafts.contains_key(&path),
+        "the Write draft was not represented by the Kanban row"
+    );
+    assert!(state.recovered.is_empty());
+}
+
+#[test]
+fn restoring_a_missing_editor_copy_keeps_the_kanban_slot() {
+    let tmp = TempVault::new(&[]);
+    let mut state = state_for(&tmp, "missing-slot");
+    let rel = "Missing.md";
+    state
+        .recovery
+        .save_slot(rel, crate::RecoverySlot::Editor, "# Editor copy\n")
+        .unwrap();
+    state
+        .recovery
+        .save_slot(rel, crate::RecoverySlot::Kanban, "kanban slot copy\n")
+        .unwrap();
+    state.recovered = vec![
+        crate::RecoveryEntry {
+            rel: rel.into(),
+            ts: 1,
+            slot: crate::RecoverySlot::Editor,
+        },
+        crate::RecoveryEntry {
+            rel: rel.into(),
+            ts: 1,
+            slot: crate::RecoverySlot::Kanban,
+        },
+    ];
+    assert!(state.restore_recovery_slot(rel, crate::RecoverySlot::Editor));
+    assert!(
+        state
+            .recovered
+            .iter()
+            .any(|entry| { entry.rel == rel && entry.slot == crate::RecoverySlot::Kanban })
+    );
+    assert!(
+        !state
+            .recovered
+            .iter()
+            .any(|entry| { entry.rel == rel && entry.slot == crate::RecoverySlot::Editor })
+    );
+    assert!(state.kanban_recovery_path(rel).is_file());
+}
+
+#[test]
+fn restoring_a_missing_note_refuses_a_recreated_file_and_keeps_the_copy() {
+    let tmp = TempVault::new(&[]);
+    let mut state = state_for(&tmp, "missing-collision");
+    let rel = "Gone.md";
+    state.recovery.save(rel, "# recovered copy\n").unwrap();
+    std::fs::write(tmp.path().join(rel), "# written elsewhere\n").unwrap();
+    assert!(!state.restore_recovery(rel));
+    assert_eq!(
+        state.error.as_deref(),
+        Some(muninn_i18n::already_exists(rel).as_str())
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join(rel)).unwrap(),
+        "# written elsewhere\n",
+        "the racing file is not replaced"
+    );
+    assert!(
+        state.recovery_path(rel).is_file(),
+        "the recovery copy survives the collision"
     );
 }

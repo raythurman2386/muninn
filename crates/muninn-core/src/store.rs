@@ -563,11 +563,27 @@ impl VaultStore for FsStore {
     }
 }
 
-/// Whether the filesystem serving `path` folds ASCII case. Probes an existing
-/// entry *inside* the vault filesystem by canonicalizing a case-toggled
-/// sibling name without writing; changing ancestor spellings would probe the
-/// parent mount instead of the vault volume. An empty vault falls back to the
-/// platform's usual default.
+fn toggle_ascii_case(name: &str) -> Option<String> {
+    let mut toggled = String::with_capacity(name.len());
+    let mut changed = false;
+    for c in name.chars() {
+        if c.is_ascii_lowercase() {
+            toggled.push(c.to_ascii_uppercase());
+            changed = true;
+        } else if c.is_ascii_uppercase() {
+            toggled.push(c.to_ascii_lowercase());
+            changed = true;
+        } else {
+            toggled.push(c);
+        }
+    }
+    changed.then_some(toggled)
+}
+
+/// Whether the filesystem serving `path` folds ASCII case. Prefer an existing
+/// entry *inside* the vault by canonicalizing a case-toggled sibling name
+/// without writing. An empty vault has no child to probe, so walk up its own
+/// existing path and probe the nearest case-bearing component instead.
 fn volume_is_case_insensitive(path: &Path) -> bool {
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
@@ -581,22 +597,9 @@ fn volume_is_case_insensitive(path: &Path) -> bool {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            let mut toggled = String::with_capacity(name.len());
-            let mut changed = false;
-            for c in name.chars() {
-                if c.is_ascii_lowercase() {
-                    toggled.push(c.to_ascii_uppercase());
-                    changed = true;
-                } else if c.is_ascii_uppercase() {
-                    toggled.push(c.to_ascii_lowercase());
-                    changed = true;
-                } else {
-                    toggled.push(c);
-                }
-            }
-            if !changed {
+            let Some(toggled) = toggle_ascii_case(name) else {
                 continue;
-            }
+            };
             let original = path.join(name);
             let Ok(real) = fs::canonicalize(&original) else {
                 continue;
@@ -604,11 +607,35 @@ fn volume_is_case_insensitive(path: &Path) -> bool {
             return fs::canonicalize(path.join(toggled)).is_ok_and(|other| other == real);
         }
     }
-    // With no entry inside the vault to probe, a read-only check cannot tell
-    // the volume's case rules apart. Keep distinct lexical identities instead
-    // of silently collapsing paths that may be different on a case-sensitive
-    // volume; the limitation is documented in docs/compatibility.md.
-    false
+    probe_path_case_insensitive(path).unwrap_or(false)
+}
+
+/// Probe case folding without writing by canonicalizing a case-toggled
+/// spelling of `path` or one of its existing parents. `None` means no
+/// case-bearing component was available to probe; callers keep distinct
+/// lexical identities rather than merge paths on an unknown volume.
+fn probe_path_case_insensitive(path: &Path) -> Option<bool> {
+    let canonical = fs::canonicalize(path).ok()?;
+    for ancestor in canonical.ancestors() {
+        let Some(name) = ancestor.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(toggled) = toggle_ascii_case(name) else {
+            continue;
+        };
+        let Some(parent) = ancestor.parent() else {
+            continue;
+        };
+        match fs::canonicalize(parent.join(toggled)) {
+            Ok(other) => {
+                let original = fs::canonicalize(ancestor).ok()?;
+                return Some(original == other);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
+            Err(_) => continue,
+        }
+    }
+    None
 }
 
 /// The number of names a file has, where the platform can tell.
@@ -1418,12 +1445,14 @@ mod tests {
     fn fs_store_missing_identities_follow_the_volume_case_rules() {
         let tmp = crate::testing::TempVault::new(&[]);
         let disk = FsStore::new(tmp.path().to_path_buf());
+        // Detect the volume through a probe, then remove it so the vault is
+        // empty again: missing paths must still follow the volume's case rules.
         let probe = tmp.path().join("Probe.md");
         fs::write(&probe, b"x").unwrap();
         let insensitive = fs::metadata(tmp.path().join("PROBE.md")).is_ok();
+        fs::remove_file(&probe).unwrap();
         let upper = disk.path_identity(&tmp.path().join("Foo.md"));
         let lower = disk.path_identity(&tmp.path().join("foo.md"));
-        let _ = fs::remove_file(&probe);
         if insensitive {
             assert_eq!(upper, lower, "case-insensitive volume shares identity");
         } else {

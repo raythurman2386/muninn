@@ -320,6 +320,10 @@ struct ParkedDraft {
     /// The note was a locked envelope when the draft was parked. Such a draft
     /// must never be written to RecoveryStore as plaintext.
     locked: bool,
+    /// This draft has a banner row even though RecoveryStore has no sidecar
+    /// for it (the save failed or the note was locked). The row is merged back
+    /// after every recovery scan until the draft is restored or discarded.
+    retained_recovery: bool,
 }
 
 /// H-03: one unlocked note's session plaintext plus the exact envelope source
@@ -3820,6 +3824,7 @@ impl State {
             conflict: self.conflict.take(),
             dirty_at: self.dirty_at,
             locked,
+            retained_recovery: false,
         };
         self.parked_drafts.insert(path, draft);
     }
@@ -3917,6 +3922,52 @@ impl State {
         let root = &self.vault.root;
         self.parked_drafts
             .retain(|path, _| muninn_core::rel_path(path, root).as_deref() != Some(rel));
+    }
+
+    fn parked_draft_for_rel(&self, rel: &str) -> Option<(PathBuf, ParkedDraft)> {
+        self.parked_drafts
+            .iter()
+            .find(|(path, _)| muninn_core::rel_path(path, &self.vault.root).as_deref() == Some(rel))
+            .map(|(path, draft)| (path.clone(), draft.clone()))
+    }
+
+    fn has_retained_recovery(&self, rel: &str) -> bool {
+        self.parked_drafts.iter().any(|(path, draft)| {
+            draft.retained_recovery
+                && muninn_core::rel_path(path, &self.vault.root).as_deref() == Some(rel)
+        })
+    }
+
+    /// Rebuild the banner rows from disk and merge every memory-only retained
+    /// draft back in. A later successful recovery save must not make an earlier
+    /// locked/failed draft unreachable to Dismiss or Restore.
+    fn refresh_recovered_rows(&mut self) {
+        let mut rows = self.recovery.scan();
+        let ts = self.now.max(0.0) as u64;
+        let retained: Vec<String> = self
+            .parked_drafts
+            .iter()
+            .filter(|(_, draft)| draft.retained_recovery)
+            .filter_map(|(path, _)| muninn_core::rel_path(path, &self.vault.root))
+            .collect();
+        for rel in retained {
+            if !rows
+                .iter()
+                .any(|entry| entry.rel == rel && entry.slot == RecoverySlot::Editor)
+            {
+                rows.push(RecoveryEntry {
+                    rel,
+                    ts,
+                    slot: RecoverySlot::Editor,
+                });
+            }
+        }
+        rows.sort_by(|a, b| {
+            a.ts.cmp(&b.ts)
+                .then_with(|| a.rel.cmp(&b.rel))
+                .then_with(|| a.slot.cmp(&b.slot))
+        });
+        self.recovered = rows;
     }
 
     pub fn load_note(&mut self, id: usize, focus: bool) {
@@ -7508,8 +7559,14 @@ impl State {
             .map(|entry| (entry.rel.clone(), entry.slot))
             .collect();
         for (rel, slot) in entries {
+            // Only an Editor row that represents a memory-only retained draft
+            // owns its parked draft. Dismissing an unrelated Kanban copy for
+            // the same note must leave a newer parked Write buffer alone.
+            let retained = slot == RecoverySlot::Editor && self.has_retained_recovery(&rel);
             self.clear_recovery_slot(&rel, slot);
-            self.remove_parked_draft_rel(&rel);
+            if retained {
+                self.remove_parked_draft_rel(&rel);
+            }
         }
         self.recovered.clear();
         true
@@ -7517,9 +7574,12 @@ impl State {
 
     /// Throw away the recovery copies for `rel` (and their banner rows).
     pub fn discard_recovery(&mut self, rel: &str) -> bool {
+        let retained = self.has_retained_recovery(rel);
         self.clear_recovery_slot(rel, RecoverySlot::Editor);
         self.clear_recovery_slot(rel, RecoverySlot::Kanban);
-        self.remove_parked_draft_rel(rel);
+        if retained {
+            self.remove_parked_draft_rel(rel);
+        }
         true
     }
 
@@ -7558,18 +7618,16 @@ impl State {
                 }
             };
         }
-        let parked_missing = self
-            .parked_drafts
-            .iter()
-            .find(|(path, _)| muninn_core::rel_path(path, &self.vault.root).as_deref() == Some(rel))
-            .map(|(path, draft)| (path.clone(), draft.clone()));
-        if let Some((_path, draft)) = parked_missing
+        let parked_draft = self.parked_draft_for_rel(rel);
+        if let Some((_, draft)) = &parked_draft
+            && draft.locked
+        {
+            self.error = Some(t(TextKey::LockRefusedSave).to_owned());
+            return false;
+        }
+        if let Some((_, draft)) = &parked_draft
             && self.vault.notes.iter().all(|note| note.rel != rel)
         {
-            if draft.locked {
-                self.error = Some(t(TextKey::LockRefusedSave).to_owned());
-                return false;
-            }
             return self.restore_missing_note_text(rel, &draft.text);
         }
         // Per-note encryption (#133): a banner row can outlive a note that
@@ -7586,6 +7644,12 @@ impl State {
         if crate::board_safety::is_board_rel(rel) {
             return self.restore_board_recovery(rel);
         }
+        let existing_id = self.vault.notes.iter().find(|n| n.rel == rel).map(|n| n.id);
+        if parked_draft.is_some()
+            && let Some(id) = existing_id
+        {
+            return self.restore_parked_recovery_note(rel, id);
+        }
         // A kanban note's editor copy opens on the Kanban page when that is
         // the only copy (the slot both used to share). When the page already
         // has its own copy, this text is Write's buffer: it goes into the
@@ -7597,7 +7661,7 @@ impl State {
         {
             return self.restore_kanban_recovery(rel, &text, RecoverySlot::Editor);
         }
-        let Some(id) = self.vault.notes.iter().find(|n| n.rel == rel).map(|n| n.id) else {
+        let Some(id) = existing_id else {
             return self.restore_missing_note(rel);
         };
         // Read the copy before flushing: a flush of the same note may save the
@@ -7647,6 +7711,33 @@ impl State {
         // restored buffer recoverable until it is saved again.
         let buffer = self.editor.text.clone();
         if let Err(e) = self.recovery.save(rel, &buffer) {
+            self.error = Some(could_not_persist_recovery(e));
+        }
+        self.log_event("recovery", &format!("restored {rel}"));
+        self.recovered
+            .retain(|entry| !(entry.rel == rel && entry.slot == RecoverySlot::Editor));
+        true
+    }
+
+    /// Restore a draft held only in `parked_drafts` after its note reappeared
+    /// in the index. Opening goes through the normal guarded note swap so a
+    /// different unsaved buffer is never replaced.
+    fn restore_parked_recovery_note(&mut self, rel: &str, id: usize) -> bool {
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeRestore) {
+            return false;
+        }
+        let target = self.vault.notes[id].path.clone();
+        self.load_note_at(id, false);
+        if self.selected != Some(id) || self.parked_drafts.contains_key(&target) {
+            return false;
+        }
+        let text = self.editor.text.clone();
+        self.recovery_rel = Some(rel.to_owned());
+        self.recovery_text = Some(text.clone());
+        self.recovery_at = None;
+        self.recovery_written_at = Some(self.now);
+        self.recovery_pending_text = None;
+        if let Err(e) = self.recovery.save(rel, &text) {
             self.error = Some(could_not_persist_recovery(e));
         }
         self.log_event("recovery", &format!("restored {rel}"));
@@ -7720,8 +7811,12 @@ impl State {
             self.error = Some(refusing_unsafe_recovery_path(rel));
             return false;
         }
-        if let Err(e) = store.write_atomic(&path, text.as_bytes()) {
-            self.error = Some(could_not_recreate_note(e));
+        if let Err(e) = store.create_new(&path, text.as_bytes()) {
+            self.error = Some(if e.kind() == io::ErrorKind::AlreadyExists {
+                muninn_i18n::already_exists(rel)
+            } else {
+                could_not_recreate_note(e)
+            });
             return false;
         }
         // The text is on disk now, so this copy has served its purpose.
@@ -7729,7 +7824,6 @@ impl State {
         // An explicit recovery restore supersedes any older parked draft for
         // this path, so the reload shows the restored text.
         self.remove_parked_draft_rel(rel);
-        self.recovered.retain(|entry| entry.rel != rel);
         self.reload(Some(path));
         true
     }
@@ -8256,7 +8350,7 @@ impl State {
                 let preserve_unsaved = self.selected.is_some()
                     && (self.editor.text != self.saved || self.conflict.is_some());
                 let mut saved_recovery = false;
-                let mut retained_draft: Option<(PathBuf, String, ParkedDraft)> = None;
+                let mut retained_draft: Option<(PathBuf, ParkedDraft)> = None;
                 if has_open && preserve_unsaved {
                     let rel = selected_rel.clone().or_else(|| {
                         selected_path
@@ -8266,13 +8360,14 @@ impl State {
                     let path = selected_path
                         .clone()
                         .or_else(|| rel.as_ref().map(|rel| self.vault.root.join(rel)));
-                    let draft = ParkedDraft {
+                    let mut draft = ParkedDraft {
                         text: self.editor.text.clone(),
                         saved: self.saved.clone(),
                         expected_disk: self.expected_disk,
                         conflict: self.conflict.clone(),
                         dirty_at: self.dirty_at,
                         locked: selected_locked,
+                        retained_recovery: false,
                     };
                     // A locked note's plaintext draft must never go to the
                     // recovery store. An unlocked one goes there when possible;
@@ -8293,8 +8388,9 @@ impl State {
                             retain = true;
                         }
                     }
-                    if retain && let (Some(path), Some(rel)) = (path, rel) {
-                        retained_draft = Some((path, rel, draft));
+                    draft.retained_recovery = retain;
+                    if retain && let Some(path) = path {
+                        retained_draft = Some((path, draft));
                     }
                 }
                 if has_open {
@@ -8303,22 +8399,13 @@ impl State {
                     self.conflict = None;
                     self.dirty_at = None;
                 }
-                if saved_recovery {
-                    self.recovered = self.recovery.scan();
-                }
-                if let Some((path, rel, draft)) = retained_draft {
+                let mut retained_saved = false;
+                if let Some((path, draft)) = retained_draft {
                     self.parked_drafts.insert(path, draft);
-                    if !self
-                        .recovered
-                        .iter()
-                        .any(|entry| entry.rel == rel && entry.slot == RecoverySlot::Editor)
-                    {
-                        self.recovered.push(RecoveryEntry {
-                            rel,
-                            ts: self.now.max(0.0) as u64,
-                            slot: RecoverySlot::Editor,
-                        });
-                    }
+                    retained_saved = true;
+                }
+                if saved_recovery || retained_saved {
+                    self.refresh_recovered_rows();
                 }
             }
         }
