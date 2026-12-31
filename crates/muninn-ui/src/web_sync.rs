@@ -1276,6 +1276,9 @@ impl State {
             self.dirty() || self.conflict.is_some() || self.board_dirty() || self.kanban_dirty();
         reindex_or_reload(self, preserve);
         if preserve {
+            if self.board_dirty() || self.kanban_dirty() {
+                self.refresh_clean_selected_note();
+            }
             self.web_sync.status.push(' ');
             self.web_sync
                 .status
@@ -1358,6 +1361,31 @@ mod tests {
             refresh: refresh.map(|token| Zeroizing::new(token.to_owned())),
             expires_unix_ms: expires,
         }
+    }
+
+    #[test]
+    fn an_index_only_refresh_reloads_a_clean_selected_note_changed_by_sync() {
+        let (mut state, store, _vault) = state_with_store();
+        let a = state.vault.resolve("A").expect("A");
+        state.open_note(a);
+        state.kanban_card = Some(crate::kanban_edit::CardSlot {
+            lane: 0,
+            index: 0,
+            new: false,
+        });
+        assert!(
+            state.kanban_dirty(),
+            "kanban edit keeps the index-only path"
+        );
+        store.put_file("A.md", b"# A changed by sync\n");
+        state.reindex_after_web_sync();
+        assert!(state.kanban_dirty(), "the unsaved kanban edit survives");
+        assert_eq!(
+            state.editor.text, "# A changed by sync\n",
+            "the clean open note reloads from the refreshed index"
+        );
+        assert_eq!(state.saved, "# A changed by sync\n");
+        assert!(!state.dirty(), "the refreshed note is clean");
     }
 
     #[test]

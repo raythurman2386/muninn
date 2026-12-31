@@ -1317,7 +1317,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::PaletteKeywordsCopyNoteAsMarkdown => "copy note markdown clipboard",
         Key::PaletteSectionTemplates => "Templates",
-        Key::TemplatePickerTitle => "Insert template",
+        Key::TemplatePickerTitle => "Choose template for new note",
         Key::TemplatePickerEmpty => "No templates in this folder",
         Key::StatusNoteCopied => "Copied note as Markdown",
         Key::StatusReadingTime => "min read",
@@ -1411,6 +1411,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestoreConflict => "The note changed on disk before it could be restored",
         Key::HistoryRestoreFailed => "Could not restore that version",
         Key::HistoryRestored => "Note restored from version history",
+        Key::HistoryCleanupDone => "Removed the remaining plaintext version history",
+        Key::LockHistoryCleanupFailed => {
+            "Note locked, but its plaintext version history could not be removed. Retry cleanup from the command palette or clear the app state folder."
+        }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Save or resolve the current note before restoring a saved version"
         }

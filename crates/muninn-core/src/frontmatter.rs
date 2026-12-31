@@ -87,6 +87,19 @@ impl Frontmatter {
                 continue;
             };
             saw_key = true;
+            if let Some(mark) = raw.chars().next().filter(|c| matches!(c, '"' | '\''))
+                && quote_open_after(&raw[mark.len_utf8()..], mark)
+            {
+                while let Some(&(next_line, _)) = lines.get(index) {
+                    if next_line.trim_end() == "---" || next_line.trim_end() == "..." {
+                        break;
+                    }
+                    index += 1;
+                    if !quote_open_after(next_line, mark) {
+                        break;
+                    }
+                }
+            }
             let value = match block_scalar_header(raw) {
                 Some(header) => {
                     let content = block_scalar_content(&lines, &mut index, header.indent);
@@ -296,7 +309,11 @@ pub fn remove_property(source: &str, key: &str) -> Result<String, FrontmatterEdi
 
 fn validate_key(key: &str) -> Result<(), FrontmatterEditError> {
     if key.is_empty()
-        || key.starts_with(['#', '-'])
+        || key.starts_with([
+            '#', '-', '?', ':', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%',
+            '@', '`',
+        ])
+        || key.starts_with("...")
         || key
             .chars()
             .any(|c| c == ':' || c.is_whitespace() || c.is_control())
@@ -474,7 +491,8 @@ fn locate_key<'a>(
             nested: false,
         });
     }
-    let ranges = block_scalar_ranges(content, &keys);
+    let mut ranges = block_scalar_ranges(content, &keys);
+    ranges.extend(quoted_scalar_ranges(content));
     let nested = content
         .iter()
         .enumerate()
@@ -487,10 +505,14 @@ fn locate_key<'a>(
 }
 
 fn top_keys<'a>(content: &[EditLine<'a>]) -> Vec<TopKey<'a>> {
+    let quoted = quoted_scalar_ranges(content);
     content
         .iter()
         .enumerate()
         .filter_map(|(index, line)| {
+            if line_in_ranges(index, &quoted) {
+                return None;
+            }
             let trimmed = line.text.trim_start();
             if line.text.trim().is_empty()
                 || trimmed.starts_with('#')
@@ -503,6 +525,71 @@ fn top_keys<'a>(content: &[EditLine<'a>]) -> Vec<TopKey<'a>> {
             Some(TopKey { index, key, colon })
         })
         .collect()
+}
+
+/// Line ranges (excluding their opening key line) that belong to a quoted
+/// scalar spanning more than one line. YAML lets a double- or single-quoted
+/// value continue on later lines; those lines are content, not top-level keys.
+fn quoted_scalar_ranges(content: &[EditLine<'_>]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < content.len() {
+        let line = &content[index];
+        let trimmed = line.text.trim_start();
+        if line.text.trim().is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('-')
+            || line.text.starts_with([' ', '\t'])
+        {
+            index += 1;
+            continue;
+        }
+        let Some((_, colon)) = split_key_line(line.text) else {
+            index += 1;
+            continue;
+        };
+        let after_colon = &line.text[colon + 1..];
+        let raw = after_colon.trim_start();
+        let Some(mark) = raw.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            index += 1;
+            continue;
+        };
+        let quote_at = line.text.len() - raw.len();
+        if !quote_open_after(&line.text[quote_at + mark.len_utf8()..], mark) {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let mut end = start;
+        while end < content.len() {
+            if !quote_open_after(content[end].text, mark) {
+                end += 1;
+                break;
+            }
+            end += 1;
+        }
+        ranges.push((start, end));
+        index = end.max(index + 1);
+    }
+    ranges
+}
+
+fn quote_open_after(text: &str, mark: char) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if mark == '"' && c == '\\' {
+            chars.next();
+            continue;
+        }
+        if c == mark {
+            if mark == '\'' && chars.peek() == Some(&'\'') {
+                chars.next();
+                continue;
+            }
+            return false;
+        }
+    }
+    true
 }
 
 fn block_scalar_ranges(content: &[EditLine<'_>], keys: &[TopKey<'_>]) -> Vec<(usize, usize)> {
@@ -579,6 +666,7 @@ fn nested_key_matches(text: &str, key: &str) -> bool {
 fn comment_offset(raw: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
+    let mut at_value_start = true;
     for (at, c) in raw.char_indices() {
         if escaped {
             escaped = false;
@@ -593,9 +681,13 @@ fn comment_offset(raw: &str) -> Option<usize> {
                 }
             }
             None => match c {
-                '\'' | '"' => quote = Some(c),
                 '#' if at == 0 || raw[..at].ends_with(char::is_whitespace) => return Some(at),
-                _ => {}
+                '\'' | '"' if at_value_start => {
+                    quote = Some(c);
+                    at_value_start = false;
+                }
+                c if c.is_whitespace() => {}
+                _ => at_value_start = false,
             },
         }
     }
@@ -1735,5 +1827,45 @@ mod edit_tests {
         let updated = set_property(source, "标题", "新").expect("unicode key");
         assert_eq!(updated, "---\n标题: 新\n---\nBody\n");
         assert_eq!(Frontmatter::parse(&updated).text("标题"), Some("新"));
+    }
+
+    #[test]
+    fn multiline_quoted_scalar_content_is_not_a_top_level_key() {
+        let source = "---\ndesc: \"line\nstatus: draft\nnext: text\nend\"\n---\nBody\n";
+        let parsed = Frontmatter::parse(source);
+        assert_eq!(parsed.get("status"), None, "status is inside desc");
+        assert_eq!(parsed.get("next"), None);
+        assert_eq!(remove_property(source, "status").unwrap(), source);
+        assert_eq!(
+            set_property(source, "desc", "x"),
+            Err(FrontmatterEditError::UnsupportedShape)
+        );
+        let added = set_property(source, "status", "x").unwrap();
+        assert!(
+            added.ends_with("end\"\nstatus: x\n---\nBody\n"),
+            "a real status key is appended after the quoted scalar: {added:?}"
+        );
+    }
+
+    #[test]
+    fn apostrophes_in_plain_scalars_keep_the_trailing_comment() {
+        let source = "---\ntitle: Bob's note # keep me\n---\n";
+        assert_eq!(
+            set_property(source, "title", "new").unwrap(),
+            "---\ntitle: new # keep me\n---\n"
+        );
+    }
+
+    #[test]
+    fn keys_requiring_yaml_syntax_are_refused() {
+        for key in [
+            "[broken", "{map", "'quoted", "&anchor", "*alias", "!tag", ">fold",
+        ] {
+            assert_eq!(
+                set_property("Body\n", key, "v"),
+                Err(FrontmatterEditError::InvalidKey),
+                "{key:?}"
+            );
+        }
     }
 }

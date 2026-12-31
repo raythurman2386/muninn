@@ -1,6 +1,6 @@
 //! Application state: the open vault, note, editor, graph and camera.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 #[cfg(feature = "native")]
 use std::ffi::OsString;
@@ -1220,6 +1220,9 @@ pub struct State {
     /// `None` when a browser has no registered state home; history calls then
     /// stay a no-op instead of panicking.
     history_backend: Option<HistoryBackend>,
+    /// Locked notes whose pre-lock plaintext history could not be removed;
+    /// the palette offers a retry until cleanup succeeds.
+    pub(crate) pending_history_cleanup: BTreeSet<String>,
     /// SAF-05 recovery files for this vault (XDG state, never the vault).
     pub(crate) recovery: RecoveryStore,
     /// Per-note encryption (#133): the notes unlocked in this window, each with
@@ -1856,6 +1859,7 @@ impl State {
             fx_accent: std::cell::Cell::new([0.35, 0.55, 0.95]),
             fx_muted: std::cell::Cell::new([0.45, 0.48, 0.55]),
             history_backend,
+            pending_history_cleanup: BTreeSet::new(),
             recovery,
             lock_sessions: NoteSessions::default(),
             lock_revs: LockRevs::at(&state_home, &root),
@@ -3101,6 +3105,7 @@ impl State {
         self.history_browser = None;
         self.history_return_editor = false;
         self.history_return_search = false;
+        self.pending_history_cleanup.clear();
         self.startup_error = None;
         self.error = None;
         self.welcome = false;
@@ -3237,14 +3242,17 @@ impl State {
         let mut actions = PaletteAction::ALL.to_vec();
         // #240 slice 6e / #468: export/import exist only where a host
         // registered its archive destination (the browser's download, the
-        // phone's SAF pickers), so the desktop palette (and a browser tab that
-        // never mounted storage) does not offer dead rows.
+        // phone's SAF pickers, or desktop's native file dialogs), so a browser
+        // tab that never mounted storage does not offer dead rows.
         if crate::vault_transfer::available() {
             actions.push(PaletteAction::ExportVault);
             actions.push(PaletteAction::ImportVault);
         }
         if self.can_convert_to_kanban() {
             actions.push(PaletteAction::ConvertToKanban);
+        }
+        if !self.pending_history_cleanup.is_empty() {
+            actions.push(PaletteAction::RetryHistoryCleanup);
         }
         // The pin and copy rows live in ALL so the palette's fixed action order
         // stays stable, but a contextual command is only offered when valid.
@@ -3536,6 +3544,9 @@ impl State {
                 self.open_properties_edit();
             }
             PaletteAction::OpenDailyNote => self.open_daily_note(),
+            PaletteAction::RetryHistoryCleanup => {
+                self.retry_history_cleanup();
+            }
             PaletteAction::NewFromTemplate => self.open_template_picker(),
             PaletteAction::TogglePin => {
                 if let Some(id) = self.selected {
@@ -3658,7 +3669,7 @@ impl State {
         note_export_bytes(&self.vault, id, EXPORT_MARKDOWN)
     }
 
-    /// The self-contained offline HTML document exported for note `id`, or an
+    /// The offline single-file HTML document exported for note `id`, or an
     /// error key for a missing or locked-closed note.
     pub fn export_note_html_bytes(&self, id: usize) -> Result<Vec<u8>, TextKey> {
         note_export_bytes(&self.vault, id, EXPORT_HTML)
@@ -3761,7 +3772,7 @@ impl State {
     }
 
     /// Open Rune's save dialog and export the selected readable note as a
-    /// self-contained offline HTML document.
+    /// single-file offline HTML document (attachment paths are vault-root-relative).
     pub fn export_note_html(&mut self, tx: &mut rune::Tx) {
         self.begin_export_note(tx, EXPORT_HTML);
     }
@@ -5285,6 +5296,24 @@ impl State {
     #[must_use]
     pub fn properties_edit_open(&self) -> bool {
         self.properties_edit.is_some()
+    }
+
+    /// Whether the open Properties modal has edits not yet saved.
+    fn properties_edit_pending(&self) -> bool {
+        let Some(edit) = self.properties_edit.as_ref() else {
+            return false;
+        };
+        edit.rows.iter().any(|row| {
+            if row.read_only {
+                return false;
+            }
+            match row.original_key.as_deref() {
+                Some(original) => {
+                    row.remove || row.key.text != original || row.value.text != row.original_value
+                }
+                None => !row.key.text.is_empty() || !row.value.text.is_empty(),
+            }
+        })
     }
 
     /// The catalog key of the Properties editor's current inline error.
@@ -7237,16 +7266,42 @@ impl State {
                 self.load_note_at(id, false);
                 // Locking must not leave the pre-lock plaintext versions in
                 // local history; later saves record envelope snapshots again.
+                // A failed cleanup keeps the encrypted file but warns honestly
+                // and records the note for a palette retry.
+                let mut cleanup_failed = false;
                 if let Some(rel) = self.note_rel(id) {
-                    self.clear_history_after_lock(&rel);
+                    match self.clear_history_after_lock(&rel) {
+                        Ok(_) => {
+                            self.pending_history_cleanup.remove(&rel);
+                        }
+                        Err(error) => {
+                            cleanup_failed = true;
+                            self.log_event(
+                                "history-failed",
+                                &format!("{rel}: lock cleanup failed: {error}"),
+                            );
+                            self.pending_history_cleanup.insert(rel);
+                        }
+                    }
                 }
                 self.refresh_history();
                 self.graph.sync(&self.vault);
                 self.graph_cards_changed();
                 self.refresh_watch();
                 self.lock_prompt = None;
-                self.error = None;
-                self.log_event("lock", &format!("{}: locked", self.note_key(id)));
+                if cleanup_failed {
+                    self.error = Some(t(TextKey::LockHistoryCleanupFailed).to_owned());
+                    self.log_event(
+                        "lock",
+                        &format!(
+                            "{}: locked; plaintext history cleanup failed",
+                            self.note_key(id)
+                        ),
+                    );
+                } else {
+                    self.error = None;
+                    self.log_event("lock", &format!("{}: locked", self.note_key(id)));
+                }
             }
             Ok(false) => {
                 // Another writer changed the file first; nothing was written.
@@ -7388,6 +7443,15 @@ impl State {
         if self.dirty()
             && let Some(rel) = self.selected_rel().map(str::to_owned)
         {
+            self.lock_sessions.touch(&rel, now);
+        }
+        let parked_dirty: Vec<String> = self
+            .parked_drafts
+            .iter()
+            .filter(|(_, draft)| draft.text != draft.saved || draft.conflict.is_some())
+            .filter_map(|(path, _)| muninn_core::rel_path(path, &self.vault.root))
+            .collect();
+        for rel in parked_dirty {
             self.lock_sessions.touch(&rel, now);
         }
         let expired = self.lock_sessions.expire(now);
@@ -7723,6 +7787,12 @@ impl State {
                 self.note_ocr_images_changed();
             }
             self.watched = Some(snapshot);
+            return false;
+        }
+        if self.properties_edit_pending() {
+            // Keep the pending Properties rows on screen; retry after the modal
+            // is saved or cancelled instead of discarding them under the user.
+            self.watched = Some(previous);
             return false;
         }
         if let Some(id) = self.selected {
@@ -8154,6 +8224,27 @@ impl State {
     /// live unlocked-note overlays are snapshotted and reinstalled, and the
     /// positional selection (and conflict note id) is rebound by path/rel
     /// instead of being left pointing at whatever note now owns the old id.
+    /// `refresh_index_only` keeps the editor buffer, so a clean selected note
+    /// whose file changed during the run would still show and save the
+    /// pre-sync text. Reload just that clean editor from the refreshed index.
+    pub(crate) fn refresh_clean_selected_note(&mut self) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(note) = self.vault.notes.get(id) else {
+            return;
+        };
+        let changed = note
+            .readable_source()
+            .is_some_and(|source| source != self.saved);
+        if !changed || note.is_locked() {
+            return;
+        }
+        if let Err(error) = self.load_disk_into_editor(id) {
+            self.error = Some(muninn_i18n::could_not_reload_note(error));
+        }
+    }
+
     pub(crate) fn refresh_index_only(&mut self) {
         // Re-read through the vault's own store: an `FsStore` is the same
         // filesystem walk as before, while a browser vault keeps its OPFS
@@ -8271,6 +8362,10 @@ impl State {
         // C-01: a reopen replaces the editor and index. Never do that over a
         // buffer that could not be saved; callers such as board rename and the
         // watcher rely on this guard to keep the dirty buffer/conflict intact.
+        if self.properties_edit_pending() {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            return;
+        }
         if !self.flush_or_refuse() {
             return;
         }
@@ -8891,18 +8986,16 @@ impl State {
         let preimage = self.history_preimage(id);
         match self.vault.rename_note(id, name) {
             Ok(path) => {
-                self.record_history_preimage(preimage);
-                self.error = None;
-                if let Some(old) = old_rel.as_deref()
-                    && let Some(new_rel) = self
-                        .vault
-                        .notes
-                        .get(id)
-                        .map(|note| note.rel.clone())
-                        .filter(|rel| rel != old)
-                {
-                    self.retarget_open_kanban(old, &new_rel, id);
+                let new_rel = self.vault.notes.get(id).map(|note| note.rel.clone());
+                if let (Some(old), Some(new)) = (old_rel.as_deref(), new_rel.as_deref()) {
+                    self.migrate_history_note(old, new);
+                    self.retarget_note_lists_note(old, new);
+                    self.retarget_open_kanban(old, new, id);
+                    self.record_history_preimage_at(preimage, new);
+                } else {
+                    self.record_history_preimage(preimage);
                 }
+                self.error = None;
                 let failures = if rewrite {
                     let stem = self
                         .vault
@@ -9032,13 +9125,15 @@ impl State {
             self.error = Some(t(TextKey::LockRefusedSave).to_owned());
             return;
         }
-        self.record_history_preimage(preimage);
         let new_rel = self
             .vault
             .notes
             .get(id)
             .map(|note| note.rel.clone())
             .unwrap_or(new_rel);
+        self.migrate_history_note(&old_rel, &new_rel);
+        self.retarget_note_lists_note(&old_rel, &new_rel);
+        self.record_history_preimage_at(preimage, &new_rel);
         if let Err(error) = key.rebind(&new_id) {
             self.log_event("lock-rename-rebind-failed", &format!("{new_rel}: {error}"));
         }
@@ -9396,23 +9491,95 @@ impl State {
         }
     }
 
-    /// Remove a newly locked note's earlier plaintext history. Best-effort like
-    /// recording (a read-only state home never blocks the lock), but every
-    /// removable version is deleted and any failure is logged.
-    fn clear_history_after_lock(&self, rel: &str) {
+    /// Follow a note's history when the note is renamed or moved.
+    fn migrate_history_note(&self, old_rel: &str, new_rel: &str) {
+        if old_rel == new_rel {
+            return;
+        }
         let Some(backend) = self.history_backend.as_ref() else {
             return;
         };
-        match backend.store.remove_note(rel) {
-            Ok(removed) => {
-                if removed > 0 {
-                    self.log_event(
-                        "history-locked",
-                        &format!("{rel}: removed {removed} pre-lock version(s)"),
-                    );
+        if let Err(error) = backend.store.rename_note(old_rel, new_rel) {
+            self.log_event(
+                "history-failed",
+                &format!("rename {old_rel} -> {new_rel}: {error}"),
+            );
+        }
+    }
+
+    /// Follow the history of every note under a renamed folder.
+    fn migrate_history_folder(&self, old_folder: &str, new_folder: &str) {
+        let Some(backend) = self.history_backend.as_ref() else {
+            return;
+        };
+        if let Err(error) = backend.store.rename_folder(old_folder, new_folder) {
+            self.log_event(
+                "history-failed",
+                &format!("rename folder {old_folder} -> {new_folder}: {error}"),
+            );
+        }
+    }
+
+    /// Remove a newly locked note's earlier plaintext history. Every removable
+    /// version is attempted; an error is returned so the lock caller can warn
+    /// that plaintext history remains and offer a cleanup retry.
+    fn clear_history_after_lock(&self, rel: &str) -> io::Result<usize> {
+        let Some(backend) = self.history_backend.as_ref() else {
+            return Ok(0);
+        };
+        let removed = backend.store.remove_note(rel)?;
+        if removed > 0 {
+            self.log_event(
+                "history-locked",
+                &format!("{rel}: removed {removed} pre-lock version(s)"),
+            );
+        }
+        Ok(removed)
+    }
+
+    /// Whether a locked note still has plaintext history waiting for cleanup
+    /// after a failed lock-time removal.
+    #[must_use]
+    pub fn history_cleanup_pending(&self) -> bool {
+        !self.pending_history_cleanup.is_empty()
+    }
+
+    /// Retry clearing the pre-lock plaintext history of every locked note whose
+    /// earlier cleanup failed. Returns whether all pending cleanups succeeded.
+    pub fn retry_history_cleanup(&mut self) -> bool {
+        let pending: Vec<String> = self.pending_history_cleanup.iter().cloned().collect();
+        if pending.is_empty() {
+            return true;
+        }
+        let Some(backend) = self.history_backend.as_ref() else {
+            self.error = Some(t(TextKey::HistoryUnavailable).to_owned());
+            return false;
+        };
+        let mut failed = Vec::new();
+        for rel in pending {
+            match backend.store.remove_note(&rel) {
+                Ok(removed) => {
+                    if removed > 0 {
+                        self.log_event(
+                            "history-locked",
+                            &format!("{rel}: removed {removed} pre-lock version(s)"),
+                        );
+                    }
+                }
+                Err(error) => {
+                    self.log_event("history-failed", &format!("{rel}: {error}"));
+                    failed.push(rel);
                 }
             }
-            Err(error) => self.log_event("history-failed", &format!("{rel}: {error}")),
+        }
+        self.pending_history_cleanup = failed.into_iter().collect();
+        if self.pending_history_cleanup.is_empty() {
+            self.error = None;
+            self.notice = Some(t(TextKey::HistoryCleanupDone).to_owned());
+            true
+        } else {
+            self.error = Some(t(TextKey::LockHistoryCleanupFailed).to_owned());
+            false
         }
     }
 
@@ -9425,6 +9592,76 @@ impl State {
     fn record_history_preimage(&self, preimage: Option<(String, Vec<u8>)>) {
         if let Some((rel, bytes)) = preimage {
             self.record_history_bytes(&rel, &bytes);
+        }
+    }
+
+    fn record_history_preimage_at(&self, preimage: Option<(String, Vec<u8>)>, rel: &str) {
+        if let Some((_, bytes)) = preimage {
+            self.record_history_bytes(rel, &bytes);
+        }
+    }
+
+    /// Follow a renamed or moved note in the pinned and recent lists.
+    fn retarget_note_lists_note(&mut self, old_rel: &str, new_rel: &str) {
+        if old_rel == new_rel {
+            return;
+        }
+        let key = self.current_vault_key();
+        let mut changed = false;
+        for map in [
+            &mut self.settings.pinned_notes,
+            &mut self.settings.recent_notes,
+        ] {
+            let Some(list) = map.get_mut(&key) else {
+                continue;
+            };
+            let before = list.clone();
+            for entry in list.iter_mut() {
+                if entry == old_rel {
+                    *entry = new_rel.to_owned();
+                }
+            }
+            let mut seen = HashSet::new();
+            list.retain(|entry| seen.insert(entry.clone()));
+            changed |= *list != before;
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// Follow every pinned/recent note under a renamed folder.
+    fn retarget_note_lists_folder(&mut self, old_folder: &str, new_folder: &str) {
+        let old_prefix = format!("{}/", old_folder.trim_matches('/'));
+        if old_prefix == "/" {
+            return;
+        }
+        let new_prefix = if new_folder.trim_matches('/').is_empty() {
+            String::new()
+        } else {
+            format!("{}/", new_folder.trim_matches('/'))
+        };
+        let key = self.current_vault_key();
+        let mut changed = false;
+        for map in [
+            &mut self.settings.pinned_notes,
+            &mut self.settings.recent_notes,
+        ] {
+            let Some(list) = map.get_mut(&key) else {
+                continue;
+            };
+            let before = list.clone();
+            for entry in list.iter_mut() {
+                if let Some(rest) = entry.strip_prefix(&old_prefix) {
+                    *entry = format!("{new_prefix}{rest}");
+                }
+            }
+            let mut seen = HashSet::new();
+            list.retain(|entry| seen.insert(entry.clone()));
+            changed |= *list != before;
+        }
+        if changed {
+            self.save_settings();
         }
     }
 
@@ -9553,17 +9790,9 @@ impl State {
             self.error = Some(t(TextKey::HistoryRestoreLocked).to_owned());
             return false;
         }
-        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeHistoryRestore) {
-            self.notice = None;
-            return false;
-        }
-        let path = match self.vault.notes.get(id) {
-            Some(note) => note.path.clone(),
-            None => {
-                self.error = Some(t(TextKey::NoteNoLongerIndexed).to_owned());
-                return false;
-            }
-        };
+        // Capture the selected version before flushing: a dirty save records a
+        // new preimage, and at the per-note cap that prune could otherwise
+        // delete the very version the user asked to restore.
         let Some(bytes) = self
             .history_backend
             .as_ref()
@@ -9576,6 +9805,17 @@ impl State {
         let Ok(restored) = String::from_utf8(bytes) else {
             self.error = Some(t(TextKey::HistoryRestoreInvalid).to_owned());
             return false;
+        };
+        if !self.flush_or_refuse_with(TextKey::ErrorSaveNoteBeforeHistoryRestore) {
+            self.notice = None;
+            return false;
+        }
+        let path = match self.vault.notes.get(id) {
+            Some(note) => note.path.clone(),
+            None => {
+                self.error = Some(t(TextKey::NoteNoLongerIndexed).to_owned());
+                return false;
+            }
         };
         let expected = if self.selected == Some(id) {
             match self.expected_disk {
@@ -9855,6 +10095,7 @@ impl State {
         }
         let was_selected = self.selected == Some(id);
         let old_path = was_selected.then(|| self.selected_path.clone()).flatten();
+        let old_rel = self.vault.notes.get(id).map(|note| note.rel.clone());
         let inbound = if rewrite {
             self.vault.link_referrers(id)
         } else {
@@ -9863,7 +10104,14 @@ impl State {
         let preimage = self.history_preimage(id);
         match self.vault.move_note(id, folder) {
             Ok(path) => {
-                self.record_history_preimage(preimage);
+                let new_rel = self.vault.notes.get(id).map(|note| note.rel.clone());
+                if let (Some(old), Some(new)) = (old_rel.as_deref(), new_rel.as_deref()) {
+                    self.migrate_history_note(old, new);
+                    self.retarget_note_lists_note(old, new);
+                    self.record_history_preimage_at(preimage, new);
+                } else {
+                    self.record_history_preimage(preimage);
+                }
                 self.error = None;
                 let failures = if rewrite {
                     let stem = self
@@ -9952,13 +10200,15 @@ impl State {
         ) else {
             return;
         };
-        self.record_history_preimage(preimage);
         let new_rel = self
             .vault
             .notes
             .get(id)
             .map(|note| note.rel.clone())
             .unwrap_or(new_rel);
+        self.migrate_history_note(&old_rel, &new_rel);
+        self.retarget_note_lists_note(&old_rel, &new_rel);
+        self.record_history_preimage_at(preimage, &new_rel);
         if let Err(error) = key.rebind(&new_id) {
             self.log_event("lock-move-rebind-failed", &format!("{new_rel}: {error}"));
         }
@@ -10194,6 +10444,8 @@ impl State {
                     .strip_prefix(&self.vault.root)
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default();
+                self.migrate_history_folder(folder, &new_folder);
+                self.retarget_note_lists_folder(folder, &new_folder);
                 let failures = if rewrite && !new_folder.is_empty() {
                     self.vault
                         .rewrite_inbound_links_for_folder(folder, &new_folder, skipped)
@@ -11106,6 +11358,47 @@ impl State {
         self.goto_heading(heading, tx);
     }
 
+    /// Jump from an Outline row identified by its exact source offset, so
+    /// duplicate heading text (for example two `## Notes`) targets the entry
+    /// that was clicked in both Write and Read modes.
+    pub fn jump_to_outline_heading(&mut self, offset: usize, heading: &str, tx: &mut rune::Tx) {
+        self.pending_heading = None;
+        self.pending_top = false;
+        match self.mode {
+            Mode::Editor => {
+                let at = offset.min(self.editor.text.len());
+                self.editor.anchor = at;
+                self.editor.focus = at;
+            }
+            Mode::Preview => {
+                let ordinal = muninn_core::headings(&self.editor.text)
+                    .into_iter()
+                    .take_while(|(at, _)| *at < offset)
+                    .filter(|(_, name)| name == heading)
+                    .count();
+                let key = self.selected.and_then(|id| {
+                    let (source, _) = crate::view::reader_preview_source(self, id);
+                    muninn_core::headings(&source)
+                        .into_iter()
+                        .filter(|(_, name)| name == heading)
+                        .nth(ordinal)
+                        .map(|(at, _)| format!("heading-{at}"))
+                });
+                match key {
+                    Some(key) => {
+                        self.pending_heading = Some(heading.to_owned());
+                        tx.scroll_into_view_in("preview-scroll", key);
+                    }
+                    None => {
+                        self.pending_top = true;
+                        tx.scroll_to_y("preview-scroll", 0.0);
+                    }
+                }
+            }
+            Mode::Graph | Mode::Board | Mode::Kanban => {}
+        }
+    }
+
     /// EDT-04: place the caret on `heading` in Write mode, or scroll the reader
     /// in Read mode. A fragment that starts with `^` is a block id. A missing
     /// heading or block is not an error: the note opens at the top instead.
@@ -11731,16 +12024,12 @@ fn property_edit_rows(source: &str) -> Vec<PropertyEditRow> {
             let parsed = front.get(&key);
             let probe_ok = set_property(source, &key, "muninn_probe").is_ok()
                 && remove_property(source, &key).is_ok();
-            if probe_ok && let Some(value) = parsed {
-                let initial = match value {
-                    FrontmatterValue::Text(text) => text.clone(),
-                    FrontmatterValue::List(items) => items.join(", "),
-                };
+            if probe_ok && let Some(FrontmatterValue::Text(text)) = parsed {
                 PropertyEditRow {
                     key: TextEdit::new(key.clone()),
-                    value: TextEdit::new(initial.clone()),
+                    value: TextEdit::new(text.clone()),
                     original_key: Some(key),
-                    original_value: initial,
+                    original_value: text.clone(),
                     read_only: false,
                     raw: String::new(),
                     remove: false,
@@ -12088,6 +12377,8 @@ mod tests {
 
 #[cfg(test)]
 mod lock_quit_tests;
+#[cfg(test)]
+mod reviewer_tests;
 
 #[cfg(test)]
 mod store_switch_tests;

@@ -274,6 +274,24 @@ pub trait VaultStore: Send + Sync {
     /// The store's canonical spelling of `path`. Errors when it does not exist.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 
+    /// The store's identity key for a vault path. Two paths that address one
+    /// entry must return the same key (for example two case spellings on a
+    /// case-insensitive store); distinct entries on a case-sensitive store
+    /// stay distinct. The default resolves an existing entry through
+    /// [`canonicalize`](VaultStore::canonicalize) and otherwise keeps the
+    /// vault-relative spelling with `/` separators.
+    fn path_identity(&self, path: &Path) -> String {
+        if let Ok(real) = self.canonicalize(path)
+            && let Ok(rel) = real.strip_prefix(self.root())
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        path.strip_prefix(self.root())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
     /// Whether `path` exists (following symbolic links).
     fn exists(&self, path: &Path) -> bool {
         self.metadata(path).is_ok()
@@ -399,8 +417,13 @@ impl VaultStore for FsStore {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
                 Err(_) => {
                     // Some filesystems (FAT/exFAT, some network shares) have
-                    // no hard links. Fall back to an exclusive create of the
-                    // final name, still refusing to replace anything.
+                    // no hard links or no-replace publish. Fall back to an
+                    // exclusive create of the final name: it still refuses to
+                    // replace anything, but on these filesystems the final
+                    // name is visible while the bytes are written (a crash can
+                    // leave a partial new file). Removing the temp above is
+                    // skipped only here; that exposure is documented in
+                    // docs/compatibility.md.
                     let mut file = fs::OpenOptions::new()
                         .write(true)
                         .create_new(true)
@@ -1113,6 +1136,18 @@ impl VaultStore for MemoryStore {
             });
         }
         Err(not_found(path))
+    }
+
+    fn path_identity(&self, path: &Path) -> String {
+        self.rel_of(path)
+            .map(|rel| rel.to_lowercase())
+            .unwrap_or_else(|_| {
+                path.strip_prefix(&self.root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase()
+            })
     }
 }
 

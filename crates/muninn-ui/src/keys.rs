@@ -5,13 +5,24 @@ use rune::{Key, KeyEvent, Tx};
 use crate::{Mode, State};
 
 /// Whether this platform labels the primary command modifier with `⌘`.
-pub(crate) const MAC_CHORDS: bool = cfg!(target_os = "macos");
+/// Native builds use their compile-time target; web builds ask Rune for the
+/// browser's runtime platform, since wasm cannot know macOS at compile time.
+pub(crate) fn mac_chords() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        matches!(rune::KeyPlatform::current(), rune::KeyPlatform::Mac)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
 
 /// One platform chord label: macOS keeps its glyph form, Linux and Windows use
 /// the spelled `Ctrl` form. Keycap geometry and raw chord data stay unchanged;
 /// only the label drawn to the user goes through here.
-pub(crate) const fn chord_label(mac: &'static str, other: &'static str) -> &'static str {
-    if MAC_CHORDS { mac } else { other }
+pub(crate) fn chord_label(mac: &'static str, other: &'static str) -> &'static str {
+    if mac_chords() { mac } else { other }
 }
 
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {

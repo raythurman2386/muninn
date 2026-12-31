@@ -48,7 +48,7 @@ pub struct VaultTransferHooks {
     /// Open the host's file picker for an import. The picked bytes reach the
     /// shared UI through the host's next poll, which calls
     /// [`State::begin_vault_import`].
-    pub import: fn(&mut Tx),
+    pub import: fn(&mut State, &mut Tx),
 }
 
 static HOOKS: OnceLock<VaultTransferHooks> = OnceLock::new();
@@ -69,8 +69,8 @@ fn request_export(tx: &mut Tx) -> bool {
     HOOKS.get().map(|hooks| (hooks.export)(tx)).is_some()
 }
 
-fn request_import(tx: &mut Tx) -> bool {
-    HOOKS.get().map(|hooks| (hooks.import)(tx)).is_some()
+fn request_import(state: &mut State, tx: &mut Tx) -> bool {
+    HOOKS.get().map(|hooks| (hooks.import)(state, tx)).is_some()
 }
 
 /// Why an import could not be applied.
@@ -82,6 +82,8 @@ pub enum VaultImportError {
     /// The open note, board or kanban still has unsaved edits, or a conflict is
     /// waiting for a resolution. Nothing was written.
     Dirty,
+    /// A sync run owns the vault right now; retry when it finishes.
+    SyncRunning,
     /// The archive's files were written but the vault could not be re-indexed.
     Reload,
 }
@@ -92,6 +94,7 @@ impl VaultImportError {
     pub fn message(self) -> &'static str {
         t(match self {
             VaultImportError::Dirty => TextKey::WebImportRefusedDirty,
+            VaultImportError::SyncRunning => TextKey::SyncStatusWaitForRun,
             VaultImportError::Reload => TextKey::WebImportFailed,
         })
     }
@@ -133,7 +136,7 @@ impl State {
 
     /// Ask the registered host to open its file picker for an import.
     pub fn import_vault(&mut self, tx: &mut Tx) -> bool {
-        if request_import(tx) {
+        if request_import(self, tx) {
             return true;
         }
         self.error = Some(t(TextKey::WebImportUnavailable).to_owned());
@@ -153,6 +156,9 @@ impl State {
     pub fn begin_vault_import(&mut self) -> Result<Arc<dyn VaultStore>, VaultImportError> {
         if self.conflict.is_some() || self.dirty() || self.board_dirty() || self.kanban_dirty() {
             return Err(VaultImportError::Dirty);
+        }
+        if self.sync_is_running() {
+            return Err(VaultImportError::SyncRunning);
         }
         Ok(self.vault.store())
     }

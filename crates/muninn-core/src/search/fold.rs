@@ -107,6 +107,8 @@ pub(crate) struct FoldedText {
     orig_char_for_folded: Vec<usize>,
     /// Original byte offset for each original character, plus the end offset.
     orig_char_bytes: Vec<usize>,
+    /// Whether each original character is a combining mark dropped by folding.
+    orig_is_mark: Vec<bool>,
 }
 
 /// A match in folded text mapped back to the original text's offsets.
@@ -128,8 +130,10 @@ impl FoldedText {
         let mut folded = String::with_capacity(text.len());
         let mut orig_char_for_folded = Vec::with_capacity(text.len());
         let mut orig_char_bytes = Vec::new();
+        let mut orig_is_mark = Vec::new();
         for (index, (byte, ch)) in text.char_indices().enumerate() {
             orig_char_bytes.push(byte);
+            orig_is_mark.push(is_combining_mark(ch));
             let added = push_folded_char(ch, &mut folded);
             for _ in 0..added {
                 orig_char_for_folded.push(index);
@@ -140,6 +144,7 @@ impl FoldedText {
             text: folded,
             orig_char_for_folded,
             orig_char_bytes,
+            orig_is_mark,
         }
     }
 
@@ -175,7 +180,15 @@ impl FoldedText {
             return None;
         }
         let orig_char_start = *self.orig_char_for_folded.get(first)?;
-        let orig_char_end = *self.orig_char_for_folded.get(last - 1)? + 1;
+        let mut orig_char_end = *self.orig_char_for_folded.get(last - 1)? + 1;
+        while self
+            .orig_is_mark
+            .get(orig_char_end)
+            .copied()
+            .unwrap_or(false)
+        {
+            orig_char_end += 1;
+        }
         let byte_start = *self.orig_char_bytes.get(orig_char_start)?;
         let byte_end = *self.orig_char_bytes.get(orig_char_end)?;
         Some(FoldedRange {
@@ -184,5 +197,21 @@ impl FoldedText {
             char_start: orig_char_start,
             char_end: orig_char_end,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_includes_trailing_combining_marks() {
+        let folded = FoldedText::new("cafe\u{301}");
+        let ranges = folded.find_all_folded("cafe", 1);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].byte_start, 0);
+        assert_eq!(ranges[0].byte_end, "cafe\u{301}".len());
+        assert_eq!(ranges[0].char_start, 0);
+        assert_eq!(ranges[0].char_end, 5);
     }
 }

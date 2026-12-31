@@ -28,7 +28,7 @@ macro_rules! runtime {
     ($tmp:expr) => {
         runtime_from!(State::with_state_home(
             $tmp.path().to_path_buf(),
-            $tmp.path().with_extension("state"),
+            muninn_core::testing::cleaned_up($tmp.path().with_extension("state")),
         ))
     };
 }
@@ -64,6 +64,7 @@ fn palette_has(rt: &mut Runtime<State>, action: PaletteAction) -> bool {
 
 #[test]
 fn export_file_names_strip_path_and_control_characters_and_fall_back() {
+    muninn_i18n::set_lang(muninn_i18n::Lang::EnUs);
     assert_eq!(
         State::export_file_name("Report: Q1/Q2\\notes?\t", "md"),
         "Report Q1Q2notes.md"
@@ -228,7 +229,7 @@ fn locked_closed_notes_are_refused_and_unlocked_notes_export_plaintext() {
     let tmp = TempVault::new(&[("Plain.md", "# Plain\n"), ("Secret.md", "placeholder")]);
     let envelope = lock("Secret body\n", password, "Secret").expect("lock envelope");
     fs::write(tmp.path().join("Secret.md"), &envelope).expect("write envelope");
-    let home = tmp.path().with_extension("state");
+    let home = muninn_core::testing::cleaned_up(tmp.path().with_extension("state"));
     let mut rt = runtime_from!(State::with_state_home(
         tmp.path().to_path_buf(),
         home.clone(),

@@ -1,7 +1,10 @@
-//! Safe, self-contained Markdown → HTML export for a note.
+//! Safe, single-file Markdown → HTML export for a note.
+//!
+//! Image destinations resolved to attachments use vault-root-relative paths, so
+//! an exported note must remain at the vault root for those images to resolve.
 //!
 //! The renderer is intentionally pure and standard-library only. It emits a
-//! complete offline HTML5 document with inline CSS, no JavaScript and no
+//! complete offline HTML5 document with inline CSS, no JavaScript and no remote
 //! network assets. Raw HTML in the note is always escaped as text; links and
 //! image sources are filtered to safe schemes before they reach an attribute,
 //! so a note cannot inject script or event handlers into the exported page.
@@ -1282,6 +1285,7 @@ fn render_emphasis(
 
 fn find_delimiter_close(chars: &[char], start: usize, delim: char, count: usize) -> Option<usize> {
     let mut i = start;
+    let mut nested: Vec<usize> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' {
@@ -1299,17 +1303,40 @@ fn find_delimiter_close(chars: &[char], start: usize, delim: char, count: usize)
         }
         if c == delim {
             let run = count_run(chars, i, delim);
-            if run == count && i > start && !chars[i - 1].is_whitespace() {
-                if delim == '_'
-                    && count == 1
-                    && i + run < chars.len()
-                    && chars[i + run].is_alphanumeric()
-                    && chars[i - 1].is_alphanumeric()
-                {
+            let can_close = i > start && !chars[i - 1].is_whitespace();
+            let can_open = i + run < chars.len() && !chars[i + run].is_whitespace();
+            if can_close {
+                let mut remaining = run;
+                let mut consumed = 0usize;
+                while let Some(&top) = nested.last() {
+                    if remaining < top {
+                        break;
+                    }
+                    remaining -= top;
+                    consumed += top;
+                    nested.pop();
+                }
+                if remaining >= count && nested.is_empty() {
+                    let at = i + consumed;
+                    let intra_word = delim == '_'
+                        && count == 1
+                        && at > 0
+                        && chars[at - 1].is_alphanumeric()
+                        && chars.get(at + count).is_some_and(|c| c.is_alphanumeric());
+                    if !intra_word {
+                        return Some(at);
+                    }
                     i += run;
                     continue;
                 }
-                return Some(i);
+                if remaining > 0 && can_open {
+                    nested.push(remaining);
+                }
+                i += run;
+                continue;
+            }
+            if can_open {
+                nested.push(run);
             }
             i += run;
             continue;
@@ -1488,12 +1515,46 @@ fn unescape_markdown(text: &str) -> String {
         if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1].is_ascii_punctuation() {
             out.push(chars[i + 1]);
             i += 2;
+        } else if chars[i] == '&'
+            && let Some((decoded, used)) = decode_character_reference(&chars[i..])
+        {
+            out.push(decoded);
+            i += used;
         } else {
             out.push(chars[i]);
             i += 1;
         }
     }
     out
+}
+
+/// Decode one HTML/Markdown character reference at the start of `chars`.
+fn decode_character_reference(chars: &[char]) -> Option<(char, usize)> {
+    let end = chars.iter().take(16).position(|&c| c == ';')?;
+    let name: String = chars[1..end].iter().collect();
+    if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        return u32::from_str_radix(hex, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| (c, end + 1));
+    }
+    if let Some(dec) = name.strip_prefix('#') {
+        return dec
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| (c, end + 1));
+    }
+    let decoded = match name.as_str() {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{00a0}',
+        _ => return None,
+    };
+    Some((decoded, end + 1))
 }
 
 fn plain_text_from_label(raw: &str) -> String {
@@ -1942,5 +2003,20 @@ mod tests {
         has(&output, "bad");
         lacks(&output, "javascript:");
         lacks(&output, "src=\"javascript");
+    }
+
+    #[test]
+    fn markdown_character_references_decode_before_attribute_escaping() {
+        let output = html("[web](https://example.com/?a=1&amp;b=2)");
+        has(&output, "href=\"https://example.com/?a=1&amp;b=2\"");
+        lacks(&output, "&amp;amp;");
+    }
+
+    #[test]
+    fn shared_closing_delimiters_nest_strong_and_emphasis() {
+        let output = html("**bold and *italic*** and *italic and **bold***");
+        has(&output, "<strong>bold and <em>italic</em></strong>");
+        has(&output, "<em>italic and <strong>bold</strong></em>");
+        lacks(&output, "**bold");
     }
 }

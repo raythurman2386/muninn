@@ -20,7 +20,7 @@ fn runtime(tmp: &TempVault, note_template: &str) -> Runtime<State> {
     let mut rt = Runtime::new(
         State::with_settings(
             tmp.path().to_path_buf(),
-            tmp.path().with_extension("state"),
+            muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
             tmp.path().with_extension("config"),
             settings,
         ),
@@ -96,8 +96,10 @@ fn an_empty_template_keeps_the_original_note_body() {
 #[test]
 fn template_variables_expand_and_unknown_variables_stay_literal() {
     let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
-    let state =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let expanded = state.expand_template_at(
         "# {{title}}\n\n{{date}} at {{time}}\n{{cursor}}Next {{unknown}} / {{title}}",
         "Plan",
@@ -216,7 +218,7 @@ fn template_creation_uses_the_vault_store_and_missing_template_folder_is_tolerat
     let empty_tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
     let mut empty_state = State::with_state_home(
         empty_tmp.path().to_path_buf(),
-        empty_tmp.path().with_extension("state"),
+        muninn_core::testing::cleaned_up(empty_tmp.path().with_extension("state")),
     );
     assert!(
         empty_state.template_notes().is_empty(),
@@ -242,7 +244,10 @@ fn template_creation_uses_the_vault_store_and_missing_template_folder_is_tolerat
         b"# {{title}}\n\n{{cursor}}Body {{unknown}}\n",
     );
     let handle: Arc<dyn VaultStore> = store.clone();
-    let mut state = State::with_state_home(root.clone(), root.with_extension("store-state"));
+    let mut state = State::with_state_home(
+        root.clone(),
+        muninn_core::testing::cleaned_up(root.with_extension("store-state")),
+    );
     state.install_store(handle).expect("store installs");
     let alpha = state.vault.resolve("Alpha").expect("Alpha");
     state.open_note(alpha);

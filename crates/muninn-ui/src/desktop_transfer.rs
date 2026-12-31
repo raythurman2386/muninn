@@ -92,13 +92,17 @@ fn export(tx: &mut Tx) {
 }
 
 /// Start an import: pick one file, then read and parse it on a worker.
-fn import(tx: &mut Tx) {
+fn import(state: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: t(TextKey::VaultImportDialogTitle).to_owned(),
         ..Default::default()
     }
     .filter(t(TextKey::WebArchiveFileType), IMPORT_EXTENSIONS);
-    tx.pick_file(options, |state: &mut State, result, tx| {
+    // Bind the archive to the vault that opened the picker, before the dialog
+    // can be answered: a vault switch while it is open must not move the
+    // import into the next vault.
+    let vault = state.vault.root.clone();
+    tx.pick_file(options, move |state: &mut State, result, tx| {
         let handle = match result {
             Ok(Some(handle)) => handle,
             Ok(None) => return,
@@ -110,11 +114,9 @@ fn import(tx: &mut Tx) {
                 return;
             }
         };
-        // Bind the archive to the vault that opened the picker: a switch while
-        // the worker reads and parses must not let it land in the next vault.
-        let vault = state.vault.root.clone();
         // Reading and parsing only look at the picked document; the vault is
         // untouched until the poll loop applies the members under the guard.
+        let vault = vault.clone();
         spawn(move || import_outcome(handle, vault));
     });
 }

@@ -9,15 +9,18 @@
 //! # Layout
 //!
 //! ```text
-//! muninn/history/<hex(vault-id)>/<hex(vault-relative-rel)>/<unix-secs>-<seq>
+//! muninn/history/<hex(vault-id)>/<hex path chunks…>/<unix-secs>-<seq>
 //! ```
 //!
 //! Both the vault id and the vault-relative note path are hex-encoded byte
-//! for byte. Every key segment is therefore lowercase ASCII hex (plus the
-//! `/` separators and `-` before the sequence), so arbitrary Unicode, nested
-//! paths, backslashes and even `..` in a note path can never escape or alias
-//! another note. Values are the raw snapshot bytes, stored with the atomic
-//! [`StateHome::put`] contract.
+//! for byte. A long note path is split into bounded hex chunks joined by `/`
+//! (at most [`PATH_COMPONENT_HEX`] characters each), so a nested path never
+//! exceeds a native filesystem's per-component name limit; the chunks are
+//! joined in order for identity and reversible listing. Every key segment is
+//! lowercase ASCII hex (plus the `/` separators and `-` before the sequence),
+//! so arbitrary Unicode, nested paths, backslashes and even `..` in a note
+//! path can never escape or alias another note. Values are the raw snapshot
+//! bytes, stored with the atomic [`StateHome::put`] contract.
 //!
 //! A sequence number disambiguates multiple saves in the same Unix second:
 //! it starts at 1 for each `(rel, saved_at)` and takes the next unused value.
@@ -58,6 +61,9 @@ use crate::state_home::StateHome;
 
 /// Key prefix shared by every local history record.
 pub const HISTORY_KEY_PREFIX: &str = "muninn/history/";
+/// Maximum hex characters in one encoded note-path component (even, so halves
+/// of a byte never split; 120 stays well below the usual 255-byte limit).
+const PATH_COMPONENT_HEX: usize = 120;
 
 /// Policy for local history size. A zero field disables that limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +288,110 @@ impl HistoryStore {
         }
     }
 
+    /// Move every version of `old_rel` to `new_rel`, preserving timestamps,
+    /// sequence numbers where free, and bytes. Returns how many versions were
+    /// moved; renaming to the same path is a no-op.
+    pub fn rename_note(&self, old_rel: &str, new_rel: &str) -> io::Result<usize> {
+        let old_prefix = self.note_prefix(old_rel)?;
+        let new_prefix = self.note_prefix(new_rel)?;
+        if old_rel == new_rel {
+            return Ok(0);
+        }
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.move_note_versions_locked(&old_prefix, &new_prefix)
+    }
+
+    /// Move every version whose note path is under `old_folder` to the same
+    /// descendant path under `new_folder`. Used when a vault folder is renamed
+    /// so plaintext history follows the notes and lock cleanup still sees it.
+    pub fn rename_folder(&self, old_folder: &str, new_folder: &str) -> io::Result<usize> {
+        let old_folder = old_folder.trim_matches('/');
+        let new_folder = new_folder.trim_matches('/');
+        if old_folder.is_empty() && new_folder.is_empty() {
+            return Ok(0);
+        }
+        if old_folder == new_folder {
+            return Ok(0);
+        }
+        let prefix = format!("{old_folder}/");
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut moved = 0usize;
+        for rel in self.paths() {
+            let Some(rest) = rel.strip_prefix(&prefix) else {
+                continue;
+            };
+            let new_rel = if new_folder.is_empty() {
+                rest.to_owned()
+            } else {
+                format!("{new_folder}/{rest}")
+            };
+            let old_prefix = self.note_prefix(&rel)?;
+            let new_prefix = self.note_prefix(&new_rel)?;
+            moved += self.move_note_versions_locked(&old_prefix, &new_prefix)?;
+        }
+        Ok(moved)
+    }
+
+    fn move_note_versions_locked(&self, old_prefix: &str, new_prefix: &str) -> io::Result<usize> {
+        let mut keys = self.home.list(old_prefix);
+        keys.sort();
+        let mut moves: Vec<(String, String, Vec<u8>)> = Vec::new();
+        let mut reserved = BTreeSet::new();
+        for key in keys {
+            let Some((saved_at, seq)) = key.strip_prefix(old_prefix).and_then(parse_version_suffix)
+            else {
+                continue;
+            };
+            let Some(bytes) = self.home.get(&key) else {
+                continue;
+            };
+            let mut next_seq = seq;
+            let mut new_key = format!("{new_prefix}{saved_at}-{next_seq}");
+            while self.home.get(&new_key).is_some() || reserved.contains(&new_key) {
+                next_seq = next_seq.checked_add(1).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "history version sequence overflow",
+                    )
+                })?;
+                new_key = format!("{new_prefix}{saved_at}-{next_seq}");
+            }
+            reserved.insert(new_key.clone());
+            moves.push((key, new_key, bytes));
+        }
+        if moves.is_empty() {
+            return Ok(0);
+        }
+        let mut written: Vec<String> = Vec::with_capacity(moves.len());
+        for (_, new_key, bytes) in &moves {
+            if let Err(error) = self.home.put(new_key, bytes) {
+                for key in &written {
+                    let _ = self.home.remove(key);
+                }
+                return Err(error);
+            }
+            written.push(new_key.clone());
+        }
+        let mut first_error = None;
+        for (old_key, _, _) in &moves {
+            if let Err(error) = self.home.remove(old_key)
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(moves.len()),
+        }
+    }
+
     /// List every valid snapshot of `rel`, newest first (`saved_at` desc,
     /// then `seq` desc). Malformed or unrelated keys are ignored.
     #[must_use]
@@ -396,11 +506,7 @@ impl HistoryStore {
                 "history note path is empty",
             ));
         }
-        Ok(format!(
-            "{}{}/",
-            self.vault_prefix,
-            hex_encode(rel.as_bytes())
-        ))
+        Ok(format!("{}{}/", self.vault_prefix, encode_note_path(rel)))
     }
 
     /// Prune with an optional key that must survive this pass. The caller
@@ -447,15 +553,19 @@ impl HistoryStore {
             return;
         }
         let mut remaining: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut newest: BTreeMap<&str, &str> = BTreeMap::new();
         for version in versions {
             *remaining.entry(version.rel.as_str()).or_insert(0) += 1;
+            newest.insert(version.rel.as_str(), version.key.as_str());
         }
         for (index, version) in versions.iter().enumerate() {
             let count = remaining
                 .get(version.rel.as_str())
                 .copied()
                 .unwrap_or_default();
-            if count <= cap || Some(version.key.as_str()) == protected_key {
+            let protected = Some(version.key.as_str()) == protected_key
+                || newest.get(version.rel.as_str()) == Some(&version.key.as_str());
+            if count <= cap || protected {
                 continue;
             }
             if self.remove_for_prune(versions, index, removed, attempted, first_error)
@@ -545,20 +655,35 @@ fn oldest_first(a: &HistoryVersion, b: &HistoryVersion) -> std::cmp::Ordering {
 
 fn parse_full_key(prefix: &str, key: &str) -> Option<(String, u64, u64)> {
     let rest = key.strip_prefix(prefix)?;
-    let (rel_hex, suffix) = rest.split_once('/')?;
-    if rel_hex.is_empty() {
+    let (chunks, suffix) = rest.rsplit_once('/')?;
+    if chunks.is_empty() || chunks.split('/').any(str::is_empty) {
         return None;
     }
-    let rel_bytes = hex_decode(rel_hex)?;
+    let rel_hex: String = chunks.split('/').collect();
+    let rel_bytes = hex_decode(&rel_hex)?;
     if hex_encode(&rel_bytes) != rel_hex {
         return None;
     }
     let rel = String::from_utf8(rel_bytes).ok()?;
-    if rel.is_empty() {
+    if rel.is_empty() || chunks != encode_note_path(&rel) {
         return None;
     }
     let (saved_at, seq) = parse_version_suffix(suffix)?;
     Some((rel, saved_at, seq))
+}
+
+/// Hex-encode a note path into bounded `/`-separated chunks. Even chunk
+/// lengths keep bytes whole and the encoding distinct for every path.
+fn encode_note_path(rel: &str) -> String {
+    let hex = hex_encode(rel.as_bytes());
+    let mut out = String::with_capacity(hex.len() + hex.len() / PATH_COMPONENT_HEX);
+    for chunk in hex.as_bytes().chunks(PATH_COMPONENT_HEX) {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    out
 }
 
 fn parse_version_suffix(suffix: &str) -> Option<(u64, u64)> {
@@ -949,6 +1074,76 @@ mod tests {
         );
         assert!(store.list("").is_empty());
         assert!(home.list(HISTORY_KEY_PREFIX).is_empty());
+    }
+
+    #[test]
+    fn long_nested_paths_use_bounded_components_and_still_round_trip() {
+        let (home, store) = open(HistoryLimits::unlimited());
+        let rel = format!("{}/Deep.md", "segment/".repeat(32));
+        let version = store.record(&rel, b"long path", 10).unwrap();
+        for segment in version.key.split('/') {
+            assert!(
+                segment.len() <= PATH_COMPONENT_HEX,
+                "encoded component exceeds the limit: {segment:?}"
+            );
+        }
+        assert_eq!(store.list(&rel), vec![version.clone()]);
+        assert_eq!(store.paths(), vec![rel.clone()]);
+        assert_eq!(
+            store.read(&rel, &version).as_deref(),
+            Some(&b"long path"[..])
+        );
+        assert_eq!(store.remove_note(&rel).unwrap(), 1);
+        assert!(home.list(HISTORY_KEY_PREFIX).is_empty());
+    }
+
+    #[test]
+    fn rename_moves_note_history_and_folder_history_without_losing_versions() {
+        let (_home, store) = open(HistoryLimits::unlimited());
+        store.record("Old.md", b"one", 10).unwrap();
+        store.record("Old.md", b"two", 20).unwrap();
+        assert_eq!(store.rename_note("Old.md", "New.md").unwrap(), 2);
+        assert!(store.list("Old.md").is_empty());
+        let moved = store.list("New.md");
+        assert_eq!(moved.len(), 2);
+        assert_eq!(
+            store.read("New.md", &moved[0]).as_deref(),
+            Some(&b"two"[..])
+        );
+        assert_eq!(
+            store.read("New.md", &moved[1]).as_deref(),
+            Some(&b"one"[..])
+        );
+
+        store.record("Folder/A.md", b"a", 30).unwrap();
+        store.record("Folder/Sub/B.md", b"b", 40).unwrap();
+        assert_eq!(store.rename_folder("Folder", "Moved").unwrap(), 2);
+        assert!(store.list("Folder/A.md").is_empty());
+        assert!(store.list("Folder/Sub/B.md").is_empty());
+        assert_eq!(store.list("Moved/A.md").len(), 1);
+        assert_eq!(store.list("Moved/Sub/B.md").len(), 1);
+        assert_eq!(
+            store.paths(),
+            vec![
+                "Moved/A.md".to_owned(),
+                "Moved/Sub/B.md".to_owned(),
+                "New.md".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn backdated_record_keeps_the_existing_newest_version_under_cap_one() {
+        let (_home, store) = open(HistoryLimits::new(1, 0));
+        let newer = store.record("Note.md", b"newer", 100).unwrap();
+        store.record("Note.md", b"older", 99).unwrap();
+        let listed = store.list("Note.md");
+        assert_eq!(
+            listed.iter().map(|v| v.saved_at).collect::<Vec<_>>(),
+            vec![100, 99],
+            "both protected versions stay"
+        );
+        assert!(listed.iter().any(|v| v.key == newer.key));
     }
 
     #[test]

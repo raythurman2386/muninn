@@ -206,7 +206,7 @@ impl State {
             || self.board_autosave_wait.is_some()
             || self.board_recovery_wait.is_some()
             || self.settings_due.is_some();
-        let watch = (self.mode == Mode::Board)
+        let watch = (self.mode == Mode::Board && !self.sync_is_running())
             .then(|| (crate::state::WATCH_INTERVAL - (t - self.last_board_watch)).max(0.0));
         let next = match (pending.then_some(PENDING), watch) {
             (Some(a), Some(b)) => a.min(b),
@@ -385,6 +385,26 @@ mod tests {
         assert!(
             state.board_stats.contains_key(&board),
             "the written board state was recorded"
+        );
+    }
+
+    #[test]
+    fn board_wake_drops_the_expired_watcher_deadline_during_sync() {
+        let vault = TempVault::new(&[("Home.md", "# Home\n")]);
+        let home = muninn_core::testing::TempVault::new(&[]);
+        let mut state =
+            State::with_state_home(vault.path().to_path_buf(), home.path().to_path_buf());
+        state.mode = Mode::Board;
+        assert_eq!(
+            state.board_wake(100.0),
+            Some(Duration::ZERO),
+            "an expired watcher wakes immediately while idle"
+        );
+        state.web_sync.phase = crate::web_sync::WebSyncPhase::Running;
+        assert_eq!(
+            state.board_wake(100.0),
+            None,
+            "the watcher deadline is suppressed while sync runs"
         );
     }
 }

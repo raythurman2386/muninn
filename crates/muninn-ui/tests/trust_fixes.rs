@@ -18,13 +18,16 @@ fn export_hook(_tx: &mut Tx) {
     EXPORTS.fetch_add(1, Ordering::SeqCst);
 }
 
-fn import_hook(_tx: &mut Tx) {
+fn import_hook(_state: &mut State, _tx: &mut Tx) {
     IMPORTS.fetch_add(1, Ordering::SeqCst);
 }
 
 fn runtime_with_size(tmp: &TempVault, size: (f32, f32)) -> Runtime<State> {
     let mut rt = Runtime::new(
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state")),
+        State::with_state_home(
+            tmp.path().to_path_buf(),
+            muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+        ),
         view,
         size,
         Env::new(true, 2.0),

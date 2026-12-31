@@ -1131,6 +1131,8 @@ keys! {
     HistoryRestoreConflict => "history.restore_conflict",
     HistoryRestoreFailed => "history.restore_failed",
     HistoryRestored => "status.history_restored",
+    HistoryCleanupDone => "status.history_cleanup_done",
+    LockHistoryCleanupFailed => "error.lock_history_cleanup_failed",
     ErrorSaveNoteBeforeHistoryRestore => "error.save_note_before_history_restore",
     MenuVersionHistory => "menu.version_history",
     PaletteActionOpenHistory => "palette.action.open_history",

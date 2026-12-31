@@ -40,7 +40,7 @@ Baseline: `0.22.1`, branch `main` (implementation prepared on `feat/competitive-
 - Favorites/pins + persistent per-vault recents (settings, pruning, sidebar pinned section, palette ordering).
 - Search v2 UI wiring: sidebar/palette snippets, quick-open, locked rules, OCR grouping preserved.
 - Accurate word count (frontmatter/fences/URLs excluded) + reading time; Read-mode Find switches to Write; palette completeness; context menus.
-- Core HTML export renderer (self-contained offline HTML, safe escaping/URLs/frontmatter/tables/code/callouts), trash list/restore APIs.
+- Core HTML export renderer (offline single-file HTML with inline CSS and no network dependencies; image destinations use vault-root-relative attachment paths, so the exported HTML must stay at the vault root for images to resolve — bundling attachments is follow-up work; safe escaping/URLs/frontmatter/tables/code/callouts), trash list/restore APIs.
 - Worker/import/board metadata remaining store seams; Android archive docs; CHANGELOG Unreleased.
 - Verified with full workspace tests (after test fixture/HTML assertion fixes).
 

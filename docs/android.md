@@ -168,8 +168,9 @@ vault first, then export.
 The vault lives in app-private storage, so the app is the only thing that can
 read it. The escape hatch is the command palette: **Export vault** writes the
 vault to one `.zip` file you choose, and **Import vault** reads that file
-back. Both rows appear only on a host that registered them, which on Android
-means this build; the desktop palette is unchanged.
+back. Both rows appear only on a host that registered them: the Android build and
+the desktop app register the archive hooks at startup, so the desktop palette
+offers both actions too.
 
 - **Single files only.** Android's Storage Access Framework refuses folder
   dialogs, so export uses `ACTION_CREATE_DOCUMENT` (`Tx::pick_save_file`),

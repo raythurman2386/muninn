@@ -647,6 +647,32 @@ fn new_note_creates_nested_notes_with_content_body_file_and_default_heading() {
         std::fs::read_to_string(tmp.path().join("Upper.md")).expect("upper note"),
         "upper"
     );
+
+    // An empty `--content` is a real value rather than a missing argument, and
+    // a frontmatter body is written verbatim instead of the default heading.
+    let output = run(&["--new-note", path, "Empty.md", "--content", ""]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "Empty.md\n");
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("Empty.md")).expect("empty note"),
+        ""
+    );
+    let frontmatter = "---\ntitle: Kept\n---\nBody\n";
+    let output = run(&["--new-note", path, "Front.md", "--content", frontmatter]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("Front.md")).expect("frontmatter note"),
+        frontmatter
+    );
+
+    // A value that looks like a flag belongs to `--content`, not the parser.
+    let output = run(&["--new-note", path, "FlagText.md", "--content", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "FlagText.md\n", "text mode, not JSON");
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("FlagText.md")).expect("flag-text note"),
+        "--json"
+    );
 }
 
 #[test]
@@ -696,11 +722,18 @@ fn new_note_never_overwrites_and_refuses_missing_vaults_and_escapes() {
     );
     assert!(!tmp.path().join("escaped.md").exists());
 
-    for rel in ["/absolute.md", ".hidden/Note.md", "CON.md"] {
+    for rel in [
+        "/absolute.md",
+        ".hidden/Note.md",
+        "Notes/./.hidden.md",
+        "Notes/.hidden/Note.md",
+        "CON.md",
+    ] {
         let output = run(&["--new-note", path, rel, "--content", "bad"]);
         assert_eq!(output.status.code(), Some(2), "{rel}: {}", stdout(&output));
     }
     assert!(!tmp.path().join(".hidden/Note.md").exists());
+    assert!(!tmp.path().join("Notes/.hidden.md").exists());
 
     let both = run(&[
         "--new-note",

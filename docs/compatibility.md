@@ -58,7 +58,8 @@ other format guides and day-to-day use.
   property edits are now supported through the explicit Properties editor and the
   byte-preserving `set_property` / `remove_property` helpers: only a flat top-level scalar line is
   spliced (a rename sets the new key then removes the old one), so other keys, comments, unknown
-  YAML, line endings and order are preserved exactly. Nested maps, block scalars, block lists,
+  YAML, line endings and order are preserved exactly; an inline comment on a property line that is
+  removed (or whose key is renamed) is removed with that line. Nested maps, block scalars, block lists,
   flow maps, anchors/aliases/tags, duplicate top-level keys and other unsupported shapes remain
   read-only and are refused by the editor with a clear status instead of being rewritten. There
   is **no automatic rewrite** of frontmatter on open, read, save, sync or template actions; a
@@ -136,11 +137,14 @@ the tail in `saf_vaults_overflow` (never serialised) so the host can release tho
 ### Local version history
 
 The local version history lives outside the vault in the state home, never in the vault folder and
-never in sync: `$XDG_STATE_HOME/muninn/history/<hex(vault-id)>/<hex(vault-relative-rel)>/<unix-secs>-<seq>`
+never in sync: `$XDG_STATE_HOME/muninn/history/<hex(vault-id)>/<hex path chunks…>/<unix-secs>-<seq>`
 (fallback `~/.local/state/muninn/history/...`; browser builds use the registered OPFS state home
 under the same `muninn/history/...` keys, and without one history is disabled rather than failing
-saves). Both the vault id and note path are hex-encoded, so arbitrary names and `..` cannot escape
-the state directory. Snapshots are immutable raw bytes: plain notes store the UTF-8 source and
+saves). Both the vault id and note path are hex-encoded, with long paths split into bounded
+`/`-separated chunks, so arbitrary names and `..` cannot escape the state directory or exceed a
+filesystem component name limit. Keep `XDG_STATE_HOME` outside the vault: if it is the vault root,
+history lives inside the vault and can be included by a vault archive export. On Unix, native
+history files are created `0600` in `0700` directories. Snapshots are immutable raw bytes: plain notes store the UTF-8 source and
 locked notes store the exact on-disk `MUNINN-NOTE-LOCK` envelope, never a plaintext sidecar.
 Retention defaults to `HistoryLimits::default` (50 versions per note and 20 MiB aggregate, oldest
 first, newest protected) and is applied after each record; boards and kanban files are not
@@ -148,8 +152,9 @@ snapshotted through this note store yet. The shared UI records preimages best-ef
 overwriting note content (save, property edit, conflict keep-mine, trash delete, rename/move) and
 before a history restore; a failed history write logs an event and never blocks the user's save.
 Restoring writes through the guarded atomic note path after saving/refusing dirty or conflicted
-buffers and refusing a running sync, snapshots the current bytes first so the restore is undoable,
-and refuses locked notes with a clear status. Deleting the state directory drops local history.
+buffers and refusing a running sync, captures the current bytes as a best-effort snapshot so the
+restore can usually be undone from history (if history storage is read-only, the restore still
+proceeds and the undo entry may be unavailable), and refuses locked notes with a clear status. Deleting the state directory drops local history.
 
 ## 4. Sync
 
@@ -175,6 +180,7 @@ All flags below are parsed in `crates/muninn-app/src/main.rs` and guarded by
 | `--list-links <vault>` | Exit **0** with one sorted `referrer -> target` line per wikilink, unresolved targets prefixed `missing:`; exit **2** on an unreadable vault. |
 | `--search <vault> <query>` | Headless read-only search with the search v2 query language (quoted phrases, `-term` negation, `tag:`, `path:`, `file:`, `in:`, `has:link`, `is:orphan`, `prop:`). Exit **0** even with no hits, **2** on a missing/unreadable vault; never creates the folder or unlocks a locked note. Text output is one `rel<TAB>title<TAB>score` line per hit (a fourth `<TAB>snippet` field when non-empty, whitespace collapsed to one line), in search v2 rank order. |
 | `--new-note <vault> <rel>` | Headless create through the core's exclusive `create_new` path in an **existing** readable vault. `<rel>` is vault-relative; `.md` is appended when absent (uppercase `.MD` normalised to `.md`), nested folders are created, and absolute paths, `..`, hidden components and non-portable names are refused. An existing note is never overwritten: core dedupe creates `Title 2.md`, and the output reports the actual path. Body comes from `--content <text>`, `--body-file <path>` (UTF-8), or the default `# Title` heading; both content flags together are a usage error. Prints the vault-relative path (one line) or JSON; exit **2** on a missing/unreadable vault or any creation/read error (never creates a missing vault). |
+| | Exclusive create normally writes a hidden temp file and hard-links it into place, so a crash never exposes a partial new note. On filesystems without hard links (FAT/exFAT and some network shares), `FsStore::create_new` falls back to an exclusive create of the final name; that still never overwrites an existing note, but the name becomes visible while bytes are written and a crash can leave a partial new file. |
 | `--export-zip <vault> <out>` | Headless read-only backup through `muninn-transfer`'s stored zip: default export omits the root `.muninn-trash/`, keeps notes, boards, attachments, locked-note envelopes verbatim and empty folders, and writes `out` atomically (temp file + rename, no partial output). Prints `exported <bytes> bytes to <out>`; exit **2** on a missing/unreadable vault or write error; never creates a missing vault. |
 | `--json` (with `--check`, `--list-links`, `--search` or `--new-note`) | Additive pre-1.0 machine-readable mode; may appear before or after the vault path/values (or between the command flag and its path/values). Print one UTF-8 JSON object with `schema_version: 1`; exit codes and text mode stay the same. |
 | `--vault PATH` | Open this vault (wins over `$MUNINN_VAULT`, the last vault and `~/Muninn`). |

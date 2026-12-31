@@ -269,10 +269,11 @@ fn the_palette_offers_export_and_import_only_with_a_host() {
         "a hostless palette has no export/import rows"
     );
 
-    fn noop(_: &mut Tx) {}
+    fn export_noop(_: &mut Tx) {}
+    fn import_noop(_: &mut State, _: &mut Tx) {}
     vault_transfer::install(VaultTransferHooks {
-        export: noop,
-        import: noop,
+        export: export_noop,
+        import: import_noop,
     });
     assert!(vault_transfer::available());
     let items = state.palette_items();
@@ -288,4 +289,20 @@ fn the_palette_offers_export_and_import_only_with_a_host() {
         assert!(state.export_vault(tx), "the registered export hook answers");
         assert!(state.import_vault(tx), "the registered import hook answers");
     });
+}
+
+#[test]
+fn an_import_refuses_while_a_sync_run_is_active() {
+    let tmp = TempVault::new(&[("A.md", "# A\n")]);
+    let mut state = state(&tmp);
+    state.web_sync.phase = muninn_ui::web_sync::WebSyncPhase::Running;
+    assert_eq!(
+        state.begin_vault_import().err(),
+        Some(VaultImportError::SyncRunning)
+    );
+    assert_eq!(
+        VaultImportError::SyncRunning.message(),
+        muninn_i18n::t(muninn_i18n::Key::SyncStatusWaitForRun)
+    );
+    assert!(!tmp.path().join("Imported.md").exists());
 }

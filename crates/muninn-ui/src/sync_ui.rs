@@ -1093,27 +1093,6 @@ impl State {
         }
     }
 
-    /// `refresh_index_only` keeps the editor buffer, so a clean selected note
-    /// whose file changed during the run would still show and save the
-    /// pre-sync text. Reload just that clean editor from the refreshed index.
-    fn refresh_clean_selected_note(&mut self) {
-        let Some(id) = self.selected else {
-            return;
-        };
-        let Some(note) = self.vault.notes.get(id) else {
-            return;
-        };
-        let changed = note
-            .readable_source()
-            .is_some_and(|source| source != self.saved);
-        if !changed || note.is_locked() {
-            return;
-        }
-        if let Err(error) = self.load_disk_into_editor(id) {
-            self.error = Some(muninn_i18n::could_not_reload_note(error));
-        }
-    }
-
     fn note_changed_while_syncing(&mut self) {
         self.sync_ui.status.push(' ');
         self.sync_ui

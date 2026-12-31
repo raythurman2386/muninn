@@ -498,6 +498,9 @@ struct Markdown {
     pre: Option<Pre>,
     /// Inline `<code>` text, buffered until its closing tag.
     inline_code: Option<String>,
+    /// Adjacent inline code spans are merged before choosing a delimiter
+    /// length, so `<code>a</code><code>b</code>` stays one valid code span.
+    pending_code: Option<String>,
 }
 
 impl Markdown {
@@ -506,10 +509,15 @@ impl Markdown {
         while let Some(token) = tokens.next() {
             if self.inline_code.is_some() {
                 self.run_code_token(token);
-            } else {
-                self.run_token(token, &mut tokens);
+                continue;
             }
+            let opens_code = matches!(&token, Token::Open { name, .. } if name == "code");
+            if !opens_code {
+                self.flush_pending_code();
+            }
+            self.run_token(token, &mut tokens);
         }
+        self.flush_pending_code();
     }
 
     fn run_code_token(&mut self, token: Token) {
@@ -612,10 +620,7 @@ impl Markdown {
         !content.is_empty() && content.bytes().all(|b| b.is_ascii_digit())
     }
 
-    fn ensure_started(&mut self) {
-        if self.started {
-            return;
-        }
+    fn take_line_prefix(&mut self) -> String {
         let marker = self.line_marker.take();
         let marker_list = marker.as_ref().map(|_| self.lists.len().saturating_sub(1));
         let mut prefix = String::new();
@@ -645,6 +650,14 @@ impl Markdown {
         if let Some(block) = self.block_prefix.take() {
             prefix.push_str(&block);
         }
+        prefix
+    }
+
+    fn ensure_started(&mut self) {
+        if self.started {
+            return;
+        }
+        let prefix = self.take_line_prefix();
         self.line.push_str(&prefix);
         self.content_start = self.line.len();
         self.started = true;
@@ -818,6 +831,15 @@ impl Markdown {
             return;
         }
         let content = raw.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        self.pending_code
+            .get_or_insert_with(String::new)
+            .push_str(&content);
+    }
+
+    fn flush_pending_code(&mut self) {
+        let Some(content) = self.pending_code.take() else {
+            return;
+        };
         let ticks = max_backtick_run(&content).saturating_add(1);
         let delim = "`".repeat(ticks);
         let pad = content.starts_with('`')
@@ -1051,6 +1073,8 @@ impl Markdown {
                     row.cells.push(TableCell {
                         text: content,
                         align,
+                        rowspan: span_attr(&attrs, "rowspan"),
+                        colspan: span_attr(&attrs, "colspan"),
                     });
                 }
                 Token::Open { name, .. } if name == "thead" => in_head = true,
@@ -1084,7 +1108,7 @@ impl Markdown {
         self.emit_table(rows, caption);
     }
 
-    fn emit_table(&mut self, mut rows: Vec<TableRow>, caption: Option<String>) {
+    fn emit_table(&mut self, rows: Vec<TableRow>, caption: Option<String>) {
         let caption = caption
             .map(|text| text.trim().replace('\n', " "))
             .filter(|text| !text.is_empty());
@@ -1095,6 +1119,15 @@ impl Markdown {
             return;
         }
         let header_at = rows.iter().position(|row| row.header).unwrap_or(0);
+        let source_cells = rows
+            .iter()
+            .fold(0usize, |sum, row| sum.saturating_add(row.cells.len()));
+        let Some(mut rows) = expand_table_rows(&rows) else {
+            let mut original = rows;
+            let header = original.remove(header_at);
+            self.emit_table_plain(&header, &original, caption.as_deref());
+            return;
+        };
         let header = rows.remove(header_at);
         let width = rows
             .iter()
@@ -1109,10 +1142,6 @@ impl Markdown {
             return;
         }
         let expanded_cells = width.saturating_mul(rows.len().saturating_add(1));
-        let source_cells = header.cells.len().saturating_add(
-            rows.iter()
-                .fold(0usize, |sum, row| sum.saturating_add(row.cells.len())),
-        );
         let cell_bytes = header
             .cells
             .iter()
@@ -1151,12 +1180,15 @@ impl Markdown {
             .map(|row| row.cells.iter().map(|cell| cell.text.as_str()).collect())
             .collect();
         self.separate();
-        if let Some(caption) = caption {
+        let first_prefix = if let Some(caption) = caption {
             self.push_caption(&caption);
-        }
+            self.table_prefix()
+        } else {
+            self.take_line_prefix()
+        };
         let prefix = self.table_prefix();
         let header_line = format_table_row(&header_cells, width);
-        self.lines.push(format!("{prefix}{header_line}"));
+        self.lines.push(format!("{first_prefix}{header_line}"));
         let mut divider = String::from("|");
         for align in &aligns {
             divider.push(' ');
@@ -1181,16 +1213,39 @@ impl Markdown {
     /// emitted lines are capped at [`MAX_TABLE_BYTES`].
     fn emit_table_plain(&mut self, header: &TableRow, rows: &[TableRow], caption: Option<&str>) {
         self.separate();
-        let prefix = self.table_prefix();
+        let continuation = self.table_prefix();
+        let mut first_prefix =
+            if let Some(caption) = caption.map(str::trim).filter(|text| !text.is_empty()) {
+                self.push_caption(caption);
+                None
+            } else {
+                Some(self.take_line_prefix())
+            };
+        let has_spans = std::iter::once(header)
+            .chain(rows.iter())
+            .flat_map(|row| row.cells.iter())
+            .any(|cell| cell.rowspan > 1 || cell.colspan > 1);
         let mut budget = MAX_TABLE_BYTES;
-        if let Some(caption) = caption.map(str::trim).filter(|text| !text.is_empty())
-            && !self.push_bounded_plain_line(&prefix, caption, &mut budget)
-        {
-            self.blank();
-            return;
-        }
         for row in std::iter::once(header).chain(rows.iter()) {
-            let limit = budget.saturating_sub(prefix.len()).saturating_sub(1);
+            if has_spans {
+                for cell in &row.cells {
+                    let text = cell.text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let prefix = first_prefix.as_deref().unwrap_or(&continuation);
+                    if !self.push_bounded_plain_line(prefix, text, &mut budget) {
+                        self.blank();
+                        return;
+                    }
+                    first_prefix = None;
+                }
+                continue;
+            }
+            let prefix_len = first_prefix
+                .as_ref()
+                .map_or(continuation.len(), String::len);
+            let limit = budget.saturating_sub(prefix_len).saturating_sub(1);
             if limit == 0 {
                 break;
             }
@@ -1210,9 +1265,11 @@ impl Markdown {
             if line.is_empty() {
                 continue;
             }
-            if !self.push_bounded_plain_line(&prefix, line, &mut budget) {
+            let prefix = first_prefix.as_deref().unwrap_or(&continuation);
+            if !self.push_bounded_plain_line(prefix, line, &mut budget) {
                 break;
             }
+            first_prefix = None;
         }
         self.blank();
     }
@@ -1273,14 +1330,93 @@ enum Align {
     Right,
 }
 
+#[derive(Clone)]
 struct TableCell {
     text: String,
     align: Option<Align>,
+    rowspan: usize,
+    colspan: usize,
 }
 
 struct TableRow {
     header: bool,
     cells: Vec<TableCell>,
+}
+
+/// Expand `rowspan`/`colspan` into a rectangular grid of cells. Covered
+/// positions become empty cells so later columns stay under the right header;
+/// returns `None` when the expansion would exceed the table cell budget.
+fn expand_table_rows(rows: &[TableRow]) -> Option<Vec<TableRow>> {
+    let mut grid: Vec<Vec<Option<TableCell>>> = vec![Vec::new(); rows.len()];
+    let mut slots = 0usize;
+    let mut width = 0usize;
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut col = 0usize;
+        for cell in &row.cells {
+            while grid[row_index].get(col).is_some_and(|slot| slot.is_some()) {
+                col += 1;
+            }
+            let rowspan = cell.rowspan.max(1).min(rows.len() - row_index);
+            let colspan = cell.colspan.max(1);
+            if col.checked_add(colspan)? > MAX_TABLE_CELLS {
+                return None;
+            }
+            let add = rowspan.checked_mul(colspan)?;
+            slots = slots.checked_add(add)?;
+            if slots > MAX_TABLE_CELLS {
+                return None;
+            }
+            for dr in 0..rowspan {
+                let target = row_index + dr;
+                let end = col + colspan;
+                if grid[target].len() < end {
+                    grid[target].resize(end, None);
+                }
+                for dc in 0..colspan {
+                    grid[target][col + dc] = Some(if dr == 0 && dc == 0 {
+                        TableCell {
+                            text: cell.text.clone(),
+                            align: cell.align,
+                            rowspan: 1,
+                            colspan: 1,
+                        }
+                    } else {
+                        TableCell {
+                            text: String::new(),
+                            align: cell.align,
+                            rowspan: 1,
+                            colspan: 1,
+                        }
+                    });
+                }
+            }
+            width = width.max(col + colspan);
+            col += colspan;
+        }
+    }
+    let mut expanded = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut cells = Vec::with_capacity(width);
+        for col in 0..width {
+            cells.push(
+                grid[row_index]
+                    .get(col)
+                    .and_then(Option::as_ref)
+                    .cloned()
+                    .unwrap_or(TableCell {
+                        text: String::new(),
+                        align: None,
+                        rowspan: 1,
+                        colspan: 1,
+                    }),
+            );
+        }
+        expanded.push(TableRow {
+            header: row.header,
+            cells,
+        });
+    }
+    Some(expanded)
 }
 
 fn collect_cell(tokens: &mut impl Iterator<Item = Token>, tag: &str) -> Vec<Token> {
@@ -1348,6 +1484,14 @@ fn skip_nested_table(tokens: &mut impl Iterator<Item = Token>) {
             _ => {}
         }
     }
+}
+
+fn span_attr(attrs: &[(String, String)], name: &str) -> usize {
+    Markdown::attr(attrs, name)
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(1)
+        .min(MAX_TABLE_CELLS)
 }
 
 fn table_align(attrs: &[(String, String)]) -> Option<Align> {
@@ -1862,5 +2006,41 @@ mod html_extension_tests {
             output.len()
         );
         assert_eq!(output.matches('x').count(), cells);
+    }
+
+    #[test]
+    fn adjacent_inline_code_spans_merge_before_choosing_delimiters() {
+        assert_eq!(md("<p><code>a</code><code>b</code></p>"), "`ab`");
+        assert_eq!(
+            md("<p><code>a</code><code>b</code> <code>c</code></p>"),
+            "`ab` `c`"
+        );
+    }
+
+    #[test]
+    fn table_spans_preserve_column_positions_with_empty_continuation_cells() {
+        let output =
+            md("<table><tr><td rowspan=\"2\">A</td><td>B</td></tr><tr><td>C</td></tr></table>");
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines[0], "| A | B |", "{output}");
+        let c_row = lines.iter().find(|line| line.contains('C')).expect("C row");
+        assert!(c_row.starts_with("|  | C"), "C stays under B: {output}");
+        let colspan =
+            md("<table><tr><td colspan=\"2\">Wide</td></tr><tr><td>X</td><td>Y</td></tr></table>");
+        assert!(
+            colspan.lines().next().unwrap_or("").starts_with("| Wide"),
+            "{colspan}"
+        );
+    }
+
+    #[test]
+    fn a_table_inside_a_list_item_consumes_the_item_marker_once() {
+        let output = md("<ul><li><table><tr><td>A</td></tr></table></li></ul>");
+        assert!(output.starts_with("- | A |"), "{output}");
+        let lines: Vec<&str> = output.lines().collect();
+        assert!(
+            lines.iter().skip(1).all(|line| line.starts_with("  |")),
+            "continuation rows align under the marker: {output}"
+        );
     }
 }

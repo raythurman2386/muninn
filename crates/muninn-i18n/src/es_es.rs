@@ -165,7 +165,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::SettingsVaultsWebTitle => "Almacenamiento de la bóveda en este navegador",
         Key::SettingsVaultsWebBody => {
-            "Tu bóveda vive en el almacenamiento privado de este navegador para este sitio. No es una carpeta de tu sistema operativo. Exportar bóveda crea una copia duradera."
+            "Tu bóveda vive en el almacenamiento privado de este navegador para este sitio. No es una carpeta de tu sistema operativo. Exportar el cofre… crea una copia duradera."
         }
         Key::SettingsVaultsWebName => "Bóveda del navegador",
         Key::SettingsVaultsPrivateTitle => "Bóvedas en este teléfono",
@@ -1440,7 +1440,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::PaletteKeywordsCopyNoteAsMarkdown => "copiar nota markdown portapapeles",
         Key::PaletteSectionTemplates => "Plantillas",
-        Key::TemplatePickerTitle => "Insertar plantilla",
+        Key::TemplatePickerTitle => "Elegir plantilla para nueva nota",
         Key::TemplatePickerEmpty => "No hay plantillas en esta carpeta",
         Key::StatusNoteCopied => "Nota copiada como Markdown",
         Key::StatusReadingTime => "min de lectura",
@@ -1544,6 +1544,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestoreConflict => "La nota cambió en el disco antes de poder restaurarla",
         Key::HistoryRestoreFailed => "No se pudo restaurar esa versión",
         Key::HistoryRestored => "Nota restaurada desde el historial de versiones",
+        Key::HistoryCleanupDone => "Se eliminó el historial de versiones en texto plano restante",
+        Key::LockHistoryCleanupFailed => {
+            "La nota está bloqueada, pero no se pudo eliminar su historial de versiones en texto plano. Reintenta la limpieza desde la paleta de comandos o borra la carpeta de estado de la app."
+        }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Guarda o resuelve la nota actual antes de restaurar una versión guardada"
         }

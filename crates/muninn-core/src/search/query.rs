@@ -203,12 +203,18 @@ fn scan_token(rest: &str) -> (String, usize) {
         match (in_quote, c) {
             (false, '"') => in_quote = true,
             (true, '"') => in_quote = false,
-            (true, '\\') => {
-                if let Some((next_index, escaped)) = chars.next() {
+            (true, '\\') => match chars.next() {
+                Some((next_index, escaped @ ('"' | '\\'))) => {
                     token.push(escaped);
                     consumed = next_index + escaped.len_utf8();
                 }
-            }
+                Some((next_index, other)) => {
+                    token.push('\\');
+                    token.push(other);
+                    consumed = next_index + other.len_utf8();
+                }
+                None => token.push('\\'),
+            },
             _ => token.push(c),
         }
     }
@@ -216,10 +222,10 @@ fn scan_token(rest: &str) -> (String, usize) {
 }
 
 fn interpret_token(token: String, negated: bool, started_quote: bool) -> ParsedToken {
-    let text = token.trim();
     if started_quote {
-        return text_clause(negated, text, true);
+        return text_clause(negated, &token, true);
     }
+    let text = token.trim();
     let Some((key, raw_value)) = token.split_once(':') else {
         return text_clause(negated, text, false);
     };
@@ -340,5 +346,19 @@ mod tests {
         assert_eq!(query.scope(), SearchScope::Both);
         assert!(SearchQuery::parse("").is_empty());
         assert!(SearchQuery::parse("- \"\" -in:title").is_empty());
+    }
+
+    #[test]
+    fn quoted_escapes_preserve_unknown_backslashes_and_spaces() {
+        let query = SearchQuery::parse(r#""C:\temp" "cat " " ""#);
+        let texts: Vec<&str> = query
+            .clauses()
+            .iter()
+            .filter_map(|clause| match &clause.term {
+                SearchTerm::Text { text, phrase } if *phrase => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, [r"C:\temp", "cat ", " "]);
     }
 }

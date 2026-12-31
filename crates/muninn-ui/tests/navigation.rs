@@ -23,7 +23,10 @@ fn nav_vault() -> TempVault {
 
 fn runtime(tmp: &TempVault) -> Runtime<State> {
     let mut rt = Runtime::new(
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state")),
+        State::with_state_home(
+            tmp.path().to_path_buf(),
+            muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+        ),
         view,
         (1180.0, 780.0),
         Env::new(true, 2.0),
@@ -421,8 +424,10 @@ fn tab_indents_four_spaces_without_leaving_the_editor() {
 #[test]
 fn switching_notes_preserves_each_notes_undo_stack() {
     let tmp = nav_vault();
-    let mut s =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut s = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let alpha = s.vault.resolve("Alpha").expect("Alpha");
     let beta = s.vault.resolve("Beta").expect("Beta");
     let original = s.vault.notes[alpha].source.clone();
@@ -448,8 +453,10 @@ fn switching_notes_preserves_each_notes_undo_stack() {
 #[test]
 fn a_never_edited_note_has_no_phantom_history() {
     let tmp = nav_vault();
-    let mut s =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut s = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let beta = s.vault.resolve("Beta").expect("Beta");
 
     s.editor.focus = s.editor.text.len();
@@ -467,8 +474,10 @@ fn a_never_edited_note_has_no_phantom_history() {
 #[test]
 fn save_and_mode_switches_keep_the_note_history() {
     let tmp = nav_vault();
-    let mut s =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut s = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let alpha = s.vault.resolve("Alpha").expect("Alpha");
     let original = s.vault.notes[alpha].source.clone();
 
@@ -485,8 +494,10 @@ fn save_and_mode_switches_keep_the_note_history() {
 #[test]
 fn reloading_a_changed_note_does_not_resurrect_the_old_history() {
     let tmp = nav_vault();
-    let mut s =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut s = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let alpha = s.vault.resolve("Alpha").expect("Alpha");
     let beta = s.vault.resolve("Beta").expect("Beta");
     let path = s.vault.notes[alpha].path.clone();
@@ -521,8 +532,10 @@ fn reloading_a_changed_note_does_not_resurrect_the_old_history() {
 #[test]
 fn rescan_rebinds_the_open_note_by_path_after_an_external_add() {
     let tmp = nav_vault();
-    let mut s =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut s = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let beta = s.vault.resolve("Beta").expect("Beta");
     let beta_path = s.vault.notes[beta].path.clone();
     s.open_note(beta);

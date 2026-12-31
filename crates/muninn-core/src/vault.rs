@@ -1877,6 +1877,7 @@ impl Vault {
             return Err(invalid());
         }
         let source = self.root.join(&trash_rel);
+        self.require_inside(&source)?;
         if !self.store.is_file(&source) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -1884,6 +1885,7 @@ impl Vault {
             ));
         }
         let target = self.root.join(original);
+        self.require_inside(&target)?;
         if self.store.exists(&target) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -1892,6 +1894,7 @@ impl Vault {
         }
         if let Some(parent) = target.parent() {
             self.store.create_dir_all(parent)?;
+            self.require_inside(&target)?;
         }
         self.store.rename(&source, &target)?;
         *self = Vault::open(self.store.clone())?;
@@ -3842,6 +3845,26 @@ mod trash_listing_tests {
             let error = v.restore_trash_entry(bad).expect_err("must reject");
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{bad}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_trash_refuses_a_symlinked_destination_folder() {
+        let tmp = TempVault::new(&[("Note.md", "# Note\n")]);
+        let outside = tmp.path().with_extension("outside-restore");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.path().join("notes")).unwrap();
+        let trash = tmp.path().join(".muninn-trash/1700000000/notes/Alpha.md");
+        fs::create_dir_all(trash.parent().unwrap()).unwrap();
+        fs::write(&trash, "# Alpha\n").unwrap();
+        let mut vault = tmp.load();
+        let error = vault
+            .restore_note(".muninn-trash/1700000000/notes/Alpha.md")
+            .expect_err("symlink destination must be refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!outside.join("Alpha.md").exists());
+        assert!(trash.is_file(), "the trash copy stays inside the vault");
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]

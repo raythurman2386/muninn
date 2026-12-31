@@ -20,7 +20,10 @@ fn temp_vault() -> TempVault {
 
 fn runtime(tmp: &TempVault) -> Runtime<State> {
     let mut rt = Runtime::new(
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state")),
+        State::with_state_home(
+            tmp.path().to_path_buf(),
+            muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+        ),
         view,
         (1180.0, 780.0),
         Env::new(true, 2.0),
@@ -286,7 +289,7 @@ fn flush_before_quit_saves_a_dirty_parked_plain_draft() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = TempVault::new(&[("Board.md", PARKING_KANBAN), ("Agenda.md", "# Agenda\n")]);
-    let home = tmp.path().with_extension("state");
+    let home = muninn_core::testing::cleaned_up(tmp.path().with_extension("state"));
     let mut s = State::with_state_home(tmp.path().to_path_buf(), home);
     let (board, _) = park_agenda_on_board(&mut s);
     let edited = "# Agenda\n\nparked edit\n";
@@ -298,10 +301,10 @@ fn flush_before_quit_saves_a_dirty_parked_plain_draft() {
     fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).expect("lock vault");
     s.load_note(board, false);
     assert_eq!(s.selected, Some(board), "the kanban target is selected");
-    assert!(
-        fs::read_to_string(tmp.path().join("Agenda.md"))
-            .expect("Agenda")
-            .contains("# Agenda\n")
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("Agenda.md")).expect("Agenda"),
+        "# Agenda\n",
+        "navigation did not save the drafted file"
     );
     assert!(!s.recovery_path("Agenda.md").exists());
 
@@ -324,7 +327,7 @@ fn flush_before_quit_saves_a_dirty_parked_plain_draft() {
 #[test]
 fn flush_before_quit_recovers_a_parked_plain_draft_that_cannot_be_saved() {
     let tmp = TempVault::new(&[("Board.md", PARKING_KANBAN), ("Agenda.md", "# Agenda\n")]);
-    let home = tmp.path().with_extension("state");
+    let home = muninn_core::testing::cleaned_up(tmp.path().with_extension("state"));
     let mut s = State::with_state_home(tmp.path().to_path_buf(), home);
     let (board, _) = park_agenda_on_board(&mut s);
 
@@ -355,7 +358,7 @@ fn flush_before_quit_recovers_a_parked_plain_draft_that_cannot_be_saved() {
 #[test]
 fn flush_before_quit_refuses_a_parked_plain_draft_that_cannot_be_preserved() {
     let tmp = TempVault::new(&[("Board.md", PARKING_KANBAN), ("Agenda.md", "# Agenda\n")]);
-    let home = tmp.path().with_extension("state");
+    let home = muninn_core::testing::cleaned_up(tmp.path().with_extension("state"));
     let mut s = State::with_state_home(tmp.path().to_path_buf(), home.clone());
     let (board, _) = park_agenda_on_board(&mut s);
 
@@ -395,7 +398,7 @@ fn flush_before_quit_refuses_a_parked_locked_draft_without_recovery() {
         ("Board.md", PARKING_KANBAN),
         ("Secret.md", envelope.as_str()),
     ]);
-    let home = tmp.path().with_extension("state");
+    let home = muninn_core::testing::cleaned_up(tmp.path().with_extension("state"));
     let mut s = State::with_state_home(tmp.path().to_path_buf(), home);
     let (board, secret) = {
         let board = s.vault.resolve("Board").expect("Board");
@@ -443,7 +446,10 @@ fn conflict_resolutions_use_the_vault_store() {
     store.put_file("Alpha.md", b"# Alpha\n");
     store.put_file("Beta.md", b"# Beta\n");
     let handle: Arc<dyn VaultStore> = store.clone();
-    let mut state = State::with_state_home(root.clone(), tmp.path().with_extension("store-state"));
+    let mut state = State::with_state_home(
+        root.clone(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("store-state")),
+    );
     state.install_store(handle).expect("store installs");
     let alpha = state.vault.resolve("Alpha").expect("Alpha");
     state.load_note(alpha, false);

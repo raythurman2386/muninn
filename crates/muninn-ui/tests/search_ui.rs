@@ -20,7 +20,7 @@ fn runtime(tmp: &TempVault) -> Runtime<State> {
     let mut rt = Runtime::new(
         State::with_settings(
             tmp.path().to_path_buf(),
-            tmp.path().with_extension("state"),
+            muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
             tmp.path().with_extension("config"),
             Settings::default(),
         ),

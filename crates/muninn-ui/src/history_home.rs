@@ -14,9 +14,11 @@
 //! idempotent and `list` returns matching keys sorted, ignoring symlinks and
 //! malformed names.
 
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use muninn_core::StateHome;
@@ -54,6 +56,89 @@ impl NativeStateHome {
         }
         Ok(path)
     }
+
+    fn checked_path(&self, key: &str) -> io::Result<PathBuf> {
+        let path = self.path_for(key)?;
+        self.validate_no_symlinks(&path)?;
+        Ok(path)
+    }
+
+    fn validate_no_symlinks(&self, path: &Path) -> io::Result<()> {
+        let rel = path.strip_prefix(&self.root).map_err(|_| invalid())?;
+        match fs::symlink_metadata(&self.root) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(permission_denied()),
+            Ok(meta) if !meta.is_dir() => return Err(invalid()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let mut current = self.root.clone();
+        for component in rel.components() {
+            let Component::Normal(part) = component else {
+                return Err(invalid());
+            };
+            current.push(part);
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => return Err(permission_denied()),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn permission_denied() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "state home history path traverses a symbolic link",
+    )
+}
+
+fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(permission_denied()),
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => return Err(invalid()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let meta = fs::symlink_metadata(dir)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(permission_denied());
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+fn create_private_dirs(root: &Path, dir: &Path) -> io::Result<()> {
+    if let Some(parent) = root.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    ensure_private_dir(root)?;
+    let rel = dir.strip_prefix(root).map_err(|_| invalid())?;
+    let mut current = root.to_path_buf();
+    for component in rel.components() {
+        let Component::Normal(part) = component else {
+            return Err(invalid());
+        };
+        current.push(part);
+        ensure_private_dir(&current)?;
+    }
+    Ok(())
 }
 
 fn invalid() -> io::Error {
@@ -107,19 +192,40 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 fn atomic_put(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("history");
+    let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_file_name(format!(".{name}.tmp-{}-{counter}", std::process::id()));
+    let mut created = None;
+    for attempt in 0..1000u32 {
+        let temp = path.with_file_name(format!(".{name}.tmp-{pid}-{counter}-{attempt}"));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&temp) {
+            Ok(file) => {
+                created = Some((temp, file));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let Some((temp, mut file)) = created else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a unique history temp file",
+        ));
+    };
     let result = (|| {
-        let mut file = File::create(&temp)?;
+        #[cfg(unix)]
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
         fs::rename(&temp, path)
     })();
     if result.is_err() {
@@ -174,17 +280,21 @@ fn collect_files(dir: &Path, root: &Path, out: &mut Vec<String>) {
 
 impl StateHome for NativeStateHome {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
-        let path = self.path_for(key).ok()?;
+        let path = self.checked_path(key).ok()?;
         fs::read(path).ok()
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.path_for(key)?;
+        let path = self.checked_path(key)?;
+        if let Some(parent) = path.parent() {
+            create_private_dirs(&self.root, parent)?;
+        }
+        self.validate_no_symlinks(&path)?;
         atomic_put(&path, bytes)
     }
 
     fn remove(&self, key: &str) -> io::Result<()> {
-        remove_if_present(&self.path_for(key)?)
+        remove_if_present(&self.checked_path(key)?)
     }
 
     fn list(&self, prefix: &str) -> Vec<String> {
@@ -294,5 +404,44 @@ mod tests {
             .map_or(0, |d| d.as_secs());
         assert!(muninn_core::StateHome::now_secs(&home) + 5 >= now);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_history_files_and_directories_are_owner_only() {
+        let dir = temp_home("permissions");
+        let home = NativeStateHome::new(&dir);
+        let key = "muninn/history/aa/61/10-1";
+        home.put(key, b"secret").unwrap();
+        let file = dir.join("muninn/history/aa/61/10-1");
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let folder = dir.join("muninn/history/aa/61");
+        assert_eq!(
+            fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_history_ancestors_are_refused() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_home("symlink");
+        let outside = temp_home("symlink-outside");
+        let home = NativeStateHome::new(&dir);
+        fs::create_dir_all(dir.join("muninn")).unwrap();
+        symlink(&outside, dir.join("muninn/history")).unwrap();
+        let key = "muninn/history/aa/61/10-1";
+        let error = home.put(key, b"secret").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(home.get(key), None);
+        assert!(!outside.join("aa/61/10-1").exists());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

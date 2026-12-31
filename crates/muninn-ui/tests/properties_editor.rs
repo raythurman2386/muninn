@@ -23,13 +23,15 @@ Body.
 ";
 
 fn runtime(tmp: &TempVault, stem: &str, mode: Mode) -> Runtime<State> {
-    let mut settings = Settings::load_from(&tmp.path().with_extension("settings"));
+    let mut settings = Settings::load_from(&muninn_core::testing::cleaned_up(
+        tmp.path().with_extension("settings"),
+    ));
     settings.last_vault = Some(tmp.path().to_path_buf());
     settings.ui_language = LanguageChoice::Language(Lang::EnUs);
     let state = State::with_settings(
         tmp.path().to_path_buf(),
-        tmp.path().with_extension("state"),
-        tmp.path().with_extension("settings"),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("settings")),
         settings,
     );
     let mut rt = Runtime::new(state, view, (1180.0, 900.0), Env::new(true, 2.0));
@@ -193,8 +195,10 @@ Body.
 fn renaming_a_key_uses_set_new_then_remove_old() {
     let source = "---\nold: value\nkeep: yes\n---\nBody\n";
     let tmp = TempVault::new(&[("Note.md", source)]);
-    let mut state =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let id = state.vault.resolve("Note").expect("Note");
     state.open_note(id);
     assert!(state.open_properties_edit());
@@ -212,8 +216,10 @@ fn renaming_a_key_uses_set_new_then_remove_old() {
 #[test]
 fn dirty_editor_text_is_edited_then_saved_once_without_overwriting() {
     let tmp = TempVault::new(&[("Note.md", "---\ntitle: Old\n---\n# Body\n")]);
-    let mut state =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let id = state.vault.resolve("Note").expect("Note");
     state.open_note(id);
     state
@@ -331,8 +337,10 @@ Body.
 #[test]
 fn conflict_and_running_sync_refuse_and_leave_the_file_alone() {
     let tmp = TempVault::new(&[("Note.md", NOTE)]);
-    let mut state =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let id = state.vault.resolve("Note").expect("Note");
     state.open_note(id);
     assert!(state.open_properties_edit());
@@ -353,8 +361,10 @@ fn conflict_and_running_sync_refuse_and_leave_the_file_alone() {
     state.cancel_properties_edit();
 
     let tmp = TempVault::new(&[("Note.md", NOTE)]);
-    let mut state =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let id = state.vault.resolve("Note").expect("Note");
     state.open_note(id);
     assert!(state.open_properties_edit());
@@ -377,8 +387,10 @@ fn locked_notes_refuse_property_editing_and_palette_offer() {
     let body = "---\ntitle: Secret\n---\nHidden.\n";
     let secret = muninn_core::lock(body, "pw", "Secret").expect("lock");
     let tmp = TempVault::new(&[("Secret.md", secret.as_str()), ("Plain.md", NOTE)]);
-    let mut state =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let mut state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let secret_id = state.vault.resolve("Secret").expect("Secret");
     state.load_note(secret_id, false);
     state.open_palette();
@@ -441,5 +453,65 @@ fn properties_modal_copy_is_present_in_every_shipped_language() {
             );
         }
     }
-    assert_eq!(t(Key::PropertiesTitle), "Edit properties");
+    assert_eq!(t_in(Lang::EnUs, Key::PropertiesTitle), "Edit properties");
+}
+
+#[test]
+fn flow_list_rows_stay_read_only_instead_of_converting_on_rename() {
+    let source = "---\nold: [a, b]\n---\nBody\n";
+    let tmp = TempVault::new(&[("Note.md", source)]);
+    let mut state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
+    let id = state.vault.resolve("Note").unwrap();
+    state.open_note(id);
+    assert!(state.open_properties_edit());
+    assert!(state.property_row_is_read_only(0));
+    assert!(!state.set_property_row(0, "new", "a, b"));
+    assert!(state.submit_properties_edit());
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("Note.md")).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn properties_footer_fits_a_phone_at_200_percent_text_in_german() {
+    let tmp = TempVault::new(&[("Note.md", NOTE)]);
+    let mut settings = Settings::load_from(&tmp.path().with_extension("settings"));
+    settings.last_vault = Some(tmp.path().to_path_buf());
+    settings.ui_language = LanguageChoice::Language(Lang::De);
+    let state = State::with_settings(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("settings")),
+        settings,
+    );
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    let id = rt.state.vault.resolve("Note").unwrap();
+    rt.update(|s, _| {
+        s.open_note(id);
+        s.set_mode(Mode::Preview);
+    });
+    rt.frame(0.0);
+    rt.frame(0.0);
+    click(&mut rt, "properties-edit-button");
+    frame(&mut rt);
+    for key in ["properties-add", "properties-cancel", "properties-save"] {
+        let rect = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .0;
+        assert!(rect[0] >= 0.0, "{key} starts off screen: {rect:?}");
+        assert!(
+            rect[0] + rect[2] <= 390.5,
+            "{key} overflows right: {rect:?}"
+        );
+        assert!(rect[1] >= 0.0, "{key} above viewport: {rect:?}");
+        assert!(rect[1] + rect[3] <= 844.0, "{key} below viewport: {rect:?}");
+    }
 }

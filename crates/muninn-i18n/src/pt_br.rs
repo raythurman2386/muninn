@@ -1423,7 +1423,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::PaletteKeywordsCopyNoteAsMarkdown => "copiar nota markdown área de transferência",
         Key::PaletteSectionTemplates => "Modelos",
-        Key::TemplatePickerTitle => "Inserir modelo",
+        Key::TemplatePickerTitle => "Escolher modelo para nova nota",
         Key::TemplatePickerEmpty => "Nenhum modelo nesta pasta",
         Key::StatusNoteCopied => "Nota copiada como Markdown",
         Key::StatusReadingTime => "min de leitura",
@@ -1525,6 +1525,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestoreConflict => "A nota mudou no disco antes de poder ser restaurada",
         Key::HistoryRestoreFailed => "Não foi possível restaurar essa versão",
         Key::HistoryRestored => "Nota restaurada do histórico de versões",
+        Key::HistoryCleanupDone => "O histórico de versões em texto simples restante foi removido",
+        Key::LockHistoryCleanupFailed => {
+            "A nota está bloqueada, mas não foi possível remover seu histórico de versões em texto simples. Tente limpar novamente pela paleta de comandos ou apague a pasta de estado do app."
+        }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Salve ou resolva a nota atual antes de restaurar uma versão salva"
         }

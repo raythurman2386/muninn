@@ -6,7 +6,7 @@ use muninn_ui::{Settings, State};
 fn state(tmp: &TempVault) -> State {
     State::with_settings(
         tmp.path().to_path_buf(),
-        tmp.path().with_extension("state"),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
         tmp.path().with_extension("config"),
         Settings::default(),
     )

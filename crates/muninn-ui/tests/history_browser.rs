@@ -92,6 +92,7 @@ fn open_history_from_palette(rt: &mut Runtime<State>) {
     frames(rt, 4);
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn saving_an_existing_note_records_prior_bytes_newest_first() {
     let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
@@ -135,6 +136,7 @@ fn saving_an_existing_note_records_prior_bytes_newest_first() {
     );
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn locked_saves_record_the_envelope_bytes_never_plaintext() {
     const PW: &str = "correct horse battery staple";
@@ -165,6 +167,7 @@ fn locked_saves_record_the_envelope_bytes_never_plaintext() {
     assert!(!text.contains("OLD SECRET BODY"));
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn locking_removes_plaintext_history_and_post_lock_saves_record_envelopes() {
     const PW: &str = "correct horse battery staple";
@@ -212,6 +215,7 @@ fn locking_removes_plaintext_history_and_post_lock_saves_record_envelopes() {
     assert!(!text.contains("post lock"));
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn property_edit_and_conflict_keep_mine_record_their_preimages() {
     let old_note = "---\ntitle: Old\n---\n# Body\n";
@@ -251,6 +255,7 @@ fn property_edit_and_conflict_keep_mine_record_their_preimages() {
     );
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn switching_vaults_rekeys_history_by_vault_id() {
     let vault_a = TempVault::new(&[("Alpha.md", "# A\n")]);
@@ -296,6 +301,7 @@ fn switching_vaults_rekeys_history_by_vault_id() {
     );
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn history_opens_from_palette_and_context_menu_and_escape_restores_focus() {
     let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
@@ -344,6 +350,7 @@ fn history_opens_from_palette_and_context_menu_and_escape_restores_focus() {
     assert!(rt.state.history_browser.is_none());
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn restore_writes_the_older_bytes_refreshes_index_and_records_current_preimage() {
     let tmp = TempVault::new(&[
@@ -424,6 +431,7 @@ fn restore_writes_the_older_bytes_refreshes_index_and_records_current_preimage()
     assert_eq!(rt.state.editor.text, v3);
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn restore_refuses_dirty_conflict_and_running_sync_without_writing() {
     let tmp = TempVault::new(&[("Alpha.md", "old\n")]);
@@ -551,6 +559,7 @@ impl VaultStore for RacingMetaStore {
     }
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn restoring_a_nonselected_note_does_not_attach_its_conflict_to_the_editor() {
     let tmp = TempVault::new(&[("A.md", "# A\n"), ("B.md", "old B\n")]);
@@ -602,6 +611,7 @@ fn restoring_a_nonselected_note_does_not_attach_its_conflict_to_the_editor() {
     );
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn locked_notes_browse_envelopes_but_restore_is_refused_with_a_hint() {
     const PW: &str = "correct horse battery staple";
@@ -643,6 +653,7 @@ fn locked_notes_browse_envelopes_but_restore_is_refused_with_a_hint() {
     );
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn history_phone_layout_scrolls_and_keeps_48dp_targets_at_200_percent_text() {
     let tmp = TempVault::new(&[("Alpha.md", "initial\n")]);
@@ -753,4 +764,82 @@ fn history_is_disabled_without_a_registered_state_home() {
     s.open_history();
     assert!(s.history_browser.is_none());
     assert_eq!(s.error.as_deref(), Some(t(TextKey::HistoryUnavailable)));
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn restoring_the_oldest_version_works_when_the_pre_save_flush_would_prune_it() {
+    let tmp = TempVault::new(&[("Note.md", "v0\n")]);
+    let mut s = state_with_home(&tmp, unique_dir("state-prune"));
+    let id = s.vault.resolve("Note").expect("Note");
+    s.open_note(id);
+    for n in 1..=50 {
+        s.editor.replace_text(format!("v{n}\n"));
+        assert!(s.save_now(), "save {n}");
+    }
+    let versions = s.history_versions("Note.md");
+    assert_eq!(versions.len(), 50);
+    let oldest = versions.last().unwrap().clone();
+    let oldest_bytes = s
+        .history_version_bytes("Note.md", &oldest)
+        .expect("oldest version present");
+    s.editor.replace_text("unsaved before restore\n");
+    s.open_history();
+    assert!(s.history_open());
+    let index = s
+        .history_entries()
+        .iter()
+        .position(|version| version.key == oldest.key)
+        .expect("oldest listed");
+    assert!(
+        s.restore_history_version(index),
+        "restore uses captured bytes"
+    );
+    assert_eq!(s.editor.text.as_bytes(), oldest_bytes.as_slice());
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn renaming_moving_and_folder_renaming_follow_history_and_lock_cleanup() {
+    let tmp = TempVault::new(&[("Folder/Note.md", "v0\n")]);
+    let mut s = state_with_home(&tmp, unique_dir("state-paths"));
+    let id = s.vault.resolve("Folder/Note").expect("Note");
+    s.open_note(id);
+    s.editor.replace_text("v1\n");
+    assert!(s.save_now());
+    assert_eq!(s.history_versions("Folder/Note.md").len(), 1);
+
+    s.begin_rename_note(id);
+    s.rename_field.replace_text("Renamed");
+    s.submit_rename_note();
+    assert!(!s.history_versions("Folder/Renamed.md").is_empty());
+    assert!(s.history_versions("Folder/Note.md").is_empty());
+    assert!(
+        s.history_versions("Folder/Renamed.md")
+            .iter()
+            .any(|v| s.history_version_bytes("Folder/Renamed.md", v).as_deref() == Some(b"v0\n"))
+    );
+
+    let renamed = s.vault.resolve("Folder/Renamed").expect("Renamed");
+    s.begin_move_note(renamed);
+    s.move_note_to(renamed, "");
+    assert!(!s.history_versions("Renamed.md").is_empty());
+    assert!(s.history_versions("Folder/Renamed.md").is_empty());
+
+    let at_root = s.vault.resolve("Renamed").expect("Renamed at root");
+    s.begin_move_note(at_root);
+    s.move_note_to(at_root, "Folder");
+    assert!(!s.history_versions("Folder/Renamed.md").is_empty());
+    assert!(s.history_versions("Renamed.md").is_empty());
+
+    s.begin_rename_folder("Folder");
+    s.rename_folder_field.replace_text("Moved");
+    s.submit_rename_folder();
+    assert!(!s.history_versions("Moved/Renamed.md").is_empty());
+    assert!(s.history_versions("Folder/Renamed.md").is_empty());
+    assert!(
+        s.history_versions("Moved/Renamed.md")
+            .iter()
+            .any(|v| s.history_version_bytes("Moved/Renamed.md", v).as_deref() == Some(b"v0\n"))
+    );
 }

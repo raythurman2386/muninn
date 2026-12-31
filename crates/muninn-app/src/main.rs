@@ -634,118 +634,218 @@ enum NoteContent {
 }
 
 fn cli(args: &[String]) -> Cli {
-    let theme = match parse_theme(args) {
-        Ok(theme) => theme,
-        Err(message) => return Cli::Error(message),
-    };
-    let json = has_flag(args, "--json");
-    match parse_vault_command(args, json) {
-        Ok(Some(command)) => return command,
-        Ok(None) => {}
-        Err(message) => return Cli::Error(message),
+    match parse_cli(args) {
+        Ok(command) => command,
+        Err(message) => Cli::Error(message),
     }
-    if json {
-        return Cli::Error(
-            "--json needs --check or --list-links (or --search / --new-note)".to_owned(),
-        );
-    }
-    Cli::Run(theme)
 }
 
-fn parse_theme(args: &[String]) -> Result<Option<ThemeMode>, String> {
-    let Some(path) = flag_value(args, "--theme")? else {
-        return Ok(None);
-    };
-    match path.to_str() {
-        Some("omarchy") => Ok(Some(ThemeMode::Omarchy)),
-        Some("system") => Ok(Some(ThemeMode::Follow)),
-        Some("dark") => Ok(Some(ThemeMode::Dark)),
-        Some("light") => Ok(Some(ThemeMode::Light)),
+fn parse_theme_value(raw: &str) -> Result<ThemeMode, String> {
+    match raw {
+        "omarchy" => Ok(ThemeMode::Omarchy),
+        "system" => Ok(ThemeMode::Follow),
+        "dark" => Ok(ThemeMode::Dark),
+        "light" => Ok(ThemeMode::Light),
         other => Err(format!(
-            "--theme needs one of omarchy|system|dark|light, got {:?}",
-            other.unwrap_or_default()
+            "--theme needs one of omarchy|system|dark|light, got {other:?}"
         )),
     }
 }
 
-fn parse_vault_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
-    if let Some(command) = parse_inspect_command(args, json)? {
-        return Ok(Some(command));
-    }
-    if let Some(command) = parse_search_command(args, json)? {
-        return Ok(Some(command));
-    }
-    if let Some(command) = parse_new_note_command(args, json)? {
-        return Ok(Some(command));
-    }
-    parse_export_zip_command(args, json)
+#[derive(Clone, Copy)]
+enum PendingCommand {
+    Check,
+    ListLinks,
+    Search,
+    NewNote,
+    ExportZip,
 }
 
-fn parse_inspect_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
-    if let Some(path) = flag_value_skipping(args, "--check", "--json")? {
-        return Ok(Some(if json {
-            Cli::CheckJson(path)
-        } else {
-            Cli::Check(path)
-        }));
-    }
-    if let Some(path) = flag_value_skipping(args, "--list-links", "--json")? {
-        return Ok(Some(if json {
-            Cli::ListLinksJson(path)
-        } else {
-            Cli::ListLinks(path)
-        }));
-    }
-    Ok(None)
-}
-
-fn parse_search_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
-    let Some(values) = flag_values_skipping(args, "--search", 2, "--json", "<vault> <query>")?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Cli::Search {
-        vault: PathBuf::from(&values[0]),
-        query: values[1].clone(),
-        json,
-    }))
-}
-
-fn parse_new_note_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
-    let Some(values) = flag_values_skipping(args, "--new-note", 2, "--json", "<vault> <rel>")?
-    else {
-        return Ok(None);
-    };
-    let content_flag = flag_string_skipping(args, "--content", "--json")?;
-    let body_file = flag_string_skipping(args, "--body-file", "--json")?.map(PathBuf::from);
-    let content = match (content_flag, body_file) {
-        (Some(_), Some(_)) => {
-            return Err("--content and --body-file are mutually exclusive".to_owned());
+fn parse_cli(args: &[String]) -> Result<Cli, String> {
+    let mut theme = None;
+    let mut json = false;
+    let mut command: Option<(PendingCommand, Vec<String>)> = None;
+    let mut content_flag: Option<String> = None;
+    let mut body_file: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--json" {
+            json = true;
+            i += 1;
+            continue;
         }
-        (Some(text), None) => NoteContent::Text(text),
-        (None, Some(path)) => NoteContent::File(path),
-        (None, None) => NoteContent::Default,
-    };
-    Ok(Some(Cli::NewNote {
-        vault: PathBuf::from(&values[0]),
-        rel: values[1].clone(),
-        content,
-        json,
-    }))
+        if let Some(value) = arg.strip_prefix("--theme=") {
+            theme = Some(parse_theme_value(value)?);
+            i += 1;
+            continue;
+        }
+        if arg == "--theme" {
+            let value = args
+                .get(i + 1)
+                .ok_or_else(|| "--theme needs one of omarchy|system|dark|light".to_owned())?;
+            theme = Some(parse_theme_value(value)?);
+            i += 2;
+            continue;
+        }
+        if arg == "--vault" {
+            i = (i + 2).min(args.len());
+            continue;
+        }
+        if arg.starts_with("--vault=") {
+            i += 1;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--content=") {
+            content_flag = Some(value.to_owned());
+            i += 1;
+            continue;
+        }
+        if arg == "--content" {
+            let value = args
+                .get(i + 1)
+                .cloned()
+                .ok_or_else(|| "--content needs a value".to_owned())?;
+            content_flag = Some(value);
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--body-file=") {
+            body_file = Some(value.to_owned());
+            i += 1;
+            continue;
+        }
+        if arg == "--body-file" {
+            let value = args
+                .get(i + 1)
+                .cloned()
+                .ok_or_else(|| "--body-file needs a value".to_owned())?;
+            body_file = Some(value);
+            i += 2;
+            continue;
+        }
+        let spec = if arg == "--check" || arg.starts_with("--check=") {
+            Some((PendingCommand::Check, "--check", 1usize, "<vault>"))
+        } else if arg == "--list-links" || arg.starts_with("--list-links=") {
+            Some((PendingCommand::ListLinks, "--list-links", 1, "<vault>"))
+        } else if arg == "--search" || arg.starts_with("--search=") {
+            Some((PendingCommand::Search, "--search", 2, "<vault> <query>"))
+        } else if arg == "--new-note" || arg.starts_with("--new-note=") {
+            Some((PendingCommand::NewNote, "--new-note", 2, "<vault> <rel>"))
+        } else if arg == "--export-zip" || arg.starts_with("--export-zip=") {
+            Some((
+                PendingCommand::ExportZip,
+                "--export-zip",
+                2,
+                "<vault> <out>",
+            ))
+        } else {
+            None
+        };
+        if let Some((kind, flag, count, usage)) = spec {
+            if command.is_some() {
+                return Err("only one headless vault command may be used".to_owned());
+            }
+            let (values, next) = command_values(args, i, flag, count, usage, &mut json)?;
+            command = Some((kind, values));
+            i = next;
+            continue;
+        }
+        i += 1;
+    }
+    match command {
+        Some((PendingCommand::Check, values)) => Ok(if json {
+            Cli::CheckJson(PathBuf::from(&values[0]))
+        } else {
+            Cli::Check(PathBuf::from(&values[0]))
+        }),
+        Some((PendingCommand::ListLinks, values)) => Ok(if json {
+            Cli::ListLinksJson(PathBuf::from(&values[0]))
+        } else {
+            Cli::ListLinks(PathBuf::from(&values[0]))
+        }),
+        Some((PendingCommand::Search, values)) => Ok(Cli::Search {
+            vault: PathBuf::from(&values[0]),
+            query: values[1].clone(),
+            json,
+        }),
+        Some((PendingCommand::NewNote, values)) => {
+            let content = match (content_flag, body_file) {
+                (Some(_), Some(_)) => {
+                    return Err("--content and --body-file are mutually exclusive".to_owned());
+                }
+                (Some(text), None) => NoteContent::Text(text),
+                (None, Some(path)) => NoteContent::File(PathBuf::from(path)),
+                (None, None) => NoteContent::Default,
+            };
+            Ok(Cli::NewNote {
+                vault: PathBuf::from(&values[0]),
+                rel: values[1].clone(),
+                content,
+                json,
+            })
+        }
+        Some((PendingCommand::ExportZip, values)) => {
+            if json {
+                return Err("--json is not supported by --export-zip".to_owned());
+            }
+            Ok(Cli::ExportZip {
+                vault: PathBuf::from(&values[0]),
+                out: PathBuf::from(&values[1]),
+            })
+        }
+        None => {
+            if json {
+                return Err(
+                    "--json needs --check or --list-links (or --search / --new-note)".to_owned(),
+                );
+            }
+            Ok(Cli::Run(theme))
+        }
+    }
 }
 
-fn parse_export_zip_command(args: &[String], json: bool) -> Result<Option<Cli>, String> {
-    let Some(values) = flag_values_skipping(args, "--export-zip", 2, "--json", "<vault> <out>")?
-    else {
-        return Ok(None);
-    };
-    if json {
-        return Err("--json is not supported by --export-zip".to_owned());
+/// Take a command's positional values by ownership, skipping standalone
+/// `--json` flags between the command and its values but never reinterpreting
+/// a consumed value as another command or option.
+fn command_values(
+    args: &[String],
+    start: usize,
+    flag: &str,
+    count: usize,
+    usage: &str,
+    json: &mut bool,
+) -> Result<(Vec<String>, usize), String> {
+    let mut values = Vec::with_capacity(count);
+    let mut j = start;
+    let joined = format!("{flag}=");
+    if let Some(value) = args[start].strip_prefix(&joined) {
+        if value.is_empty() {
+            return Err(format!("{flag} needs {usage}"));
+        }
+        values.push(value.to_owned());
+        j += 1;
+    } else {
+        j += 1;
     }
-    Ok(Some(Cli::ExportZip {
-        vault: PathBuf::from(&values[0]),
-        out: PathBuf::from(&values[1]),
-    }))
+    while values.len() < count {
+        match args.get(j) {
+            Some(arg) if arg == "--json" => {
+                *json = true;
+                j += 1;
+            }
+            Some(arg) => {
+                values.push(arg.clone());
+                j += 1;
+            }
+            None => break,
+        }
+    }
+    if values.len() == count {
+        Ok((values, j))
+    } else {
+        Err(format!("{flag} needs {usage}"))
+    }
 }
 
 /// Every process argument, including the flags Rune parses for itself.
@@ -758,140 +858,6 @@ fn raw_args() -> Vec<String> {
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|arg| arg == flag)
-}
-
-/// `--flag PATH` or `--flag=PATH`. `Ok(None)` means the flag is absent.
-fn flag_value(args: &[String], flag: &str) -> Result<Option<PathBuf>, String> {
-    let joined = format!("{flag}=");
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == flag {
-            return match args.get(i + 1) {
-                Some(value) if !value.starts_with('-') && !value.is_empty() => {
-                    Ok(Some(PathBuf::from(value)))
-                }
-                _ => Err(format!("{flag} needs a value")),
-            };
-        }
-        if let Some(value) = args[i].strip_prefix(&joined) {
-            return if value.is_empty() {
-                Err(format!("{flag} needs a value"))
-            } else {
-                Ok(Some(PathBuf::from(value)))
-            };
-        }
-        i += 1;
-    }
-    Ok(None)
-}
-
-/// `--flag PATH` or `--flag=PATH`, allowing `--json` between the flag and its
-/// value (`--check --json PATH`). `Ok(None)` means the flag is absent.
-fn flag_value_skipping(args: &[String], flag: &str, skip: &str) -> Result<Option<PathBuf>, String> {
-    let joined = format!("{flag}=");
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == flag {
-            let mut j = i + 1;
-            while args.get(j).is_some_and(|arg| arg == skip) {
-                j += 1;
-            }
-            return match args.get(j) {
-                Some(value) if !value.starts_with('-') && !value.is_empty() => {
-                    Ok(Some(PathBuf::from(value)))
-                }
-                _ => Err(format!("{flag} needs a value")),
-            };
-        }
-        if let Some(value) = args[i].strip_prefix(&joined) {
-            return if value.is_empty() {
-                Err(format!("{flag} needs a value"))
-            } else {
-                Ok(Some(PathBuf::from(value)))
-            };
-        }
-        i += 1;
-    }
-    Ok(None)
-}
-
-/// `--flag V1 V2 …` or `--flag=V1 V2`, skipping `skip` (`--json`) between
-/// the flag and its values. `Ok(None)` means the flag is absent.
-fn flag_values_skipping(
-    args: &[String],
-    flag: &str,
-    count: usize,
-    skip: &str,
-    usage: &str,
-) -> Result<Option<Vec<String>>, String> {
-    let joined = format!("{flag}=");
-    let mut i = 0;
-    while i < args.len() {
-        let mut values = Vec::with_capacity(count);
-        let mut j = i + 1;
-        if let Some(value) = args[i].strip_prefix(&joined) {
-            if value.is_empty() {
-                return Err(format!("{flag} needs {usage}"));
-            }
-            values.push(value.to_owned());
-        } else if args[i] == flag {
-            // Values start at i + 1.
-        } else {
-            i += 1;
-            continue;
-        }
-        while j < args.len() && values.len() < count {
-            let arg = &args[j];
-            if arg == skip {
-                j += 1;
-                continue;
-            }
-            if is_option_token(arg) {
-                break;
-            }
-            values.push(arg.clone());
-            j += 1;
-        }
-        if values.len() == count {
-            return Ok(Some(values));
-        }
-        return Err(format!("{flag} needs {usage}"));
-    }
-    Ok(None)
-}
-
-/// One string value for `--flag VALUE` / `--flag=VALUE`, skipping `--json`
-/// between flag and value. Values may start with a single `-` (a search
-/// negation or a Markdown list bullet), but a long option is a missing value.
-fn flag_string_skipping(args: &[String], flag: &str, skip: &str) -> Result<Option<String>, String> {
-    let joined = format!("{flag}=");
-    let mut i = 0;
-    while i < args.len() {
-        if let Some(value) = args[i].strip_prefix(&joined) {
-            if value.is_empty() {
-                return Err(format!("{flag} needs a value"));
-            }
-            return Ok(Some(value.to_owned()));
-        }
-        if args[i] == flag {
-            let mut j = i + 1;
-            while args.get(j).is_some_and(|arg| arg == skip) {
-                j += 1;
-            }
-            return match args.get(j) {
-                Some(value) if !value.is_empty() && !is_option_token(value) => {
-                    Ok(Some(value.clone()))
-                }
-                _ => Err(format!("{flag} needs a value")),
-            };
-        }
-        i += 1;
-    }
-    Ok(None)
-}
-
-fn is_option_token(arg: &str) -> bool {
-    arg.starts_with("--") || arg == "-h" || arg == "-V"
 }
 
 fn print_help(out: &mut impl std::io::Write) {
@@ -1096,7 +1062,9 @@ fn check_vault_json(root: &Path, out: &mut impl std::io::Write) -> i32 {
         },
         "warnings": warnings,
     });
-    write_json(out, &report);
+    if !write_json(out, &report) {
+        return 2;
+    }
     if failed { 1 } else { 0 }
 }
 
@@ -1204,7 +1172,9 @@ fn list_links_json(root: &Path, out: &mut impl std::io::Write) -> i32 {
         "skipped_entries": &skipped_entries,
         "links": links_json,
     });
-    write_json(out, &report);
+    if !write_json(out, &report) {
+        return 2;
+    }
     0
 }
 
@@ -1270,7 +1240,9 @@ fn search_vault_json(root: &Path, query: &str, out: &mut impl std::io::Write) ->
         "query": query,
         "results": results,
     });
-    write_json(out, &report);
+    if !write_json(out, &report) {
+        return 2;
+    }
     0
 }
 
@@ -1284,9 +1256,14 @@ fn note_path_parts(rel: &str) -> Result<(String, String, String), String> {
             "invalid note path {rel:?}: must be relative to the vault and stay inside it"
         ));
     };
-    let mut parts: Vec<&str> = safe.split('/').collect();
+    let mut parts: Vec<&str> = safe.split('/').map(str::trim).collect();
     let filename = parts.pop().expect("safe_rel returns a non-empty path");
-    if parts.iter().any(|part| part.starts_with('.')) || filename.starts_with('.') {
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || part.starts_with('.'))
+        || filename.is_empty()
+        || filename.starts_with('.')
+    {
         return Err(format!(
             "invalid note path {rel:?}: hidden path components are not vault notes"
         ));
@@ -1305,8 +1282,11 @@ fn note_path_parts(rel: &str) -> Result<(String, String, String), String> {
         return Err(format!("invalid note path {rel:?}: empty note title"));
     }
     let title = muninn_core::portable::sanitise_component(title_raw);
-    if title.is_empty() {
-        return Err(format!("invalid note path {rel:?}: empty note title"));
+    if title.is_empty()
+        || title.starts_with('.')
+        || muninn_core::portable::component_error(&title).is_some()
+    {
+        return Err(format!("invalid note path {rel:?}: invalid note title"));
     }
     let folder = parts.join("/");
     let normalized_rel = if folder.is_empty() {
@@ -1372,9 +1352,11 @@ fn new_note(
             "rel": actual_rel,
             "deduplicated": deduplicated,
         });
-        write_json(out, &report);
-    } else {
-        let _ = writeln!(out, "{actual_rel}");
+        if !write_json(out, &report) {
+            return 2;
+        }
+    } else if writeln!(out, "{actual_rel}").is_err() {
+        return 2;
     }
     0
 }
@@ -1583,11 +1565,11 @@ fn line_number(source: &str, offset: usize) -> usize {
         + 1
 }
 
-fn write_json(out: &mut impl std::io::Write, value: &Value) {
+fn write_json(out: &mut impl std::io::Write, value: &Value) -> bool {
     let Ok(text) = serde_json::to_string_pretty(value) else {
-        return;
+        return false;
     };
-    let _ = writeln!(out, "{text}");
+    writeln!(out, "{text}").is_ok()
 }
 
 fn write_json_error(out: &mut impl std::io::Write, command: &str, message: String) -> i32 {
@@ -1596,7 +1578,7 @@ fn write_json_error(out: &mut impl std::io::Write, command: &str, message: Strin
         "command": command,
         "error": message,
     });
-    write_json(out, &report);
+    let _ = write_json(out, &report);
     2
 }
 

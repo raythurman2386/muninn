@@ -1,5 +1,6 @@
 //! Rewrite wikilinks into ordinary Markdown links for the reader view.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::frontmatter::Frontmatter;
@@ -322,14 +323,15 @@ impl Vault {
     ///
     /// Resolution is deliberately conservative: try the note's own folder,
     /// then the vault root, then every scanned folder by full relative target
-    /// and by bare filename (so `![[pic.png]]` finds `assets/pic.png`). `..`
-    /// and absolute targets are refused; the result must be an existing file.
+    /// and by bare filename (so `![[pic.png]]` finds `assets/pic.png`). A
+    /// leading `/` anchors the lookup at the vault root without letting the
+    /// path escape it. `..` and malformed targets are refused; the result must
+    /// be an existing file.
     #[must_use]
     pub fn attachment_path(&self, target: &str, current: usize) -> Option<PathBuf> {
-        let rel = target.trim().replace('\\', "/");
-        if rel.starts_with('/') {
-            return None;
-        }
+        let raw = target.trim().replace('\\', "/");
+        let rooted = raw.starts_with('/');
+        let rel = raw.trim_start_matches('/');
         let rel = rel.trim_start_matches("./");
         if rel.is_empty()
             || rel
@@ -337,6 +339,10 @@ impl Vault {
                 .any(|part| part.is_empty() || part == "." || part == "..")
         {
             return None;
+        }
+        if rooted {
+            let path = self.root.join(rel);
+            return self.store.is_file(&path).then_some(path);
         }
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let mut candidates: Vec<PathBuf> = Vec::new();
@@ -382,14 +388,25 @@ impl Vault {
         let mut last = 0;
         for link in embeds {
             out.push_str(&source[last..link.start - 1]);
-            let size = self
-                .attachment_path(&link.target, current)
+            let found = self.attachment_path(&link.target, current);
+            let size = found
                 .as_deref()
                 .and_then(|path| self.store.metadata(path).ok())
                 .map(|meta| meta.len);
             let name = attachment_name(&link.target).unwrap_or(&link.target);
             if is_inline_image(name) {
-                inline_image(&link, name, &mut out);
+                // Qualify a note-relative image to a root-anchored path when
+                // its target differs from the written spelling, so an embedded
+                // note's image stays bound to that note's folder in the host
+                // reader and HTML export.
+                let normalized = link.target.trim().replace('\\', "/");
+                let normalized = normalized.trim_start_matches("./");
+                let dest = found
+                    .as_deref()
+                    .and_then(|path| crate::rel_path(path, &self.root))
+                    .filter(|rel| rel != normalized)
+                    .map_or_else(|| link.target.clone(), |rel| format!("/{rel}"));
+                inline_image(&link, name, &dest, &mut out);
             } else {
                 attachment_placeholder(&link, size, &mut out);
             }
@@ -832,6 +849,7 @@ fn raw_html_fallback(source: &str) -> String {
         return source.to_owned();
     }
     let mut out = String::with_capacity(source.len() + source.len() / 8);
+    let tag_matches = matching_tag_index(source);
     let mut pos = 0;
     let mut fence: Option<(u8, usize)> = None;
     while pos < source.len() {
@@ -849,22 +867,17 @@ fn raw_html_fallback(source: &str) -> String {
             line_end
         };
         let line = &source[pos..body_end];
+        let fence_view = split_quote_prefix(line).map_or(line, |(_, content)| content);
         if let Some((marker, run)) = fence {
             out.push_str(&source[pos..line_end]);
-            let trimmed = line.trim_start();
-            let bytes = trimmed.as_bytes();
-            let closes = bytes.iter().take_while(|&&b| b == marker).count() >= run
-                && trimmed
-                    .get(run..)
-                    .is_some_and(|rest| rest.trim().is_empty());
-            if closes {
+            if fence_closes(fence_view.trim_start(), marker, run) {
                 fence = None;
             }
             pos = line_end;
             continue;
         }
         let trimmed = line.trim_start();
-        if let Some((marker, run)) = fence_open(trimmed) {
+        if let Some((marker, run)) = fence_open(fence_view.trim_start()) {
             fence = Some((marker, run));
             out.push_str(&source[pos..line_end]);
             pos = line_end;
@@ -872,7 +885,8 @@ fn raw_html_fallback(source: &str) -> String {
         }
         let indent = line.len() - trimmed.len();
         if indent <= 3
-            && let Some(end) = raw_html_block_end(source, pos, body_end, line_end, indent)
+            && let Some(end) =
+                raw_html_block_end(source, pos, body_end, line_end, indent, &tag_matches)
         {
             push_fenced_html(&mut out, &source[pos..end]);
             pos = end;
@@ -1040,6 +1054,7 @@ fn raw_html_block_end(
     body_end: usize,
     line_end: usize,
     indent: usize,
+    tag_matches: &HashMap<usize, usize>,
 ) -> Option<usize> {
     let line = &source[pos + indent..body_end];
     let start = html_block_start(line)?;
@@ -1059,8 +1074,8 @@ fn raw_html_block_end(
                 if slash_closed || HTML_VOID_TAGS.contains(&name.as_str()) {
                     line_end
                 } else {
-                    let search_from = tag_end.map_or(line_end, |end| pos + indent + end);
-                    if let Some(close_end) = find_matching_tag_close(source, search_from, &name) {
+                    let opener = pos + indent;
+                    if let Some(close_end) = tag_matches.get(&opener).copied() {
                         line_end_after(source, close_end)
                     } else {
                         blank_line_boundary(source, line_end)
@@ -1099,10 +1114,14 @@ fn raw_text_block_end(source: &str, from: usize, tag: &str) -> usize {
     source.len()
 }
 
-fn find_matching_tag_close(source: &str, from: usize, tag: &str) -> Option<usize> {
+/// Pair every opening HTML tag with its matching close in one linear pass, so
+/// an unmatched opener (repeated many times in a note) never rescans the rest
+/// of the source per line.
+fn matching_tag_index(source: &str) -> HashMap<usize, usize> {
     let bytes = source.as_bytes();
-    let mut i = from.min(bytes.len());
-    let mut depth = 1usize;
+    let mut stacks: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut matches = HashMap::new();
+    let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] != b'<' {
             i += 1;
@@ -1117,7 +1136,7 @@ fn find_matching_tag_close(source: &str, from: usize, tag: &str) -> Option<usize
         while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
             j += 1;
         }
-        if j == name_start || !source[name_start..j].eq_ignore_ascii_case(tag) {
+        if j == name_start {
             i += 1;
             continue;
         }
@@ -1132,17 +1151,19 @@ fn find_matching_tag_close(source: &str, from: usize, tag: &str) -> Option<usize
             break;
         };
         let end = j + gt + 1;
+        let name = source[name_start..j].to_ascii_lowercase();
         if closing {
-            depth -= 1;
-            if depth == 0 {
-                return Some(end);
+            if let Some(stack) = stacks.get_mut(&name)
+                && let Some(start) = stack.pop()
+            {
+                matches.insert(start, end);
             }
         } else if !source[name_start..end - 1].trim_end().ends_with('/') {
-            depth += 1;
+            stacks.entry(name).or_default().push(i);
         }
         i = end;
     }
-    None
+    matches
 }
 
 /// The end of the line containing `at` (including its newline when present).
@@ -1484,12 +1505,12 @@ pub fn is_inline_image(name: &str) -> bool {
 /// An image embed becomes a Markdown image the reader can draw. The
 /// destination is `attachment:` plus the target as written, so a missing file
 /// still names the image instead of becoming a note link.
-fn inline_image(link: &WikiLink, name: &str, out: &mut String) {
+fn inline_image(link: &WikiLink, name: &str, dest: &str, out: &mut String) {
     let alt = link.alias.as_deref().unwrap_or(name);
     out.push_str("![");
     escape_label(alt, out);
     out.push_str("](<attachment:");
-    escape_image_dest(&link.target, out);
+    escape_image_dest(dest, out);
     out.push_str(">)");
 }
 
@@ -2248,5 +2269,55 @@ mod preview_callout_tests {
         let out = v.preview_note(&v.note(home).source, home);
         assert!(out.contains("> > **Tip — Embedded tip**"), "{out}");
         assert!(!out.contains("[!tip]"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod reviewer_followup_tests {
+    use crate::testing::TempVault;
+
+    #[test]
+    fn quoted_code_fences_keep_html_literal() {
+        let tmp = TempVault::new(&[("Home.md", "")]);
+        let v = tmp.load();
+        let home = v.resolve("Home").unwrap();
+        let source = "> ```html\n> <div>inside quoted fence</div>\n> ```\n";
+        let out = v.preview_note(source, home);
+        assert_eq!(
+            out, source,
+            "quoted fence HTML must not get inline code spans"
+        );
+    }
+
+    #[test]
+    fn embedded_note_images_bind_to_the_embedded_notes_folder() {
+        let tmp = TempVault::new(&[
+            ("Home.md", "![[notes/Target]]\n"),
+            ("notes/Target.md", "![[local.png]]\n"),
+            ("local.png", "root"),
+            ("notes/local.png", "target"),
+        ]);
+        let v = tmp.load();
+        let home = v.resolve("Home").unwrap();
+        let out = v.preview_note(&v.note(home).source, home);
+        assert!(
+            out.contains("![local.png](<attachment:/notes/local.png>)"),
+            "embedded image resolves to the target folder: {out}"
+        );
+        let root = v
+            .attachment_path("/notes/local.png", home)
+            .expect("root-qualified");
+        assert!(root.ends_with("notes/local.png"));
+        assert!(v.attachment_path("/../outside.png", home).is_none());
+    }
+
+    #[test]
+    fn many_unmatched_html_openers_stay_linear_and_bounded() {
+        let tmp = TempVault::new(&[("Home.md", "")]);
+        let v = tmp.load();
+        let home = v.resolve("Home").unwrap();
+        let source = "<div>\n\n".repeat(500);
+        let out = v.preview_note(&source, home);
+        assert!(out.contains("```html"));
     }
 }

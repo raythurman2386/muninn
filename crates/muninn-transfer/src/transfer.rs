@@ -158,10 +158,11 @@ where
 /// not leak into backups; set [`ExportOptions::include_trash`] only for an
 /// explicit, warned restore archive.
 ///
-/// Symlinks are skipped and the depth is capped, the same rules the vault's own
-/// scan uses ([`muninn_core::Vault::scan_start`]): a link's target can be
-/// outside the vault, so reading through one would put bytes the vault does not
-/// contain into the archive the person then shares.
+/// Symlinks are skipped, the same rule the vault's own scan uses
+/// ([`muninn_core::Vault::scan_start`]): a link's target can be outside the
+/// vault, so reading through one would put bytes the vault does not contain
+/// into the archive the person then shares. Real folders are walked to any
+/// depth so a backup never silently omits deep files.
 pub fn export_zip_with_options<S>(
     store: &S,
     options: ExportOptions,
@@ -190,27 +191,20 @@ where
     S: VaultStore + ?Sized,
 {
     let mut out = Vec::new();
-    walk(store, store.root(), "", 0, options, &mut out)?;
+    walk(store, store.root(), "", options, &mut out)?;
     Ok(out)
 }
-
-/// The deepest a vault is scanned, in vault scan and export alike.
-const MAX_DEPTH: usize = 12;
 
 fn walk<S>(
     store: &S,
     dir: &Path,
     rel: &str,
-    depth: usize,
     options: ExportOptions,
     out: &mut Vec<ZipEntry>,
 ) -> Result<(), TransferError>
 where
     S: VaultStore + ?Sized,
 {
-    if depth > MAX_DEPTH {
-        return Ok(());
-    }
     let mut children = store.read_dir(dir).map_err(|error| TransferError::Io {
         rel: if rel.is_empty() {
             ".".to_owned()
@@ -229,7 +223,13 @@ where
         let name = entry.name.to_string_lossy();
         // Only the vault-local trash directly under the root is special;
         // a user's nested folder with the same name stays an ordinary folder.
-        if rel.is_empty() && !options.include_trash && name.as_ref() == Vault::TRASH_DIR {
+        // Match the store's identity too: a case-insensitive vault can spell
+        // the same directory `.MUNINN-TRASH`.
+        if rel.is_empty()
+            && !options.include_trash
+            && (name.as_ref() == Vault::TRASH_DIR
+                || store.same_file(&store.root().join(Vault::TRASH_DIR), &entry.path))
+        {
             continue;
         }
         let child_rel = if rel.is_empty() {
@@ -240,7 +240,7 @@ where
         match entry.kind {
             EntryKind::Dir => {
                 out.push(ZipEntry::dir(child_rel.clone()));
-                walk(store, &entry.path, &child_rel, depth + 1, options, out)?;
+                walk(store, &entry.path, &child_rel, options, out)?;
             }
             EntryKind::File => {
                 let bytes = store
@@ -302,6 +302,7 @@ pub fn write_archive(
     for entry in entries {
         let rel =
             safe_rel(&entry.rel).ok_or_else(|| TransferError::UnsafePath(entry.rel.clone()))?;
+        ensure_contained_member(store, store.root(), &rel)?;
         safe.push((entry, rel));
     }
     let root = store.root().to_path_buf();
@@ -324,6 +325,7 @@ pub fn write_archive(
                             error,
                         })?;
                 }
+                ensure_contained_member(store, &root, &rel)?;
                 store
                     .write_atomic(&path, bytes)
                     .map_err(|error| TransferError::Io {
@@ -337,6 +339,55 @@ pub fn write_archive(
     Ok(files)
 }
 
+/// Refuse an archive member whose existing path components include a symlink
+/// or whose deepest existing ancestor resolves outside the vault root.
+fn ensure_contained_member(
+    store: &dyn VaultStore,
+    root: &Path,
+    rel: &str,
+) -> Result<(), TransferError> {
+    let root_real = store
+        .canonicalize(root)
+        .map_err(|error| TransferError::Io {
+            rel: ".".to_owned(),
+            error,
+        })?;
+    let mut current = root.to_path_buf();
+    let mut path = root.to_path_buf();
+    for part in rel.split('/') {
+        current.push(part);
+        path = current.clone();
+        match store.symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.symlink {
+                    return Err(TransferError::UnsafePath(rel.to_owned()));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(TransferError::Io {
+                    rel: rel.to_owned(),
+                    error,
+                });
+            }
+        }
+    }
+    let existing = path
+        .ancestors()
+        .find(|ancestor| store.exists(ancestor))
+        .unwrap_or(root);
+    let real = store
+        .canonicalize(existing)
+        .map_err(|error| TransferError::Io {
+            rel: rel.to_owned(),
+            error,
+        })?;
+    if !real.starts_with(&root_real) {
+        return Err(TransferError::UnsafePath(rel.to_owned()));
+    }
+    Ok(())
+}
+
 /// Inspect what [`write_archive`] would add or modify, without writing.
 ///
 /// Every member path is validated with [`safe_rel`] first, so a preview fails
@@ -348,15 +399,17 @@ pub fn preview_import(
     store: &dyn VaultStore,
     entries: &[ArchiveEntry],
 ) -> Result<ImportPreview, TransferError> {
-    let mut members: BTreeMap<String, Option<&[u8]>> = BTreeMap::new();
+    let root = store.root().to_path_buf();
+    let mut members: BTreeMap<String, (String, Option<&[u8]>)> = BTreeMap::new();
     for entry in entries {
         let rel =
             safe_rel(&entry.rel).ok_or_else(|| TransferError::UnsafePath(entry.rel.clone()))?;
-        members.insert(rel, entry.bytes.as_deref());
+        ensure_contained_member(store, &root, &rel)?;
+        let identity = store.path_identity(&root.join(&rel));
+        members.insert(identity, (rel, entry.bytes.as_deref()));
     }
-    let root = store.root().to_path_buf();
     let mut preview = ImportPreview::default();
-    for (rel, bytes) in members {
+    for (_, (rel, bytes)) in members {
         let path = root.join(&rel);
         match bytes {
             None => {
@@ -833,6 +886,76 @@ mod tests {
             ["Note.md"],
             "the two links are skipped, not followed"
         );
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn export_includes_files_deeper_than_the_note_scan_limit() {
+        let store = MemoryStore::new(ROOT);
+        let deep = (1..=16)
+            .map(|level| format!("d{level}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        store.put_file(&format!("{deep}/Deep.md"), b"# Deep\n");
+        let entries = export_entries(&store).expect("export");
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == format!("{deep}/Deep.md")),
+            "deep files are not silently dropped: {:?}",
+            entries.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn default_export_omits_a_case_variant_root_trash_folder() {
+        let store = MemoryStore::new(ROOT);
+        store.put_file("Note.md", b"# Note\n");
+        store.put_file(".MUNINN-TRASH/1700000000/Old.md", b"# Deleted\n");
+        let entries = export_entries(&store).expect("export");
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["Note.md"], "case-variant trash is omitted");
+    }
+
+    #[test]
+    fn preview_collapses_case_aliases_before_last_member_wins() {
+        let store = MemoryStore::new(ROOT);
+        store.put_file("Note.md", b"old");
+        let entries = [
+            ArchiveEntry {
+                rel: "note.md".to_owned(),
+                bytes: Some(b"new".to_vec()),
+            },
+            ArchiveEntry {
+                rel: "Note.md".to_owned(),
+                bytes: Some(b"old".to_vec()),
+            },
+        ];
+        let preview = preview_import(&store, &entries).expect("preview");
+        assert!(
+            preview.is_empty(),
+            "the final member restores the existing bytes: {preview:?}"
+        );
+        assert_eq!(preview.unchanged, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_a_member_through_a_symlinked_folder() {
+        let vault = muninn_core::testing::TempVault::new(&[("Note.md", "# Note\n")]);
+        let outside = vault.path().with_extension("outside-import");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        std::os::unix::fs::symlink(&outside, vault.path().join("escape")).expect("symlink");
+        let store = muninn_core::FsStore::new(vault.path());
+        let entries = [ArchiveEntry {
+            rel: "escape/victim.md".to_owned(),
+            bytes: Some(b"# escaped\n".to_vec()),
+        }];
+        assert!(matches!(
+            write_archive(&store, &entries),
+            Err(TransferError::UnsafePath(_))
+        ));
+        assert!(!outside.join("victim.md").exists());
         let _ = std::fs::remove_dir_all(&outside);
     }
 }

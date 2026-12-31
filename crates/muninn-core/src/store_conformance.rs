@@ -221,9 +221,10 @@ fn create_new_is_exclusive(store: &Arc<dyn VaultStore>) -> Result<(), String> {
         store.read_to_string(&note).ok().as_deref() == Some("first"),
         "create_new did not make its bytes visible"
     );
-    let error = store
-        .create_new(&note, b"second")
-        .expect_err("create_new over an existing file must fail");
+    let error = match store.create_new(&note, b"second") {
+        Ok(()) => return Err(format!("create_new over {} succeeded", note.display())),
+        Err(error) => error,
+    };
     ensure!(
         error.kind() == std::io::ErrorKind::AlreadyExists,
         "create_new over a file returned {:?}",
@@ -238,9 +239,15 @@ fn create_new_is_exclusive(store: &Arc<dyn VaultStore>) -> Result<(), String> {
     store
         .create_dir(&folder)
         .map_err(|e| format!("create_dir({}): {e}", folder.display()))?;
-    let error = store
-        .create_new(&folder, b"x")
-        .expect_err("create_new over an existing folder must fail");
+    let error = match store.create_new(&folder, b"x") {
+        Ok(()) => {
+            return Err(format!(
+                "create_new over folder {} succeeded",
+                folder.display()
+            ));
+        }
+        Err(error) => error,
+    };
     ensure!(
         error.kind() == std::io::ErrorKind::AlreadyExists,
         "create_new over a folder returned {:?}",

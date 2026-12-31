@@ -278,3 +278,103 @@ fn a_locked_note_can_be_pinned_by_title_without_touching_bytes() {
         "the locked note is listed by its title in the pinned section"
     );
 }
+
+#[test]
+fn rename_move_and_folder_rename_keep_pins_and_recents_pointing_at_the_note() {
+    let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n"), ("Folder/Beta.md", "# Beta\n")]);
+    let config = unique_dir("retarget-config");
+    let mut state = State::with_settings(
+        tmp.path().to_path_buf(),
+        unique_dir("retarget-state"),
+        config.clone(),
+        Settings::default(),
+    );
+    let alpha = state.vault.resolve("Alpha").unwrap();
+    state.load_note(alpha, false);
+    assert!(state.pin_note(alpha));
+    state.begin_rename_note(alpha);
+    state.rename_field.replace_text("Renamed");
+    state.submit_rename_note();
+    let renamed = state.vault.resolve("Renamed").unwrap();
+    assert!(state.is_pinned(renamed), "rename moves the pin");
+    let key = state.current_vault_key();
+    let saved = Settings::load_from(&config);
+    let recents = saved.recents_for(&key);
+    assert!(
+        recents.iter().any(|rel| rel == "Renamed.md"),
+        "rename moves the recent entry: {recents:?}"
+    );
+    assert!(!recents.iter().any(|rel| rel == "Alpha.md"));
+
+    state.begin_move_note(renamed);
+    state.move_note_to(renamed, "Folder");
+    let moved = state.vault.resolve("Folder/Renamed").unwrap();
+    assert!(state.is_pinned(moved), "move keeps the pin");
+    assert!(
+        Settings::load_from(&config)
+            .recents_for(&key)
+            .contains(&"Folder/Renamed.md".to_owned()),
+        "move keeps the recent entry"
+    );
+
+    state.begin_rename_folder("Folder");
+    state.rename_folder_field.replace_text("Moved");
+    state.submit_rename_folder();
+    let folder_moved = state.vault.resolve("Moved/Renamed").unwrap();
+    assert!(state.is_pinned(folder_moved), "folder rename moves the pin");
+    assert!(
+        Settings::load_from(&config)
+            .recents_for(&key)
+            .contains(&"Moved/Renamed.md".to_owned()),
+        "folder rename moves the recent entry"
+    );
+}
+
+#[test]
+fn pinned_rows_highlight_only_the_search_pick_not_every_match() {
+    let tmp = TempVault::new(&[
+        ("Alpha.md", "# Alpha\n"),
+        ("Beta.md", "# Beta\n"),
+        ("Open.md", "# Open\n"),
+    ]);
+    let mut rt = runtime(&tmp);
+    let alpha = rt.state.vault.resolve("Alpha").expect("Alpha");
+    let beta = rt.state.vault.resolve("Beta").expect("Beta");
+    let open = rt.state.vault.resolve("Open").expect("Open");
+    rt.update(|s, _| {
+        assert!(s.pin_note(alpha));
+        assert!(s.pin_note(beta));
+        s.open_note(open);
+        s.search.replace_text("a");
+    });
+    frames(&mut rt, 2);
+    let results = rt.state.search_results();
+    assert!(
+        results.contains(&alpha) && results.contains(&beta),
+        "{results:?}"
+    );
+    let index = results
+        .iter()
+        .position(|id| *id == beta)
+        .expect("Beta is a search result");
+    rt.update(|s, _| s.search_selected = Some(index));
+    frames(&mut rt, 2);
+
+    let fill = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .fill
+    };
+    assert_ne!(
+        fill(&format!("pinned-note-row-{beta}")),
+        rune::Color::TRANSPARENT,
+        "the picked pinned result is highlighted"
+    );
+    assert_eq!(
+        fill(&format!("pinned-note-row-{alpha}")),
+        rune::Color::TRANSPARENT,
+        "another matching pinned row is not highlighted"
+    );
+}

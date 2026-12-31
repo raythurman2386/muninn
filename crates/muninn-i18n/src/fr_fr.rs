@@ -1476,7 +1476,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::PaletteKeywordsCopyNoteAsMarkdown => "copier note markdown presse-papiers",
         Key::PaletteSectionTemplates => "Modèles",
-        Key::TemplatePickerTitle => "Insérer un modèle",
+        Key::TemplatePickerTitle => "Choisir un modèle pour une nouvelle note",
         Key::TemplatePickerEmpty => "Aucun modèle dans ce dossier",
         Key::StatusNoteCopied => "Note copiée en Markdown",
         Key::StatusReadingTime => "min de lecture",
@@ -1586,6 +1586,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::HistoryRestoreFailed => "Cette version n’a pas pu être restaurée",
         Key::HistoryRestored => "Note restaurée depuis l’historique des versions",
+        Key::HistoryCleanupDone => "L’historique de versions en clair restant a été supprimé",
+        Key::LockHistoryCleanupFailed => {
+            "La note est verrouillée, mais son historique de versions en clair n’a pas pu être supprimé. Réessayez le nettoyage depuis la palette de commandes ou supprimez le dossier d’état de l’application."
+        }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Enregistrez ou résolvez la note actuelle avant de restaurer une version enregistrée"
         }

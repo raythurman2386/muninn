@@ -11,10 +11,6 @@ use crate::settings::{AUTOSAVE_MAX_DELAY, AUTOSAVE_MIN_DELAY};
 use crate::{Mode, State};
 use muninn_i18n::{Key as TextKey, t};
 
-/// The Kanban mode chord as this platform labels it. Slice 16: the palette
-/// said ⌘5 off macOS too.
-pub(crate) const KANBAN_CHORD: &str = crate::keys::chord_label("⌘5", "Ctrl+5");
-
 /// One dismissible layer of the UI, in Escape-dismissal order. See
 /// [`State::topmost_layer`] / [`State::dismiss_layer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +219,9 @@ pub enum PaletteAction {
     OpenTrash,
     /// Open the selected note's local version history modal.
     OpenHistory,
+    /// Retry removing plaintext history after a lock-time cleanup failed.
+    /// Offered only while cleanup is pending, so it is not in `ALL`.
+    RetryHistoryCleanup,
     /// Export the selected readable note as raw Markdown. Filtered to note
     /// modes with a readable note; locked-closed notes are refused.
     ExportNoteMarkdown,
@@ -324,6 +323,7 @@ impl PaletteAction {
             PaletteAction::CopyNoteAsMarkdown => TextKey::PaletteActionCopyNoteAsMarkdown,
             PaletteAction::OpenTrash => TextKey::PaletteActionOpenTrash,
             PaletteAction::OpenHistory => TextKey::PaletteActionOpenHistory,
+            PaletteAction::RetryHistoryCleanup => TextKey::StatusRetry,
             PaletteAction::ExportNoteMarkdown => TextKey::PaletteActionExportNoteMarkdown,
             PaletteAction::ExportNoteHtml => TextKey::PaletteActionExportNoteHtml,
             PaletteAction::EditProperties => TextKey::PaletteActionEditProperties,
@@ -347,7 +347,7 @@ impl PaletteAction {
             PaletteAction::TogglePreview => crate::keys::chord_label("⌘E", "Ctrl+E"),
             PaletteAction::ToggleGraph => crate::keys::chord_label("⌘G", "Ctrl+G"),
             PaletteAction::ToggleBoard => crate::keys::chord_label("⌘4", "Ctrl+4"),
-            PaletteAction::ToggleKanban => KANBAN_CHORD,
+            PaletteAction::ToggleKanban => crate::keys::chord_label("⌘5", "Ctrl+5"),
             PaletteAction::ToggleFocusMode => crate::focus::FOCUS_CHORD,
             PaletteAction::NewKanban | PaletteAction::ConvertToKanban => {
                 t(TextKey::PaletteHintKanban)
@@ -373,6 +373,7 @@ impl PaletteAction {
             PaletteAction::CopyNoteAsMarkdown => t(TextKey::PaletteHintCopy),
             PaletteAction::OpenTrash => t(TextKey::TrashTitle),
             PaletteAction::OpenHistory => t(TextKey::PaletteHintHistory),
+            PaletteAction::RetryHistoryCleanup => t(TextKey::HistoryTitle),
             PaletteAction::ExportNoteMarkdown => t(TextKey::PaletteHintExportMarkdown),
             PaletteAction::ExportNoteHtml => t(TextKey::PaletteHintExportHtml),
             PaletteAction::EditProperties => t(TextKey::PaletteHintEditProperties),
@@ -416,7 +417,9 @@ impl PaletteAction {
             PaletteAction::OpenSettingsAppearance => TextKey::PaletteKeywordsOpenSettingsAppearance,
             PaletteAction::CopyNoteAsMarkdown => TextKey::PaletteKeywordsCopyNoteAsMarkdown,
             PaletteAction::OpenTrash => TextKey::PaletteKeywordsOpenTrash,
-            PaletteAction::OpenHistory => TextKey::PaletteKeywordsHistory,
+            PaletteAction::OpenHistory | PaletteAction::RetryHistoryCleanup => {
+                TextKey::PaletteKeywordsHistory
+            }
             PaletteAction::ExportNoteMarkdown => TextKey::PaletteKeywordsExportNoteMarkdown,
             PaletteAction::ExportNoteHtml => TextKey::PaletteKeywordsExportNoteHtml,
             PaletteAction::EditProperties => TextKey::PaletteKeywordsEditProperties,

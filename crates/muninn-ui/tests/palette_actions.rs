@@ -9,7 +9,10 @@ use rune::{Env, Runtime};
 
 fn runtime(tmp: &TempVault) -> Runtime<State> {
     let mut rt = Runtime::new(
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state")),
+        State::with_state_home(
+            tmp.path().to_path_buf(),
+            muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+        ),
         view,
         (1180.0, 780.0),
         Env::new(true, 2.0),

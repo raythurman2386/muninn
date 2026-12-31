@@ -331,7 +331,20 @@ impl<K: PartialEq> Rest<K> {
 /// Save copy's file: `Name (conflict STAMP).ext` beside `path`, or at the
 /// vault `root` when that folder is gone or outside it, with ` 2`, ` 3`…
 /// after the stamp until the name is free.
+#[cfg(test)]
 pub(crate) fn copy_path(root: &Path, path: &Path, stamp: &str) -> PathBuf {
+    let (stem, ext) = copy_stem_ext(path);
+    let folder = copy_folder(root, path);
+    let mut copy = folder.join(copy_name(&stem, stamp, &ext, 1));
+    let mut n = 2;
+    while path_exists(&copy) {
+        copy = folder.join(copy_name(&stem, stamp, &ext, n));
+        n += 1;
+    }
+    copy
+}
+
+fn copy_stem_ext(path: &Path) -> (String, String) {
     let stem = path.file_stem().map_or_else(
         || "Untitled".to_owned(),
         |s| s.to_string_lossy().into_owned(),
@@ -340,17 +353,21 @@ pub(crate) fn copy_path(root: &Path, path: &Path, stamp: &str) -> PathBuf {
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    let folder = path
-        .parent()
+    (stem, ext)
+}
+
+fn copy_folder(root: &Path, path: &Path) -> PathBuf {
+    path.parent()
         .filter(|p| path_is_dir(p) && inside_vault(root, p))
-        .map_or_else(|| root.to_path_buf(), PathBuf::from);
-    let mut copy = folder.join(format!("{stem} (conflict {stamp}){ext}"));
-    let mut n = 2;
-    while path_exists(&copy) {
-        copy = folder.join(format!("{stem} (conflict {stamp} {n}){ext}"));
-        n += 1;
+        .map_or_else(|| root.to_path_buf(), PathBuf::from)
+}
+
+fn copy_name(stem: &str, stamp: &str, ext: &str, n: usize) -> String {
+    if n <= 1 {
+        format!("{stem} (conflict {stamp}){ext}")
+    } else {
+        format!("{stem} (conflict {stamp} {n}){ext}")
     }
-    copy
 }
 
 /// Write `bytes` to a fresh conflict copy beside `path` (or at `root`) through
@@ -364,16 +381,15 @@ pub(crate) fn save_new_copy(
     stamp: &str,
     bytes: &[u8],
 ) -> io::Result<PathBuf> {
-    let mut copy = copy_path(root, path, stamp);
+    let (stem, ext) = copy_stem_ext(path);
+    let folder = copy_folder(root, path);
+    let mut n = 1usize;
     loop {
+        let copy = folder.join(copy_name(&stem, stamp, &ext, n));
         match store.create_new(&copy, bytes) {
             Ok(()) => return Ok(copy),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let next = copy_path(root, path, stamp);
-                if next == copy {
-                    return Err(error);
-                }
-                copy = next;
+                n = n.saturating_add(1);
             }
             Err(error) => return Err(error),
         }
@@ -646,6 +662,32 @@ mod tests {
         );
         let gone = copy_path(&root, &root.join("Gone/Plan.excalidraw"), "s");
         assert_eq!(gone, root.join("Plan (conflict s).excalidraw"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_at_the_conflict_name_is_skipped_not_overwritten() {
+        let root = temp("dangling-copy");
+        std::fs::create_dir_all(root.join("Work")).unwrap();
+        let file = root.join("Work/Board.md");
+        std::fs::write(&file, "board").unwrap();
+        let link = root.join("Work/Board (conflict 20261112-120000).md");
+        std::os::unix::fs::symlink(root.join("missing-target.md"), &link).unwrap();
+        let store = muninn_core::FsStore::new(&root);
+        let copy = save_new_copy(&store, &root, &file, "20261112-120000", b"copy")
+            .expect("next numbered copy");
+        assert_eq!(
+            copy,
+            root.join("Work/Board (conflict 20261112-120000 2).md")
+        );
+        assert_eq!(std::fs::read(&copy).unwrap(), b"copy");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

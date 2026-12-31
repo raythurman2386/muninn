@@ -513,7 +513,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .focus_group()
         .role("list");
     if !pinned_ids.is_empty() {
-        list = list.child(sidebar_pinned(s, k, &pinned_ids, &results, &snippets));
+        list = list.child(sidebar_pinned(s, k, &pinned_ids, picked, &snippets));
     }
     for (folder, ids) in groups {
         let collapsed = s.is_collapsed(&folder) && !filtering;
@@ -837,7 +837,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
                     scroller.on_drawn_layout_tx(move |s: &mut State, _: [f32; 4], tx: &mut Tx| {
                         if s.reveal == Some(id) {
                             s.reveal = None;
-                            tx.scroll_into_view_in("note-scroll", format!("note-row-{id}"));
+                            tx.scroll_into_view_in("note-scroll", sidebar_note_row_key(s, id));
                         }
                     });
             }
@@ -1151,11 +1151,19 @@ fn note_row_density(s: &State, k: &Kit, duplicate: bool) -> (f32, TextStyle, boo
 
 /// The pinned section at the top of the sidebar: pinned notes stay reachable
 /// even while a search or tag filter narrows the folder list.
+fn sidebar_note_row_key(s: &State, id: usize) -> String {
+    if s.is_pinned(id) {
+        format!("pinned-note-row-{id}")
+    } else {
+        format!("note-row-{id}")
+    }
+}
+
 fn sidebar_pinned(
     s: &State,
     k: &Kit,
     pinned: &[usize],
-    results: &[usize],
+    picked: Option<usize>,
     snippets: &HashMap<usize, String>,
 ) -> El {
     let mut section = col()
@@ -1170,7 +1178,7 @@ fn sidebar_pinned(
             pinned.len(),
         ));
     for &id in pinned {
-        let picked = results.contains(&id);
+        let picked = picked == Some(id);
         for row in sidebar_note_rows(
             s,
             k,
@@ -4532,7 +4540,7 @@ pub(crate) fn menu_return(s: &State, target: &MenuTarget) -> Option<String> {
             // The table draws no lane menu; nothing to return to.
             KanbanView::Table => None,
         },
-        MenuTarget::Note(id) => Some(format!("note-row-{id}")),
+        MenuTarget::Note(id) => Some(sidebar_note_row_key(s, *id)),
         MenuTarget::Folder(folder) => Some(format!("folder-header-{}", folder_slug(folder))),
         MenuTarget::Board(..) | MenuTarget::ArchiveRestore(_) => None,
     }
@@ -4596,7 +4604,7 @@ fn rename_confirm_row(s: &State, k: &Kit) -> El {
         "rename-confirm",
         &link_impact(confirm.referrers, t(TextKey::LinkImpactHere)),
         confirm.rewrite,
-        format!("note-row-{}", confirm.id),
+        sidebar_note_row_key(s, confirm.id),
         State::toggle_rename_rewrite,
         State::confirm_rename_note,
         State::cancel_rename_confirm,
@@ -4618,7 +4626,7 @@ fn move_confirm_row(s: &State, k: &Kit) -> El {
         "move-confirm",
         &link_impact(confirm.referrers, t(TextKey::LinkImpactHere)),
         confirm.rewrite,
-        format!("note-row-{}", confirm.id),
+        sidebar_note_row_key(s, confirm.id),
         State::toggle_move_rewrite,
         State::confirm_move_note,
         State::cancel_move_confirm,
@@ -4770,7 +4778,7 @@ fn delete_confirm_row(s: &State, k: &Kit, target: &DeleteConfirm) -> El {
         DeleteConfirm::Folder(_) => t(TextKey::DeleteFolderQuestion),
     };
     let return_to = match target {
-        DeleteConfirm::Note(id) => format!("note-row-{id}"),
+        DeleteConfirm::Note(id) => sidebar_note_row_key(s, *id),
         DeleteConfirm::Folder(folder) => format!("folder-header-{}", folder_slug(folder)),
     };
     let delete_label = t(TextKey::CommonDelete);
@@ -5406,7 +5414,7 @@ fn shortcut_label(raw: &str) -> ShortcutLabel {
         ),
         _ => (raw, None),
     };
-    let chords: Vec<Vec<String>> = if crate::keys::MAC_CHORDS {
+    let chords: Vec<Vec<String>> = if crate::keys::mac_chords() {
         body.split(" / ")
             .map(str::trim)
             .filter(|part| !part.is_empty())
@@ -5432,7 +5440,7 @@ fn shortcut_label(raw: &str) -> ShortcutLabel {
 }
 
 fn split_chord(raw: &str) -> Vec<String> {
-    if !crate::keys::MAC_CHORDS && raw.chars().any(is_mac_glyph) {
+    if !crate::keys::mac_chords() && raw.chars().any(is_mac_glyph) {
         return non_mac_chord(raw);
     }
     // "Ctrl+K" and "Shift+Tab" are chords. A lone "+" is the zoom-in key, and
@@ -6042,8 +6050,9 @@ fn properties_edit_layer(s: &State, k: &Kit) -> El {
         return el();
     };
     let touch = s.touch_chrome();
+    let stacked_actions = touch || s.compact() || text_scale(k) > 1.5 || main_width(s) < 520.0;
     let field_h = if touch { 48.0 } else { 30.0 };
-    let action_h = if touch { 48.0 } else { 28.0 };
+    let action_h = if touch || stacked_actions { 48.0 } else { 28.0 };
     let note_title = s
         .vault
         .notes
@@ -6171,7 +6180,24 @@ fn properties_edit_layer(s: &State, k: &Kit) -> El {
                 .w_full(),
         );
     }
-    card = card.child(list).child(
+    let actions = if stacked_actions {
+        col()
+            .key("properties-actions")
+            .w_full()
+            .min_w(0.0)
+            .gap(s.spaced(8.0))
+            .child(add.w_full())
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(s.spaced(8.0))
+                    .center_y()
+                    .justify_end()
+                    .child(cancel)
+                    .child(save),
+            )
+    } else {
         row()
             .key("properties-actions")
             .w_full()
@@ -6181,8 +6207,9 @@ fn properties_edit_layer(s: &State, k: &Kit) -> El {
             .child(add)
             .child(spacer())
             .child(cancel)
-            .child(save),
-    );
+            .child(save)
+    };
+    card = card.child(list).child(actions);
     el().key("properties-editor-layer")
         .absolute(0.0, 0.0)
         .w_full()
@@ -10566,6 +10593,7 @@ fn outline_section(s: &State, k: &Kit) -> El {
             let level = outline_heading_level(&s.editor.text, *offset);
             let indent = s.spaced(8.0 + (level.saturating_sub(1) as f32) * 10.0);
             let jump = heading.clone();
+            let jump_offset = *offset;
             body = body.child(
                 row()
                     .key(format!("outline-link-{index}"))
@@ -10587,7 +10615,7 @@ fn outline_section(s: &State, k: &Kit) -> El {
                     .focus_ring(2.0, 1.0, k.c.text_accent)
                     .press_on_return()
                     .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                        s.jump_to_heading(&jump, tx);
+                        s.jump_to_outline_heading(jump_offset, &jump, tx);
                     })
                     .child(
                         text(heading.clone())

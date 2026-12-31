@@ -353,7 +353,22 @@ fn trash_vault_file(
         }
         Ok(_) => {}
     }
+    let root_real = store
+        .canonicalize(store.root())
+        .map_err(|error| SyncError::Io {
+            detail: format!("could not resolve the vault root for {rel}: {error}"),
+        })?;
     let trash = store.root().join(muninn_core::Vault::TRASH_DIR);
+    if let Ok(meta) = store.symlink_metadata(&trash)
+        && (meta.symlink || meta.kind != muninn_core::EntryKind::Dir)
+    {
+        return Err(SyncError::Io {
+            detail: format!(
+                "vault trash path {} is a link or not a directory for {rel}",
+                trash.display()
+            ),
+        });
+    }
     store
         .create_dir_all(&trash)
         .map_err(|error| SyncError::Io {
@@ -362,6 +377,31 @@ fn trash_vault_file(
                 trash.display()
             ),
         })?;
+    let trash_meta = store
+        .symlink_metadata(&trash)
+        .map_err(|error| SyncError::Io {
+            detail: format!(
+                "could not inspect the vault trash folder {} for {rel}: {error}",
+                trash.display()
+            ),
+        })?;
+    let trash_real = store.canonicalize(&trash).map_err(|error| SyncError::Io {
+        detail: format!(
+            "could not resolve the vault trash folder {} for {rel}: {error}",
+            trash.display()
+        ),
+    })?;
+    if trash_meta.symlink
+        || trash_meta.kind != muninn_core::EntryKind::Dir
+        || !trash_real.starts_with(&root_real)
+    {
+        return Err(SyncError::Io {
+            detail: format!(
+                "vault trash path {} escapes the vault for {rel}",
+                trash.display()
+            ),
+        });
+    }
     // Any entry at a slot path — including a symlink or file not named by the
     // timestamp convention — makes that slot taken, so an existing trash item
     // is never merged into or overwritten.
@@ -741,6 +781,28 @@ mod tests {
             .collect();
         assert_eq!(names, ["New.md"], "no temp file is left behind");
         let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_a_trash_root_linked_outside_the_vault() {
+        let root = scratch("del-link-root");
+        let outside = scratch("del-link-outside");
+        let state = scratch("del-link-state");
+        fs::write(root.join("gone.md"), "keep me").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".muninn-trash")).unwrap();
+        let store = muninn_core::FsStore::new(root.clone());
+        let home = state_home::NativeStateHome::new(state.clone());
+        let request = delete_request(&root, &state, &[("gone.md", b"keep me")]);
+        let error = apply_plan_with_clock(&store, &home, &request, 1_700_000_000).unwrap_err();
+        assert!(
+            matches!(&error, SyncError::Io { detail } if detail.contains("trash")),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(root.join("gone.md")).unwrap(), "keep me");
+        assert!(!outside.join("1700000000/gone.md").exists());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&state);
     }
 }

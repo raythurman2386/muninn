@@ -1465,7 +1465,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::PaletteKeywordsCopyNoteAsMarkdown => "kopieren notiz markdown zwischenablage",
         Key::PaletteSectionTemplates => "Vorlagen",
-        Key::TemplatePickerTitle => "Vorlage einfügen",
+        Key::TemplatePickerTitle => "Vorlage für neue Notiz wählen",
         Key::TemplatePickerEmpty => "Keine Vorlagen in diesem Ordner",
         Key::StatusNoteCopied => "Notiz als Markdown kopiert",
         Key::StatusReadingTime => "Min. Lesezeit",
@@ -1581,6 +1581,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         }
         Key::HistoryRestoreFailed => "Diese Version konnte nicht wiederhergestellt werden",
         Key::HistoryRestored => "Notiz aus dem Versionsverlauf wiederhergestellt",
+        Key::HistoryCleanupDone => "Der verbleibende Klartext-Versionsverlauf wurde entfernt",
+        Key::LockHistoryCleanupFailed => {
+            "Notiz gesperrt, aber ihr Klartext-Versionsverlauf konnte nicht entfernt werden. Wiederhole die Bereinigung über die Befehlspalette oder lösche den App-Zustandsordner."
+        }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Speichern oder klären Sie die aktuelle Notiz, bevor Sie eine gespeicherte Version wiederherstellen"
         }

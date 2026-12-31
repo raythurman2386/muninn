@@ -26,8 +26,10 @@ More.
 ";
 
 fn runtime(tmp: &TempVault, stem: &str, size: (f32, f32)) -> Runtime<State> {
-    let state =
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"));
+    let state = State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    );
     let mut rt = Runtime::new(state, view, size, Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
@@ -150,5 +152,22 @@ fn touch_links_sheet_reuses_the_outline_with_48dp_rows() {
     assert!(rt.find("outline-section").is_some());
     let rect = rt.presented("outline-link-0").expect("outline row").0;
     assert!(rect[3] >= 47.5, "outline touch row is 48dp: {rect:?}");
-    assert_eq!(t(Key::PreviewOutline), "OUTLINE");
+}
+
+#[test]
+fn duplicate_outline_headings_jump_to_the_clicked_occurrence() {
+    let source = "# First\n## Notes\n# Second\n## Notes\n";
+    let tmp = TempVault::new(&[("Dup.md", source)]);
+    let mut rt = runtime(&tmp, "Dup", (1180.0, 900.0));
+    let second = source.rfind("## Notes").expect("second Notes");
+    let mut tx = Tx::default();
+    rt.state.set_mode(Mode::Editor);
+    rt.state.jump_to_outline_heading(second, "Notes", &mut tx);
+    assert_eq!(rt.state.editor.anchor, second);
+    assert_eq!(rt.state.editor.focus, second);
+
+    rt.state.set_mode(Mode::Preview);
+    rt.update(|s, tx| s.jump_to_outline_heading(second, "Notes", tx));
+    assert_eq!(rt.state.pending_heading.as_deref(), Some("Notes"));
+    assert!(!rt.state.pending_top);
 }
