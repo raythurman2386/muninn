@@ -239,42 +239,49 @@ fn atomic_put(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn collect_files(dir: &Path, root: &Path, out: &mut Vec<String>) -> io::Result<()> {
+fn key_for_path(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let mut key = String::from(APP_PREFIX);
+    let mut first = true;
+    for component in rel.components() {
+        let std::path::Component::Normal(part) = component else {
+            return None;
+        };
+        let part = part.to_str()?;
+        if !safe_segment(part) {
+            return None;
+        }
+        if !first {
+            key.push('/');
+        }
+        key.push_str(part);
+        first = false;
+    }
+    (!first).then_some(key)
+}
+
+fn directory_may_match_prefix(dir_key: &str, prefix: &str) -> bool {
+    if prefix.is_empty() || prefix == APP_PREFIX || prefix == APP_PREFIX.trim_end_matches('/') {
+        return true;
+    }
+    let with_slash = format!("{dir_key}/");
+    prefix.starts_with(&with_slash) || dir_key.starts_with(prefix) || with_slash.starts_with(prefix)
+}
+
+fn collect_files(dir: &Path, root: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let path = entry.path();
+        let Some(key) = key_for_path(root, &path) else {
+            continue;
+        };
         if kind.is_dir() {
-            collect_files(&path, root, out)?;
-        } else if kind.is_file() {
-            let Ok(rel) = path.strip_prefix(root) else {
-                continue;
-            };
-            let mut key = String::from(APP_PREFIX);
-            let mut first = true;
-            let mut valid = true;
-            for component in rel.components() {
-                let std::path::Component::Normal(part) = component else {
-                    valid = false;
-                    break;
-                };
-                let Some(part) = part.to_str() else {
-                    valid = false;
-                    break;
-                };
-                if !safe_segment(part) {
-                    valid = false;
-                    break;
-                }
-                if !first {
-                    key.push('/');
-                }
-                key.push_str(part);
-                first = false;
+            if directory_may_match_prefix(&key, prefix) {
+                collect_files(&path, root, prefix, out)?;
             }
-            if valid && !first {
-                out.push(key);
-            }
+        } else if kind.is_file() && key.starts_with(prefix) {
+            out.push(key);
         }
     }
     Ok(())
@@ -315,11 +322,10 @@ impl StateHome for NativeStateHome {
         match fs::symlink_metadata(&self.root) {
             Ok(meta) if meta.file_type().is_symlink() => return Err(permission_denied()),
             Ok(meta) if !meta.is_dir() => return Err(invalid()),
-            Ok(_) => collect_files(&self.root, &self.root, &mut keys)?,
+            Ok(_) => collect_files(&self.root, &self.root, prefix, &mut keys)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        keys.retain(|key| key.starts_with(prefix));
         keys.sort();
         Ok(keys)
     }
@@ -427,6 +433,34 @@ mod tests {
         assert!(home.list("muninn/history/").is_empty());
         let store = muninn_core::HistoryStore::new(std::sync::Arc::new(home), "vault").unwrap();
         assert!(store.remove_note("Secret.md").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unrelated_unreadable_subtrees_do_not_break_a_prefix_listing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_home("prefix-pruning");
+        let home = NativeStateHome::new(&dir);
+        let key = "muninn/history/aa/61/10-1";
+        home.put(key, b"one").unwrap();
+        let unrelated = dir.join("muninn/unrelated");
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&unrelated).is_err();
+        assert_eq!(
+            home.list_checked("muninn/history/aa/61/").unwrap(),
+            vec![key]
+        );
+        assert_eq!(home.list("muninn/history/aa/61/"), vec![key]);
+        if !readable {
+            assert!(
+                home.list_checked("muninn/unrelated/").is_err(),
+                "errors inside the requested subtree still propagate"
+            );
+        }
+        fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o700)).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

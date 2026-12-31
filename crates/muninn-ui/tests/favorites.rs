@@ -24,7 +24,10 @@ fn unique_dir(tag: &str) -> PathBuf {
 
 fn runtime(tmp: &TempVault) -> Runtime<State> {
     let mut rt = Runtime::new(
-        State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state")),
+        State::with_state_home(
+            tmp.path().to_path_buf(),
+            muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+        ),
         view,
         (1180.0, 780.0),
         Env::new(true, 2.0),
@@ -425,4 +428,46 @@ fn unpinning_from_the_menu_returns_focus_to_the_unpinned_row() {
     );
     assert!(rt.find(&pinned).is_none());
     assert!(rt.find(&row).is_some());
+}
+
+#[test]
+fn unpinning_expands_a_collapsed_folder_and_falls_back_when_filtered() {
+    let tmp = TempVault::new(&[("Folder/Alpha.md", "# Alpha\n")]);
+    let mut rt = runtime(&tmp);
+    let alpha = rt.state.vault.resolve("Folder/Alpha").expect("Alpha");
+    rt.update(|s, _| {
+        assert!(s.pin_note(alpha));
+        s.toggle_folder("Folder");
+        assert!(s.is_collapsed("Folder"));
+    });
+    frames(&mut rt, 2);
+
+    rt.update(|s, _| s.open_note_menu(alpha, 200.0, 200.0));
+    frames(&mut rt, 2);
+    click(&mut rt, "menu-unpin");
+    let row = format!("note-row-{alpha}");
+    assert!(!rt.state.is_collapsed("Folder"), "unpin expands the folder");
+    assert_eq!(
+        focused(&rt),
+        Some(row.clone()),
+        "focus reaches the unpinned row inside the expanded folder"
+    );
+    assert!(rt.find(&row).is_some());
+
+    rt.update(|s, _| assert!(s.pin_note(alpha)));
+    frames(&mut rt, 2);
+    rt.update(|s, _| s.open_note_menu(alpha, 200.0, 200.0));
+    frames(&mut rt, 2);
+    rt.update(|s, _| s.search.replace_text("zzzz-no-match"));
+    frames(&mut rt, 2);
+    click(&mut rt, "menu-unpin");
+    assert!(
+        rt.find(&row).is_none(),
+        "the filter still excludes the unpinned row"
+    );
+    assert!(
+        matches!(focused(&rt).as_deref(), Some("search" | "search-box")),
+        "a filtered-out row falls back to the visible search control: {:?}",
+        focused(&rt)
+    );
 }

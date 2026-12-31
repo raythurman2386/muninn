@@ -4446,7 +4446,22 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
                         let ring = tx.by_keys();
                         s.pick_menu(action);
                         if let Some(id) = unpin_focus {
-                            tx.focus(format!("note-row-{id}"), ring);
+                            let filtering =
+                                !s.search.text.trim().is_empty() || s.note_tag_filter.is_some();
+                            let sidebar_has_note = s.sidebar_notes().contains(&id);
+                            let folder = s.vault.notes.get(id).map(|note| note.folder().to_owned());
+                            let target = if sidebar_has_note {
+                                if let Some(folder) = folder
+                                    && !filtering
+                                    && s.is_collapsed(&folder)
+                                {
+                                    s.toggle_folder(&folder);
+                                }
+                                format!("note-row-{id}")
+                            } else {
+                                "search-box".to_owned()
+                            };
+                            tx.focus(target, ring);
                         }
                     }
                 }),

@@ -1471,6 +1471,9 @@ fn expand_table_rows(rows: &[TableRow]) -> Option<Vec<TableRow>> {
             if slots > MAX_TABLE_CELLS {
                 return None;
             }
+            if width.max(col + colspan).checked_mul(rows.len())? > MAX_TABLE_CELLS {
+                return None;
+            }
             for dr in 0..rowspan {
                 let target = row_index + dr;
                 let end = col + colspan;
@@ -1642,7 +1645,7 @@ fn cell_markdown(text: String) -> String {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
-        .join("<br>");
+        .join(" / ");
     let mut out = String::with_capacity(joined.len());
     let mut chars = joined.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -2144,6 +2147,56 @@ mod html_extension_tests {
             output.len()
         );
         assert!(!output.contains(&caption));
+    }
+
+    #[test]
+    fn multiline_cells_use_a_separator_read_preview_keeps() {
+        assert_eq!(
+            md("<table><tr><td>a<br>b</td><td>c</td></tr></table>"),
+            "| a / b | c |\n| --- | --- |"
+        );
+    }
+
+    #[test]
+    fn a_rowspan_rectangle_is_rejected_before_resizing_the_grid() {
+        let width = MAX_TABLE_CELLS / 2 + 1;
+        let rows_count = MAX_TABLE_CELLS - width + 2;
+        let mut rows = Vec::with_capacity(rows_count);
+        let mut cells = Vec::with_capacity(width);
+        cells.push(TableCell {
+            text: "span".to_owned(),
+            align: None,
+            rowspan: rows_count,
+            colspan: 1,
+        });
+        // Fill the first row with ordinary cells before the tall rowspan cell.
+        for _ in 0..width.saturating_sub(2) {
+            cells.push(TableCell {
+                text: "x".to_owned(),
+                align: None,
+                rowspan: 1,
+                colspan: 1,
+            });
+        }
+        rows.push(TableRow {
+            header: true,
+            cells,
+        });
+        for _ in 1..rows_count {
+            rows.push(TableRow {
+                header: false,
+                cells: vec![TableCell {
+                    text: "y".to_owned(),
+                    align: None,
+                    rowspan: 1,
+                    colspan: 1,
+                }],
+            });
+        }
+        assert!(
+            expand_table_rows(&rows).is_none(),
+            "the running width check rejects a padding-heavy rowspan grid"
+        );
     }
 
     #[test]

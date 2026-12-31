@@ -1337,6 +1337,7 @@ fn session_home() -> Option<Arc<dyn StateHome>> {
 mod tests {
     use super::*;
     use crate::Settings;
+    use muninn_core::VaultStore;
     use muninn_core::testing::TempVault;
     use muninn_core::{MemoryStateHome, MemoryStore};
 
@@ -1410,6 +1411,33 @@ mod tests {
         );
         assert!(state.dirty());
         assert!(state.kanban_dirty());
+    }
+
+    #[test]
+    fn an_index_refresh_preserves_a_removed_open_draft_as_recovery() {
+        let (mut state, store, _vault) = state_with_store();
+        let a = state.vault.resolve("A").expect("A");
+        state.open_note(a);
+        state.editor.replace_text("# A unsaved draft\n");
+        store
+            .remove_file(&store.root().join("A.md"))
+            .expect("sync removes A");
+        state.reindex_after_web_sync();
+        assert!(state.selected.is_none());
+        assert!(!state.dirty());
+        let rel = "A.md";
+        assert!(
+            state
+                .recovered
+                .iter()
+                .any(|entry| { entry.rel == rel && entry.slot == crate::RecoverySlot::Editor }),
+            "the removed note's draft appears as a recovery copy: {:?}",
+            state.recovered
+        );
+        assert_eq!(state.recovery.load(rel).unwrap(), "# A unsaved draft\n");
+        assert!(state.restore_recovery(rel), "the recovery copy restores");
+        assert_eq!(state.editor.text, "# A unsaved draft\n");
+        assert!(state.vault.resolve("A").is_some(), "the note is recreated");
     }
 
     #[test]

@@ -13,7 +13,10 @@ use muninn_ui::{PaletteAction, PaletteItem, State};
 use rune::{Env, Runtime, Tx};
 
 fn state(tmp: &TempVault) -> State {
-    State::with_state_home(tmp.path().to_path_buf(), tmp.path().with_extension("state"))
+    State::with_state_home(
+        tmp.path().to_path_buf(),
+        muninn_core::testing::cleaned_up(tmp.path().with_extension("state")),
+    )
 }
 
 #[test]

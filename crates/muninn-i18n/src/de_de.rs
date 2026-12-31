@@ -1583,7 +1583,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestored => "Notiz aus dem Versionsverlauf wiederhergestellt",
         Key::HistoryCleanupDone => "Der verbleibende Klartext-Versionsverlauf wurde entfernt",
         Key::LockHistoryCleanupFailed => {
-            "Notiz gesperrt, aber ihr Klartext-Versionsverlauf konnte nicht entfernt werden. Wiederhole die Bereinigung über die Befehlspalette oder entferne die Dateien dieser Notiz unter muninn/history im App-Zustandsordner."
+            "Notiz gesperrt, aber ihr Klartext-Versionsverlauf konnte nicht entfernt werden. Wiederhole die Bereinigung des Versionsverlaufs über die Befehlspalette; falls sie weiter fehlschlägt, erlaube Muninn Schreibzugriff auf seinen Zustands-Verlaufsordner (Linux: $XDG_STATE_HOME/muninn/history, meist ~/.local/state/muninn/history) oder lösche im Web die Websitedaten von Muninn."
         }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Speichern oder klären Sie die aktuelle Notiz, bevor Sie eine gespeicherte Version wiederherstellen"

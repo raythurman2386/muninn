@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use muninn_core::testing::TempVault;
 use muninn_core::{MemoryStore, VaultStore};
-use muninn_i18n::{Key, refusing_unsafe_recovery_path, t};
+#[cfg(unix)]
+use muninn_i18n::refusing_unsafe_recovery_path;
+use muninn_i18n::{Key, t};
 use muninn_ui::{ConflictReason, RecoveryEntry, RecoverySlot, State, poll, view};
 use rune::{Env as RuneEnv, Runtime, Tx};
 

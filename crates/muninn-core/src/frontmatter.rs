@@ -493,10 +493,17 @@ fn locate_key<'a>(
     }
     let mut ranges = block_scalar_ranges(content, &keys);
     ranges.extend(quoted_scalar_ranges(content));
-    let nested = content
-        .iter()
-        .enumerate()
-        .any(|(index, line)| !line_in_ranges(index, &ranges) && nested_key_matches(line.text, key));
+    let flow = flow_collection_ranges(content);
+    let nested = content.iter().enumerate().any(|(index, line)| {
+        let inside_flow = flow
+            .iter()
+            .any(|&(start, end)| index >= start && index < end);
+        if inside_flow {
+            key_value(line.text.trim_start()).is_some_and(|(found, _)| found == key)
+        } else {
+            !line_in_ranges(index, &ranges) && nested_key_matches(line.text, key)
+        }
+    });
     Ok(KeyLocation {
         target: None,
         next_index: 0,
@@ -506,11 +513,12 @@ fn locate_key<'a>(
 
 fn top_keys<'a>(content: &[EditLine<'a>]) -> Vec<TopKey<'a>> {
     let quoted = quoted_scalar_ranges(content);
+    let flow = flow_collection_ranges(content);
     content
         .iter()
         .enumerate()
         .filter_map(|(index, line)| {
-            if line_in_ranges(index, &quoted) {
+            if line_in_ranges(index, &quoted) || line_in_ranges(index, &flow) {
                 return None;
             }
             let trimmed = line.text.trim_start();
@@ -574,6 +582,78 @@ fn quoted_scalar_ranges(content: &[EditLine<'_>]) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// Line ranges (excluding their opening key line) that belong to a flow
+/// collection opened on that line and continuing past it. Non-conforming YAML
+/// can place a later `key: value` line inside an unclosed `[`/`{`; those lines
+/// are content of the opening key, not top-level keys.
+fn flow_collection_ranges(content: &[EditLine<'_>]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < content.len() {
+        let line = &content[index];
+        let trimmed = line.text.trim_start();
+        if line.text.trim().is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('-')
+            || line.text.starts_with([' ', '\t'])
+        {
+            index += 1;
+            continue;
+        }
+        let Some((_, colon)) = split_key_line(line.text) else {
+            index += 1;
+            continue;
+        };
+        let (mut balance, quote_open) = flow_balance(&line.text[colon + 1..]);
+        if balance <= 0 || quote_open {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let mut end = start;
+        while end < content.len() && balance > 0 {
+            let (delta, _) = flow_balance(content[end].text);
+            balance += delta;
+            end += 1;
+        }
+        ranges.push((start, end));
+        index = end;
+    }
+    ranges
+}
+
+/// Net count of `[`/`{` minus `]`/`}` outside quotes and comments on one line,
+/// and whether a quote remained open at the line end.
+fn flow_balance(text: &str) -> (isize, bool) {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut balance = 0isize;
+    for (at, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(mark) = quote {
+            if c == '\\' && mark == '"' {
+                escaped = true;
+            } else if c == mark {
+                quote = None;
+            }
+            continue;
+        }
+        if c == '#' && (at == 0 || text[..at].ends_with(char::is_whitespace)) {
+            break;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '[' | '{' => balance += 1,
+            ']' | '}' => balance -= 1,
+            _ => {}
+        }
+    }
+    (balance, quote.is_some())
+}
+
 fn quote_open_after(text: &str, mark: char) -> bool {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -635,6 +715,9 @@ fn entry_unsupported(content: &[EditLine<'_>], top: &TopKey<'_>, next_index: usi
     if value.starts_with(['|', '>', '{', '&', '*', '!', '%', '@', '`']) {
         return true;
     }
+    if flow_balance(raw).0 > 0 {
+        return true;
+    }
     for line in &content[top.index + 1..next_index] {
         if line.text.trim().is_empty() || line.text.trim_start().starts_with('#') {
             continue;
@@ -667,37 +750,47 @@ fn comment_offset(raw: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut at_value_start = true;
+    let mut flow_depth = 0usize;
     let mut at_flow_item_start = false;
     for (at, c) in raw.char_indices() {
         if escaped {
             escaped = false;
             continue;
         }
-        match quote {
-            Some(mark) => {
-                if c == '\\' && mark == '"' {
-                    escaped = true;
-                } else if c == mark {
-                    quote = None;
-                }
+        if let Some(mark) = quote {
+            if c == '\\' && mark == '"' {
+                escaped = true;
+            } else if c == mark {
+                quote = None;
             }
-            None => match c {
-                '#' if at == 0 || raw[..at].ends_with(char::is_whitespace) => return Some(at),
-                '\'' | '"' if at_value_start || at_flow_item_start => {
-                    quote = Some(c);
-                    at_value_start = false;
-                    at_flow_item_start = false;
-                }
-                '[' | ',' => {
-                    at_value_start = false;
-                    at_flow_item_start = true;
-                }
-                c if c.is_whitespace() => {}
-                _ => {
-                    at_value_start = false;
-                    at_flow_item_start = false;
-                }
-            },
+            continue;
+        }
+        match c {
+            '#' if at == 0 || raw[..at].ends_with(char::is_whitespace) => return Some(at),
+            '\'' | '"' if at_value_start || at_flow_item_start => {
+                quote = Some(c);
+                at_value_start = false;
+                at_flow_item_start = false;
+            }
+            '[' | '{' if at_value_start || flow_depth > 0 => {
+                flow_depth += 1;
+                at_value_start = false;
+                at_flow_item_start = true;
+            }
+            ']' | '}' if flow_depth > 0 => {
+                flow_depth -= 1;
+                at_value_start = false;
+                at_flow_item_start = false;
+            }
+            ',' if flow_depth > 0 => {
+                at_value_start = false;
+                at_flow_item_start = true;
+            }
+            c if c.is_whitespace() => {}
+            _ => {
+                at_value_start = false;
+                at_flow_item_start = false;
+            }
         }
     }
     None
@@ -1853,6 +1946,40 @@ mod edit_tests {
         assert!(
             added.ends_with("end\"\nstatus: x\n---\nBody\n"),
             "a real status key is appended after the quoted scalar: {added:?}"
+        );
+    }
+
+    #[test]
+    fn multiline_flow_collections_refuse_edits_to_their_lines() {
+        for source in [
+            "---\ntags: [\nstatus: draft]\nother: x\n---\n",
+            "---\ntags: [a,\nstatus: draft]\nother: x\n---\n",
+        ] {
+            for key in ["tags", "status"] {
+                assert_eq!(
+                    set_property(source, key, "New"),
+                    Err(FrontmatterEditError::UnsupportedShape),
+                    "{key} in {source:?}"
+                );
+                assert_eq!(
+                    remove_property(source, key),
+                    Err(FrontmatterEditError::UnsupportedShape),
+                    "{key} in {source:?}"
+                );
+            }
+            let other = set_property(source, "other", "later").unwrap();
+            assert_eq!(other, source.replacen("other: x", "other: later", 1));
+        }
+    }
+
+    #[test]
+    fn commas_outside_flow_lists_do_not_start_quotes() {
+        let source = "---\ntitle: Hello, \"world # keep\n---\n";
+        let front = Frontmatter::parse(source);
+        assert_eq!(front.text("title"), Some("Hello, \"world"));
+        assert_eq!(
+            set_property(source, "title", "new").unwrap(),
+            "---\ntitle: new # keep\n---\n"
         );
     }
 

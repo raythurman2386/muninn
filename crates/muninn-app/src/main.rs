@@ -889,6 +889,7 @@ fn known_option_name(arg: &str) -> bool {
             | "--scene"
             | "--size"
             | "--at"
+            | "--snap"
             | "--script"
     )
 }

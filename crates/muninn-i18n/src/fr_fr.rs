@@ -1588,7 +1588,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestored => "Note restaurée depuis l’historique des versions",
         Key::HistoryCleanupDone => "L’historique de versions en clair restant a été supprimé",
         Key::LockHistoryCleanupFailed => {
-            "La note est verrouillée, mais son historique de versions en clair n’a pas pu être supprimé. Réessayez le nettoyage depuis la palette de commandes ou supprimez les fichiers de cette note sous muninn/history dans le dossier d’état de l’application."
+            "La note est verrouillée, mais son historique de versions en clair n’a pas pu être supprimé. Réessayez le nettoyage de l’historique depuis la palette de commandes ; s’il échoue encore, autorisez Muninn à écrire dans son dossier d’historique d’état (Linux : $XDG_STATE_HOME/muninn/history, généralement ~/.local/state/muninn/history) ou, sur le Web, effacez les données de site de Muninn."
         }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Enregistrez ou résolvez la note actuelle avant de restaurer une version enregistrée"

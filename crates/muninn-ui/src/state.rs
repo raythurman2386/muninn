@@ -3985,20 +3985,28 @@ impl State {
             self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
             return;
         }
-        self.cancel_properties_edit();
-        self.clear_complete();
-        self.pending_heading = None;
-        self.pending_top = false;
         let note = &self.vault.notes[id];
         // Per-note encryption (#134): a locked note's readable text is the
         // session overlay when it has one. Without it the file on disk is the
         // envelope, which is not the note's text: the buffer starts empty and
         // the view shows the locked-note page instead of the editor.
         let (source, path) = (note.readable_source().map(str::to_owned), note.path.clone());
+        if source.is_none() && self.parked_drafts.contains_key(&path) {
+            self.error = Some(t(TextKey::ErrorSaveNoteBeforeRestore).to_owned());
+            self.log_event(
+                "save-refused",
+                "load-note refused: parked draft belongs to a locked note",
+            );
+            return;
+        }
+        self.cancel_properties_edit();
+        self.clear_complete();
+        self.pending_heading = None;
+        self.pending_top = false;
         // C-01: a dirty/conflicted draft parked from this path comes back with
         // its exact buffer, saved baseline, disk identity and conflict. A
-        // locked note without a session gets no plaintext back, so its parked
-        // draft is dropped rather than shown past the lock page.
+        // locked note without a session refused above rather than dropping
+        // its parked draft or showing it past the lock page.
         let parked = self
             .parked_drafts
             .remove(&path)
@@ -8208,11 +8216,33 @@ impl State {
                 }
             }
             None => {
-                if self.selected.is_some() || self.selected_path.is_some() {
+                let has_open = self.selected.is_some() || self.selected_path.is_some();
+                let preserve_unsaved = self.selected.is_some()
+                    && (self.editor.text != self.saved || self.conflict.is_some());
+                let mut saved_recovery = false;
+                if has_open && preserve_unsaved {
+                    let rel = selected_rel.clone().or_else(|| {
+                        selected_path
+                            .as_ref()
+                            .and_then(|path| muninn_core::rel_path(path, &self.vault.root))
+                    });
+                    if let Some(rel) = rel {
+                        match self.recovery.save(&rel, &self.editor.text) {
+                            Ok(()) => saved_recovery = true,
+                            Err(error) => {
+                                self.error = Some(could_not_persist_recovery(error));
+                            }
+                        }
+                    }
+                }
+                if has_open {
                     self.clear_open_note();
                 } else {
                     self.conflict = None;
                     self.dirty_at = None;
+                }
+                if saved_recovery {
+                    self.recovered = self.recovery.scan();
                 }
             }
         }
@@ -9504,10 +9534,19 @@ impl State {
         };
         match backend.store.rename_note(old_rel, new_rel) {
             Ok(_) => self.retarget_pending_history_cleanup_note(old_rel, new_rel),
-            Err(error) => self.log_event(
-                "history-failed",
-                &format!("rename {old_rel} -> {new_rel}: {error}"),
-            ),
+            Err(error) => {
+                // The rename can publish the new keys and then fail removing
+                // the old ones. Keep both paths pending when this note was
+                // already awaiting lock cleanup; never enqueue a note that was
+                // not pending.
+                if self.pending_history_cleanup.contains(old_rel) {
+                    self.pending_history_cleanup.insert(new_rel.to_owned());
+                }
+                self.log_event(
+                    "history-failed",
+                    &format!("rename {old_rel} -> {new_rel}: {error}"),
+                );
+            }
         }
     }
 
@@ -9516,12 +9555,32 @@ impl State {
         let Some(backend) = self.history_backend.as_ref() else {
             return;
         };
-        match backend.store.rename_folder(old_folder, new_folder) {
-            Ok(_) => self.retarget_pending_history_cleanup_folder(old_folder, new_folder),
-            Err(error) => self.log_event(
+        let report = backend.store.rename_folder_report(old_folder, new_folder);
+        if let Some(error) = report.error {
+            let old_folder = old_folder.trim_matches('/');
+            let new_folder = new_folder.trim_matches('/');
+            let old_prefix = format!("{old_folder}/");
+            let new_prefix = if new_folder.is_empty() {
+                String::new()
+            } else {
+                format!("{new_folder}/")
+            };
+            if !old_folder.is_empty() {
+                for rel in report.published_rels {
+                    if let Some(rest) = rel.strip_prefix(&old_prefix)
+                        && self.pending_history_cleanup.contains(&rel)
+                    {
+                        self.pending_history_cleanup
+                            .insert(format!("{new_prefix}{rest}"));
+                    }
+                }
+            }
+            self.log_event(
                 "history-failed",
                 &format!("rename folder {old_folder} -> {new_folder}: {error}"),
-            ),
+            );
+        } else {
+            self.retarget_pending_history_cleanup_folder(old_folder, new_folder);
         }
     }
 

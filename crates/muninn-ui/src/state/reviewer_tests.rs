@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use muninn_core::testing::TempVault;
 use muninn_core::{HistoryStore, MemoryStateHome, StateHome};
-use muninn_i18n::{Key, t};
+use muninn_i18n::{Key, Lang, t};
 
 use super::{HistoryBackend, ParkedDraft, State};
 use crate::lock_session::SESSION_IDLE_SECS;
@@ -155,6 +155,7 @@ fn failed_lock_history_cleanup_warns_and_offers_retry() {
         "plaintext history remains"
     );
 
+    state.set_ui_language(crate::LanguageChoice::Language(Lang::EnUs));
     state.open_palette();
     assert!(
         state
@@ -249,4 +250,87 @@ fn pending_history_cleanup_follows_rename_and_move() {
     assert!(!state.pending_history_cleanup.contains("Secret.md"));
     assert!(state.retry_history_cleanup());
     assert!(state.history_versions("Folder/Secret.md").is_empty());
+}
+
+#[test]
+fn archive_import_refuses_while_a_parked_draft_exists() {
+    let tmp = TempVault::new(&[("Secret.md", "# Secret\n")]);
+    let mut state = state_for(&tmp, "import-parked");
+    let path = tmp.path().join("Secret.md");
+    state.parked_drafts.insert(
+        path,
+        ParkedDraft {
+            text: "# Secret\n\nunsaved\n".into(),
+            saved: "# Secret\n".into(),
+            expected_disk: None,
+            conflict: None,
+            dirty_at: Some(0.0),
+        },
+    );
+    assert_eq!(
+        state.begin_vault_import().err(),
+        Some(crate::vault_transfer::VaultImportError::Dirty)
+    );
+}
+
+#[test]
+fn opening_a_locked_note_with_a_parked_draft_refuses_instead_of_dropping_it() {
+    let tmp = TempVault::new(&[("A.md", "# A\n"), ("B.md", "# B\n")]);
+    let mut state = state_for(&tmp, "locked-parked");
+    let a = state.vault.resolve("A").unwrap();
+    state.open_note(a);
+    state.begin_lock_note(a);
+    let prompt = state.lock_prompt.as_mut().expect("lock prompt");
+    prompt.password.replace_text("pw");
+    prompt.confirm.replace_text("pw");
+    state.submit_lock_prompt();
+    assert!(state.vault.notes[a].is_locked());
+    let path = state.vault.notes[a].path.clone();
+    let b = state.vault.resolve("B").unwrap();
+    state.load_note(b, false);
+    assert_eq!(state.selected, Some(b));
+    state.parked_drafts.insert(
+        path.clone(),
+        ParkedDraft {
+            text: "# A\n\nunsaved\n".into(),
+            saved: "# A\n".into(),
+            expected_disk: None,
+            conflict: None,
+            dirty_at: Some(0.0),
+        },
+    );
+    state.load_note(a, false);
+    assert_eq!(
+        state.selected,
+        Some(b),
+        "navigation to the locked note is refused"
+    );
+    assert!(state.parked_drafts.contains_key(&path), "the draft is kept");
+    assert_eq!(
+        state.error.as_deref(),
+        Some(t(Key::ErrorSaveNoteBeforeRestore))
+    );
+}
+
+#[test]
+fn failed_history_rename_queues_both_cleanup_paths_only_when_pending() {
+    let tmp = TempVault::new(&[("Secret.md", "# Secret\n")]);
+    let (mut state, fail) = failed_cleanup_state(&tmp, "cleanup-failed-rename");
+    assert!(state.pending_history_cleanup.contains("Secret.md"));
+    unlock_secret(&mut state);
+    let id = state.vault.resolve("Secret").unwrap();
+    state.begin_rename_note(id);
+    state.rename_field.replace_text("Renamed");
+    state.submit_rename_note();
+    assert!(state.pending_history_cleanup.contains("Secret.md"));
+    assert!(
+        state.pending_history_cleanup.contains("Renamed.md"),
+        "a failed move that published new keys queues the new path too: {:?}",
+        state.pending_history_cleanup
+    );
+    fail.store(false, Ordering::SeqCst);
+    assert!(state.retry_history_cleanup());
+    assert!(state.pending_history_cleanup.is_empty());
+    assert!(state.history_versions("Secret.md").is_empty());
+    assert!(state.history_versions("Renamed.md").is_empty());
 }

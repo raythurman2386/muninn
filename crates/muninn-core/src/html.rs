@@ -1299,7 +1299,41 @@ fn delimiter_flanking(chars: &[char], i: usize, run: usize, delim: char) -> (boo
 }
 
 fn is_delimiter_punctuation(c: char) -> bool {
-    !c.is_alphanumeric() && !c.is_whitespace()
+    if c.is_ascii_punctuation() {
+        return true;
+    }
+    !c.is_alphanumeric()
+        && !c.is_whitespace()
+        && !unicode_normalization::char::is_combining_mark(c)
+        && !is_format_char(c)
+}
+
+/// Unicode General_Category=Format (Cf), which CommonMark does not count as
+/// punctuation.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 fn find_delimiter_close(chars: &[char], start: usize, delim: char, count: usize) -> Option<usize> {
@@ -2042,5 +2076,12 @@ mod tests {
         has(&output, "<strong>foo_bar</strong>");
         has(&output, "<strong>a*b</strong>");
         lacks(&output, "<em>");
+    }
+
+    #[test]
+    fn combining_marks_and_format_characters_do_not_block_closers() {
+        let output = html("**a\u{301}**b and **c\u{200d}**d");
+        has(&output, "<strong>a\u{301}</strong>b");
+        has(&output, "<strong>c\u{200d}</strong>d");
     }
 }

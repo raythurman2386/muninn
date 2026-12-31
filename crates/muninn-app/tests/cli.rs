@@ -759,12 +759,14 @@ fn new_note_never_overwrites_and_refuses_missing_vaults_and_escapes() {
 fn option_names_are_not_consumed_as_missing_positional_paths() {
     let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
     let path = tmp.path().to_str().expect("utf8 path");
-    let output = run(&["--new-note", path, "--content", "hello"]);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--new-note"), "{stderr}");
-    assert!(!tmp.path().join("--content.md").exists());
-    assert!(!tmp.path().join("--content").exists());
+    for flag in ["--content", "--snap"] {
+        let output = run(&["--new-note", path, flag, "value"]);
+        assert_eq!(output.status.code(), Some(2), "{flag}: {}", stdout(&output));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--new-note"), "{flag}: {stderr}");
+        assert!(!tmp.path().join(format!("{flag}.md")).exists());
+        assert!(!tmp.path().join(flag).exists());
+    }
 }
 
 #[test]

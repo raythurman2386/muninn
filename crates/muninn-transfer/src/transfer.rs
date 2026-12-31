@@ -409,7 +409,9 @@ pub fn preview_import(
         members.insert(identity, (rel, entry.bytes.as_deref()));
     }
     let mut preview = ImportPreview::default();
-    for (_, (rel, bytes)) in members {
+    let mut ordered: Vec<(String, Option<&[u8]>)> = members.into_values().collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    for (rel, bytes) in ordered {
         let path = root.join(&rel);
         match bytes {
             None => {

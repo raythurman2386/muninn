@@ -47,7 +47,9 @@ pub use board::{
 pub use frontmatter::{
     Frontmatter, FrontmatterEditError, FrontmatterValue, remove_property, set_property,
 };
-pub use history::{HISTORY_KEY_PREFIX, HistoryLimits, HistoryStore, HistoryVersion};
+pub use history::{
+    FolderMoveReport, HISTORY_KEY_PREFIX, HistoryLimits, HistoryStore, HistoryVersion,
+};
 pub use html::{
     HtmlOptions, HtmlTheme, render_note_html, render_vault_note_html,
     render_vault_note_html_with_options,

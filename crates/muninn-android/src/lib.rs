@@ -122,23 +122,43 @@ impl AndroidStateHome {
         path
     }
 
-    fn collect(base: &Path, dir: &Path, prefix: &str, keys: &mut Vec<String>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
+    fn collect_checked(
+        base: &Path,
+        dir: &Path,
+        prefix: &str,
+        keys: &mut Vec<String>,
+    ) -> io::Result<()> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry?;
             let path = entry.path();
             let Ok(relative) = path.strip_prefix(base) else {
                 continue;
             };
             let key = relative.to_string_lossy().replace('\\', "/");
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                Self::collect(base, &path, prefix, keys);
+            if entry.file_type()?.is_dir() {
+                if key_directory_may_match(&key, prefix) {
+                    Self::collect_checked(base, &path, prefix, keys)?;
+                }
             } else if key.starts_with(prefix) {
                 keys.push(key);
             }
         }
+        Ok(())
     }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn key_directory_may_match(dir_key: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let with_slash = format!("{dir_key}/");
+    prefix.starts_with(&with_slash) || dir_key.starts_with(prefix) || with_slash.starts_with(prefix)
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -175,12 +195,16 @@ impl StateHome for AndroidStateHome {
     }
 
     fn list(&self, prefix: &str) -> Vec<String> {
+        self.list_checked(prefix).unwrap_or_default()
+    }
+
+    fn list_checked(&self, prefix: &str) -> io::Result<Vec<String>> {
         let mut keys = Vec::new();
-        Self::collect(&self.config_home, &self.config_home, prefix, &mut keys);
-        Self::collect(&self.state_home, &self.state_home, prefix, &mut keys);
+        Self::collect_checked(&self.config_home, &self.config_home, prefix, &mut keys)?;
+        Self::collect_checked(&self.state_home, &self.state_home, prefix, &mut keys)?;
         keys.sort();
         keys.dedup();
-        keys
+        Ok(keys)
     }
 }
 
@@ -645,6 +669,30 @@ mod settings_tests {
         fs::create_dir_all(state_home.join("muninn/recovery")).expect("recovery dir");
         fs::create_dir_all(state_home.join("muninn/recovery/unreadable")).expect("directory");
         assert_eq!(home.get("muninn/recovery/unreadable"), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod history_listing_tests {
+    use super::*;
+
+    #[test]
+    fn android_history_cleanup_reports_listing_errors() {
+        let base = crate::test_support::temp_dir("history-listing");
+        fs::create_dir_all(&base).expect("base");
+        let missing = AndroidStateHome::new(base.join("no-config"), base.join("no-state"));
+        assert_eq!(
+            missing.list_checked("muninn/history/").unwrap(),
+            Vec::<String>::new(),
+            "missing roots list as empty"
+        );
+        let state_file = base.join("state-file");
+        fs::write(&state_file, b"not a directory").expect("state file");
+        let home = AndroidStateHome::new(base.join("config"), state_file);
+        assert!(home.list_checked("muninn/history/").is_err());
+        let store = muninn_core::HistoryStore::new(std::sync::Arc::new(home), "vault").unwrap();
+        assert!(store.remove_note("Secret.md").is_err());
         let _ = fs::remove_dir_all(&base);
     }
 }

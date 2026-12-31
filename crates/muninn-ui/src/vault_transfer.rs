@@ -160,6 +160,7 @@ impl State {
             || self.properties_edit_pending()
             || self.board_dirty()
             || self.kanban_dirty()
+            || self.has_parked_drafts()
         {
             return Err(VaultImportError::Dirty);
         }

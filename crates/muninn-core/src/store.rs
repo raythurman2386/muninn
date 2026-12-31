@@ -564,18 +564,26 @@ impl VaultStore for FsStore {
 }
 
 /// Whether the filesystem serving `path` folds ASCII case. Probes an existing
-/// ancestor by canonicalizing a case-toggled spelling without writing; no
-/// ascii letters in the path means the conservative case-sensitive answer.
+/// entry *inside* the vault filesystem by canonicalizing a case-toggled
+/// sibling name without writing; changing ancestor spellings would probe the
+/// parent mount instead of the vault volume. An empty vault falls back to the
+/// platform's usual default.
 fn volume_is_case_insensitive(path: &Path) -> bool {
-    let mut current = Some(path);
-    while let Some(probe) = current {
-        if let Ok(real) = fs::canonicalize(probe) {
-            let Some(text) = probe.to_str() else {
-                return false;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
             };
-            let mut toggled = String::with_capacity(text.len());
+            if !(kind.is_file() || kind.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let mut toggled = String::with_capacity(name.len());
             let mut changed = false;
-            for c in text.chars() {
+            for c in name.chars() {
                 if c.is_ascii_lowercase() {
                     toggled.push(c.to_ascii_uppercase());
                     changed = true;
@@ -587,13 +595,16 @@ fn volume_is_case_insensitive(path: &Path) -> bool {
                 }
             }
             if !changed {
-                return false;
+                continue;
             }
-            return fs::canonicalize(&toggled).is_ok_and(|other| other == real);
+            let original = path.join(name);
+            let Ok(real) = fs::canonicalize(&original) else {
+                continue;
+            };
+            return fs::canonicalize(path.join(toggled)).is_ok_and(|other| other == real);
         }
-        current = probe.parent();
     }
-    false
+    cfg!(any(target_os = "windows", target_os = "macos"))
 }
 
 /// The number of names a file has, where the platform can tell.

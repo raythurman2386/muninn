@@ -121,6 +121,18 @@ pub struct HistoryVersion {
     pub key: String,
 }
 
+/// Outcome of moving every note history under one folder, including the notes
+/// whose copied versions were published before a failure.
+#[derive(Debug, Default)]
+pub struct FolderMoveReport {
+    /// Versions whose new keys were published (copied or fully moved).
+    pub moved: usize,
+    /// Old note paths whose new keys were published before any error.
+    pub published_rels: Vec<String>,
+    /// The first error, if the folder move did not finish.
+    pub error: Option<io::Error>,
+}
+
 /// Local version history scoped to one vault in a [`StateHome`].
 pub struct HistoryStore {
     home: Arc<dyn StateHome>,
@@ -274,13 +286,16 @@ impl HistoryStore {
         let mut first_error = None;
         for key in keys {
             // A longer note path can share this encoded chunk as a directory
-            // prefix after chunking. Only immediate version children belong to
-            // this note; nested chunks belong to another note.
-            if key
-                .strip_prefix(&note_prefix)
-                .and_then(parse_version_suffix)
-                .is_none()
-            {
+            // prefix after chunking. Only immediate version children (and
+            // interrupted atomic-write temp siblings of them) belong to this
+            // note; nested chunks belong to another note.
+            let Some(rest) = key.strip_prefix(&note_prefix) else {
+                continue;
+            };
+            let is_version = parse_version_suffix(rest).is_some();
+            let is_interrupted_temp =
+                !rest.contains('/') && rest.starts_with('.') && rest.contains(".tmp-");
+            if !is_version && !is_interrupted_temp {
                 continue;
             }
             match self.home.remove(&key) {
@@ -318,20 +333,28 @@ impl HistoryStore {
     /// descendant path under `new_folder`. Used when a vault folder is renamed
     /// so plaintext history follows the notes and lock cleanup still sees it.
     pub fn rename_folder(&self, old_folder: &str, new_folder: &str) -> io::Result<usize> {
+        let report = self.rename_folder_report(old_folder, new_folder);
+        match report.error {
+            Some(error) => Err(error),
+            None => Ok(report.moved),
+        }
+    }
+
+    /// Like [`rename_folder`](HistoryStore::rename_folder), but reports which
+    /// old note paths had new keys published before a failure, so callers can
+    /// retarget cleanup for exactly the notes whose history moved.
+    pub fn rename_folder_report(&self, old_folder: &str, new_folder: &str) -> FolderMoveReport {
+        let mut report = FolderMoveReport::default();
         let old_folder = old_folder.trim_matches('/');
         let new_folder = new_folder.trim_matches('/');
-        if old_folder.is_empty() && new_folder.is_empty() {
-            return Ok(0);
-        }
-        if old_folder == new_folder {
-            return Ok(0);
+        if (old_folder.is_empty() && new_folder.is_empty()) || old_folder == new_folder {
+            return report;
         }
         let prefix = format!("{old_folder}/");
         let _guard = self
             .write_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut moved = 0usize;
         for rel in self.paths() {
             let Some(rest) = rel.strip_prefix(&prefix) else {
                 continue;
@@ -341,15 +364,51 @@ impl HistoryStore {
             } else {
                 format!("{new_folder}/{rest}")
             };
-            let old_prefix = self.note_prefix(&rel)?;
-            let new_prefix = self.note_prefix(&new_rel)?;
-            moved += self.move_note_versions_locked(&old_prefix, &new_prefix)?;
+            let old_prefix = match self.note_prefix(&rel) {
+                Ok(prefix) => prefix,
+                Err(error) => {
+                    report.error = Some(error);
+                    break;
+                }
+            };
+            let new_prefix = match self.note_prefix(&new_rel) {
+                Ok(prefix) => prefix,
+                Err(error) => {
+                    report.error = Some(error);
+                    break;
+                }
+            };
+            let (moved, published, error) =
+                self.move_note_versions_locked_report(&old_prefix, &new_prefix);
+            if published {
+                report.moved += moved;
+                report.published_rels.push(rel);
+            }
+            if let Some(error) = error {
+                report.error = Some(error);
+                break;
+            }
         }
-        Ok(moved)
+        report
     }
 
     fn move_note_versions_locked(&self, old_prefix: &str, new_prefix: &str) -> io::Result<usize> {
-        let mut keys = self.home.list(old_prefix);
+        let (moved, _, error) = self.move_note_versions_locked_report(old_prefix, new_prefix);
+        match error {
+            Some(error) => Err(error),
+            None => Ok(moved),
+        }
+    }
+
+    fn move_note_versions_locked_report(
+        &self,
+        old_prefix: &str,
+        new_prefix: &str,
+    ) -> (usize, bool, Option<io::Error>) {
+        let mut keys = match self.home.list_checked(old_prefix) {
+            Ok(keys) => keys,
+            Err(error) => return (0, false, Some(error)),
+        };
         keys.sort();
         let mut moves: Vec<(String, String, Vec<u8>)> = Vec::new();
         let mut reserved = BTreeSet::new();
@@ -364,19 +423,26 @@ impl HistoryStore {
             let mut next_seq = seq;
             let mut new_key = format!("{new_prefix}{saved_at}-{next_seq}");
             while self.home.get(&new_key).is_some() || reserved.contains(&new_key) {
-                next_seq = next_seq.checked_add(1).ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "history version sequence overflow",
-                    )
-                })?;
+                match next_seq.checked_add(1) {
+                    Some(next) => next_seq = next,
+                    None => {
+                        return (
+                            0,
+                            false,
+                            Some(io::Error::new(
+                                io::ErrorKind::AlreadyExists,
+                                "history version sequence overflow",
+                            )),
+                        );
+                    }
+                }
                 new_key = format!("{new_prefix}{saved_at}-{next_seq}");
             }
             reserved.insert(new_key.clone());
             moves.push((key, new_key, bytes));
         }
         if moves.is_empty() {
-            return Ok(0);
+            return (0, false, None);
         }
         let mut written: Vec<String> = Vec::with_capacity(moves.len());
         for (_, new_key, bytes) in &moves {
@@ -384,7 +450,7 @@ impl HistoryStore {
                 for key in &written {
                     let _ = self.home.remove(key);
                 }
-                return Err(error);
+                return (0, false, Some(error));
             }
             written.push(new_key.clone());
         }
@@ -396,10 +462,7 @@ impl HistoryStore {
                 first_error = Some(error);
             }
         }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(moves.len()),
-        }
+        (moves.len(), true, first_error)
     }
 
     /// List every valid snapshot of `rel`, newest first (`saved_at` desc,
@@ -1158,13 +1221,17 @@ mod tests {
 
     #[test]
     fn remove_note_does_not_delete_a_longer_note_sharing_the_chunk_prefix() {
-        let (_home, store) = open(HistoryLimits::unlimited());
+        let (home, store) = open(HistoryLimits::unlimited());
         let first = format!("{}.md", "a".repeat(57));
         let second = format!("{first}.bak.md");
         store.record(&first, b"first", 1).unwrap();
         store.record(&second, b"second", 2).unwrap();
-        assert_eq!(store.remove_note(&first).unwrap(), 1);
+        let prefix = store.note_prefix(&first).unwrap();
+        let temp_key = format!("{prefix}.1700000003-1.tmp-123-0-0");
+        home.put(&temp_key, b"interrupted").unwrap();
+        assert_eq!(store.remove_note(&first).unwrap(), 2);
         assert!(store.list(&first).is_empty());
+        assert!(home.get(&temp_key).is_none(), "interrupted temp is removed");
         let kept = store.list(&second);
         assert_eq!(
             kept.len(),

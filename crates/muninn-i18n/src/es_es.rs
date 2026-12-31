@@ -1546,7 +1546,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestored => "Nota restaurada desde el historial de versiones",
         Key::HistoryCleanupDone => "Se eliminó el historial de versiones en texto plano restante",
         Key::LockHistoryCleanupFailed => {
-            "La nota está bloqueada, pero no se pudo eliminar su historial de versiones en texto plano. Reintenta la limpieza desde la paleta de comandos o elimina los archivos de esta nota en muninn/history dentro de la carpeta de estado de la app."
+            "La nota está bloqueada, pero no se pudo eliminar su historial de versiones en texto plano. Reintenta la limpieza del historial desde la paleta de comandos; si sigue fallando, permite que Muninn escriba en su carpeta de historial del estado (Linux: $XDG_STATE_HOME/muninn/history, normalmente ~/.local/state/muninn/history) o, en la web, borra los datos del sitio de Muninn."
         }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Guarda o resuelve la nota actual antes de restaurar una versión guardada"
