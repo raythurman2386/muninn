@@ -41,6 +41,22 @@ fn an_import_refuses_while_the_open_note_is_dirty() {
 }
 
 #[test]
+fn pending_properties_edits_refuse_the_import() {
+    let tmp = TempVault::new(&[("A.md", "---\ntitle: Old\n---\n# A\n")]);
+    let mut state = state(&tmp);
+    let id = state.selected.expect("startup selects a note");
+    state.open_note(id);
+    state.editor.replace_text("---\ntitle: Old\n---\n# A\n");
+    assert!(state.open_properties_edit());
+    assert!(state.set_property_row(0, "title", "New"));
+    assert_eq!(
+        state.begin_vault_import().err(),
+        Some(VaultImportError::Dirty),
+        "unsaved Properties edits refuse an import before archive writes"
+    );
+}
+
+#[test]
 fn an_unresolved_conflict_refuses_the_import() {
     let tmp = TempVault::new(&[("A.md", "# A\n")]);
     let mut state = state(&tmp);

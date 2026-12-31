@@ -269,10 +269,20 @@ impl HistoryStore {
             .write_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let keys = self.home.list(&note_prefix);
+        let keys = self.home.list_checked(&note_prefix)?;
         let mut removed = 0usize;
         let mut first_error = None;
         for key in keys {
+            // A longer note path can share this encoded chunk as a directory
+            // prefix after chunking. Only immediate version children belong to
+            // this note; nested chunks belong to another note.
+            if key
+                .strip_prefix(&note_prefix)
+                .and_then(parse_version_suffix)
+                .is_none()
+            {
+                continue;
+            }
             match self.home.remove(&key) {
                 Ok(()) => removed += 1,
                 Err(error) => {
@@ -1144,6 +1154,27 @@ mod tests {
             "both protected versions stay"
         );
         assert!(listed.iter().any(|v| v.key == newer.key));
+    }
+
+    #[test]
+    fn remove_note_does_not_delete_a_longer_note_sharing_the_chunk_prefix() {
+        let (_home, store) = open(HistoryLimits::unlimited());
+        let first = format!("{}.md", "a".repeat(57));
+        let second = format!("{first}.bak.md");
+        store.record(&first, b"first", 1).unwrap();
+        store.record(&second, b"second", 2).unwrap();
+        assert_eq!(store.remove_note(&first).unwrap(), 1);
+        assert!(store.list(&first).is_empty());
+        let kept = store.list(&second);
+        assert_eq!(
+            kept.len(),
+            1,
+            "the longer note's history survives: {kept:?}"
+        );
+        assert_eq!(
+            store.read(&second, &kept[0]).as_deref(),
+            Some(&b"second"[..])
+        );
     }
 
     #[test]

@@ -156,8 +156,9 @@ fn touch_links_sheet_reuses_the_outline_with_48dp_rows() {
 
 #[test]
 fn duplicate_outline_headings_jump_to_the_clicked_occurrence() {
-    let source = "# First\n## Notes\n# Second\n## Notes\n";
-    let tmp = TempVault::new(&[("Dup.md", source)]);
+    let filler = "Paragraph filler.\n\n".repeat(80);
+    let source = format!("# First\n## Notes\n{filler}# Second\n## Notes\n");
+    let tmp = TempVault::new(&[("Dup.md", source.as_str())]);
     let mut rt = runtime(&tmp, "Dup", (1180.0, 900.0));
     let second = source.rfind("## Notes").expect("second Notes");
     let mut tx = Tx::default();
@@ -166,8 +167,45 @@ fn duplicate_outline_headings_jump_to_the_clicked_occurrence() {
     assert_eq!(rt.state.editor.anchor, second);
     assert_eq!(rt.state.editor.focus, second);
 
-    rt.state.set_mode(Mode::Preview);
-    rt.update(|s, tx| s.jump_to_outline_heading(second, "Notes", tx));
+    rt.update(|s, _| s.set_mode(Mode::Preview));
+    frame(&mut rt);
+    frame(&mut rt);
+    let notes_keys: Vec<(usize, String)> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| !element.exiting && element.text.as_deref() == Some("Notes"))
+        .filter_map(|element| {
+            let key = element.key?;
+            let offset = key.strip_prefix("heading-")?.parse::<usize>().ok()?;
+            Some((offset, key))
+        })
+        .collect();
+    assert_eq!(notes_keys.len(), 2, "both Notes headings are rendered");
+    let second_key = notes_keys
+        .iter()
+        .max_by_key(|(offset, _)| *offset)
+        .expect("second heading key")
+        .1
+        .clone();
+    let before = element(&rt, &second_key).rect;
+    assert!(
+        before[1] > 900.0,
+        "second heading starts below the viewport: {before:?}"
+    );
+
+    click(&mut rt, "outline-link-3");
+    for _ in 0..240 {
+        frame(&mut rt);
+        let rect = element(&rt, &second_key).rect;
+        if rect[1] >= 0.0 && rect[1] + rect[3] <= 900.0 {
+            break;
+        }
+    }
+    let after = element(&rt, &second_key).rect;
+    assert!(
+        after[1] >= 0.0 && after[1] + after[3] <= 900.0,
+        "clicking the second Notes scrolls that occurrence into view: {after:?}"
+    );
     assert_eq!(rt.state.pending_heading.as_deref(), Some("Notes"));
     assert!(!rt.state.pending_top);
 }

@@ -511,13 +511,113 @@ impl Markdown {
                 self.run_code_token(token);
                 continue;
             }
-            let opens_code = matches!(&token, Token::Open { name, .. } if name == "code");
-            if !opens_code {
+            let keep_pending = match &token {
+                Token::Open { name, .. } if name == "code" => true,
+                Token::Open { name, .. } => !Self::open_has_effect(name),
+                Token::Close(name) => !Self::close_has_effect(name),
+                Token::Text(text) => text.is_empty(),
+            };
+            if !keep_pending {
                 self.flush_pending_code();
             }
             self.run_token(token, &mut tokens);
         }
         self.flush_pending_code();
+    }
+
+    fn open_has_effect(name: &str) -> bool {
+        matches!(
+            name,
+            "br" | "hr"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "p"
+                | "div"
+                | "section"
+                | "article"
+                | "header"
+                | "footer"
+                | "main"
+                | "aside"
+                | "nav"
+                | "figure"
+                | "figcaption"
+                | "address"
+                | "table"
+                | "thead"
+                | "tbody"
+                | "tr"
+                | "dl"
+                | "dt"
+                | "dd"
+                | "form"
+                | "fieldset"
+                | "ul"
+                | "ol"
+                | "li"
+                | "blockquote"
+                | "pre"
+                | "code"
+                | "img"
+                | "input"
+                | "a"
+                | "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "del"
+                | "s"
+                | "strike"
+        )
+    }
+
+    fn close_has_effect(name: &str) -> bool {
+        matches!(
+            name,
+            "h1" | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "p"
+                | "div"
+                | "section"
+                | "article"
+                | "header"
+                | "footer"
+                | "main"
+                | "aside"
+                | "nav"
+                | "figure"
+                | "figcaption"
+                | "address"
+                | "table"
+                | "thead"
+                | "tbody"
+                | "tr"
+                | "dl"
+                | "dt"
+                | "dd"
+                | "form"
+                | "fieldset"
+                | "ul"
+                | "ol"
+                | "li"
+                | "blockquote"
+                | "pre"
+                | "a"
+                | "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "del"
+                | "s"
+                | "strike"
+        )
     }
 
     fn run_code_token(&mut self, token: Token) {
@@ -1214,9 +1314,15 @@ impl Markdown {
     fn emit_table_plain(&mut self, header: &TableRow, rows: &[TableRow], caption: Option<&str>) {
         self.separate();
         let continuation = self.table_prefix();
+        let mut budget = MAX_TABLE_BYTES;
         let mut first_prefix =
             if let Some(caption) = caption.map(str::trim).filter(|text| !text.is_empty()) {
-                self.push_caption(caption);
+                if !self.push_bounded_plain_line(&continuation, caption, &mut budget) {
+                    self.blank();
+                    return;
+                }
+                self.blank();
+                budget = budget.saturating_sub(1);
                 None
             } else {
                 Some(self.take_line_prefix())
@@ -1225,7 +1331,6 @@ impl Markdown {
             .chain(rows.iter())
             .flat_map(|row| row.cells.iter())
             .any(|cell| cell.rowspan > 1 || cell.colspan > 1);
-        let mut budget = MAX_TABLE_BYTES;
         for row in std::iter::once(header).chain(rows.iter()) {
             if has_spans {
                 for cell in &row.cells {
@@ -1393,6 +1498,9 @@ fn expand_table_rows(rows: &[TableRow]) -> Option<Vec<TableRow>> {
             width = width.max(col + colspan);
             col += colspan;
         }
+    }
+    if width.checked_mul(rows.len())? > MAX_TABLE_CELLS {
+        return None;
     }
     let mut expanded = Vec::with_capacity(rows.len());
     for (row_index, row) in rows.iter().enumerate() {
@@ -2014,6 +2122,60 @@ mod html_extension_tests {
         assert_eq!(
             md("<p><code>a</code><code>b</code> <code>c</code></p>"),
             "`ab` `c`"
+        );
+        assert_eq!(
+            md("<p><code>a</code><span></span><code>b</code></p>"),
+            "`ab`"
+        );
+    }
+
+    #[test]
+    fn fallback_caption_is_charged_to_the_table_byte_budget() {
+        let caption = "c".repeat(MAX_TABLE_BYTES + 5);
+        let mut html = format!("<table><caption>{caption}</caption><tr>");
+        for _ in 0..(MAX_TABLE_CELLS + 1) {
+            html.push_str("<td>x</td>");
+        }
+        html.push_str("</tr></table>");
+        let output = md(&html);
+        assert!(
+            output.len() <= MAX_TABLE_BYTES,
+            "fallback output is capped: len {}",
+            output.len()
+        );
+        assert!(!output.contains(&caption));
+    }
+
+    #[test]
+    fn a_sparse_oversized_rectangle_falls_back_before_padding() {
+        let width = MAX_TABLE_CELLS / 2 + 1;
+        let mut rows = Vec::with_capacity(MAX_TABLE_CELLS - width + 1);
+        rows.push(TableRow {
+            header: true,
+            cells: (0..width)
+                .map(|_| TableCell {
+                    text: "x".to_owned(),
+                    align: None,
+                    rowspan: 1,
+                    colspan: 1,
+                })
+                .collect(),
+        });
+        for _ in 0..(MAX_TABLE_CELLS - width) {
+            rows.push(TableRow {
+                header: false,
+                cells: vec![TableCell {
+                    text: "x".to_owned(),
+                    align: None,
+                    rowspan: 1,
+                    colspan: 1,
+                }],
+            });
+        }
+        assert_eq!(rows.len(), MAX_TABLE_CELLS - width + 1);
+        assert!(
+            expand_table_rows(&rows).is_none(),
+            "a sparse table whose padded rectangle exceeds the cell budget is refused"
         );
     }
 

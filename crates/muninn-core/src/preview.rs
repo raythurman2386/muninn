@@ -190,7 +190,7 @@ impl Vault {
             })
             .collect();
         if embeds.is_empty() {
-            let rewritten = self.rewrite_note_after_html(&html, current);
+            let rewritten = self.rewrite_note_after_html(&html, current, depth > 0);
             return link_body_tags(&rewritten);
         }
         let sentinel = embed_sentinel(&html);
@@ -206,7 +206,7 @@ impl Vault {
             last = link.end;
         }
         tokenized.push_str(&html[last..]);
-        let rewritten = self.rewrite_note_after_html(&tokenized, current);
+        let rewritten = self.rewrite_note_after_html(&tokenized, current, depth > 0);
         // Tags are linked before embedded blocks are substituted so each note
         // (host and embedded) is scanned on its own, with its own code fences
         // and BOM intact; embedded blocks are already tag-linked.
@@ -217,9 +217,12 @@ impl Vault {
     /// The Read pipeline's body pass after raw HTML fallback: callouts,
     /// attachment placeholders and wikilinks. Frontmatter is already removed
     /// by the caller.
-    fn rewrite_note_after_html(&self, source: &str, current: usize) -> String {
+    fn rewrite_note_after_html(&self, source: &str, current: usize, embedded: bool) -> String {
         let callouts = callout_fallback(source);
-        self.preview_links(&self.rewrite_attachments(&callouts, current), current)
+        self.preview_links(
+            &self.rewrite_attachments(&callouts, current, embedded),
+            current,
+        )
     }
 
     /// Render one `![[...]]` note embed as a quoted, attributed block, or a
@@ -372,14 +375,14 @@ impl Vault {
     /// never become Markdown links or images.
     fn rewrite_body(&self, body: &str, current: usize) -> String {
         self.preview_links(
-            &self.rewrite_attachments(&raw_html_fallback(body), current),
+            &self.rewrite_attachments(&raw_html_fallback(body), current, false),
             current,
         )
     }
 
     /// Replace every `![[attachment]]` span with a visible placeholder, leaving
     /// note embeds and plain links for [`Vault::preview`].
-    fn rewrite_attachments(&self, source: &str, current: usize) -> String {
+    fn rewrite_attachments(&self, source: &str, current: usize, embedded: bool) -> String {
         let embeds = attachment_links(source);
         if embeds.is_empty() {
             return source.to_owned();
@@ -401,11 +404,13 @@ impl Vault {
                 // reader and HTML export.
                 let normalized = link.target.trim().replace('\\', "/");
                 let normalized = normalized.trim_start_matches("./");
-                let dest = found
+                let dest = match found
                     .as_deref()
                     .and_then(|path| crate::rel_path(path, &self.root))
-                    .filter(|rel| rel != normalized)
-                    .map_or_else(|| link.target.clone(), |rel| format!("/{rel}"));
+                {
+                    Some(rel) if embedded || rel != normalized => format!("/{rel}"),
+                    _ => link.target.clone(),
+                };
                 inline_image(&link, name, &dest, &mut out);
             } else {
                 attachment_placeholder(&link, size, &mut out);
@@ -669,7 +674,7 @@ fn callout_fallback(source: &str) -> String {
         return source.to_owned();
     }
     let mut out = String::with_capacity(source.len() + 16);
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<(u8, usize, usize)> = None;
     let mut pos = 0;
     while pos < source.len() {
         let line_end = source[pos..]
@@ -693,16 +698,22 @@ fn callout_fallback(source: &str) -> String {
             None => (None, line),
         };
         let fence_view = content.trim_start();
-        if let Some((marker, run)) = fence {
+        if let Some((marker, run, active_depth)) = fence {
             out.push_str(raw);
-            if fence_closes(fence_view, marker, run) {
+            let view = if active_depth == 0 {
+                line
+            } else {
+                strip_quote_depth(line, active_depth).unwrap_or(line)
+            };
+            if fence_closes(view.trim_start(), marker, run) {
                 fence = None;
             }
             pos = line_end;
             continue;
         }
-        if let Some(open) = fence_open(fence_view) {
-            fence = Some(open);
+        if let Some((marker, run)) = fence_open(fence_view) {
+            let depth = quote_prefix.map_or(0, quote_prefix_depth);
+            fence = Some((marker, run, depth));
             out.push_str(raw);
             pos = line_end;
             continue;
@@ -751,6 +762,32 @@ fn split_quote_prefix(line: &str) -> Option<(&str, &str)> {
         break;
     }
     Some((&line[..i], &line[i..]))
+}
+
+fn quote_prefix_depth(prefix: &str) -> usize {
+    prefix.bytes().filter(|&byte| byte == b'>').count()
+}
+
+/// Strip exactly `depth` quote markers from a line, preserving any deeper
+/// markers as content.
+fn strip_quote_depth(line: &str, depth: usize) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut spaces = 0;
+    while i < bytes.len() && spaces < 3 && bytes[i] == b' ' {
+        i += 1;
+        spaces += 1;
+    }
+    for _ in 0..depth {
+        if bytes.get(i) != Some(&b'>') {
+            return None;
+        }
+        i += 1;
+        if bytes.get(i) == Some(&b' ') {
+            i += 1;
+        }
+    }
+    Some(&line[i..])
 }
 
 fn fence_closes(trimmed: &str, marker: u8, run: usize) -> bool {
@@ -851,7 +888,7 @@ fn raw_html_fallback(source: &str) -> String {
     let mut out = String::with_capacity(source.len() + source.len() / 8);
     let tag_matches = matching_tag_index(source);
     let mut pos = 0;
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<(u8, usize, usize)> = None;
     while pos < source.len() {
         let line_end = source[pos..]
             .find('\n')
@@ -867,10 +904,18 @@ fn raw_html_fallback(source: &str) -> String {
             line_end
         };
         let line = &source[pos..body_end];
-        let fence_view = split_quote_prefix(line).map_or(line, |(_, content)| content);
-        if let Some((marker, run)) = fence {
+        let (quote_depth, fence_view) = match split_quote_prefix(line) {
+            Some((prefix, content)) => (quote_prefix_depth(prefix), content),
+            None => (0, line),
+        };
+        if let Some((marker, run, active_depth)) = fence {
             out.push_str(&source[pos..line_end]);
-            if fence_closes(fence_view.trim_start(), marker, run) {
+            let view = if active_depth == 0 {
+                line
+            } else {
+                strip_quote_depth(line, active_depth).unwrap_or(line)
+            };
+            if fence_closes(view.trim_start(), marker, run) {
                 fence = None;
             }
             pos = line_end;
@@ -878,7 +923,7 @@ fn raw_html_fallback(source: &str) -> String {
         }
         let trimmed = line.trim_start();
         if let Some((marker, run)) = fence_open(fence_view.trim_start()) {
-            fence = Some((marker, run));
+            fence = Some((marker, run, quote_depth));
             out.push_str(&source[pos..line_end]);
             pos = line_end;
             continue;
@@ -2309,6 +2354,37 @@ mod reviewer_followup_tests {
             .expect("root-qualified");
         assert!(root.ends_with("notes/local.png"));
         assert!(v.attachment_path("/../outside.png", home).is_none());
+    }
+
+    #[test]
+    fn unquoted_fences_keep_quote_markers_as_literal_content() {
+        let tmp = TempVault::new(&[("Home.md", "")]);
+        let v = tmp.load();
+        let home = v.resolve("Home").unwrap();
+        let source = "```\n> ```\n<div>literal</div>\n```\n";
+        assert_eq!(v.preview_note(source, home), source);
+    }
+
+    #[test]
+    fn an_embedded_root_note_image_stays_root_qualified_in_host_and_html() {
+        let tmp = TempVault::new(&[
+            ("notes/Home.md", "![[Target]]\n"),
+            ("Target.md", "![[local.png]]\n"),
+            ("local.png", "root"),
+            ("notes/local.png", "host"),
+        ]);
+        let v = tmp.load();
+        let home = v.resolve("notes/Home").unwrap();
+        let out = v.preview_note(&v.note(home).source, home);
+        assert!(
+            out.contains("![local.png](<attachment:/local.png>)"),
+            "embedded root image stays root-qualified: {out}"
+        );
+        let html = crate::html::render_vault_note_html(&v, home).expect("render host");
+        assert!(
+            html.contains("<img src=\"local.png\" alt=\"local.png\">"),
+            "{html}"
+        );
     }
 
     #[test]

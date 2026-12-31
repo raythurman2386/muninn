@@ -59,6 +59,12 @@ pub trait StateHome: Send + Sync {
     /// Every key that starts with `prefix`, sorted.
     fn list(&self, prefix: &str) -> Vec<String>;
 
+    /// Fallible listing for callers that must tell an empty store from one
+    /// that could not be read. Defaults to [`list`](StateHome::list).
+    fn list_checked(&self, prefix: &str) -> io::Result<Vec<String>> {
+        Ok(self.list(prefix))
+    }
+
     /// Unix seconds from the host's wall clock, for records that carry one
     /// (a recovery copy's timestamp).
     ///

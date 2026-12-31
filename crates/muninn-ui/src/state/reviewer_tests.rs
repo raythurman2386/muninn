@@ -162,6 +162,13 @@ fn failed_lock_history_cleanup_warns_and_offers_retry() {
             .contains(&PaletteItem::Action(PaletteAction::RetryHistoryCleanup)),
         "a cleanup retry is offered"
     );
+    state.palette_field.replace_text("cleanup");
+    assert!(
+        state
+            .palette_items()
+            .contains(&PaletteItem::Action(PaletteAction::RetryHistoryCleanup)),
+        "searching for cleanup finds the retry action"
+    );
     state.close_palette();
 
     fail.store(false, Ordering::SeqCst);
@@ -170,4 +177,76 @@ fn failed_lock_history_cleanup_warns_and_offers_retry() {
     assert!(state.history_versions("Secret.md").is_empty());
     assert_eq!(state.error, None);
     assert_eq!(state.notice.as_deref(), Some(t(Key::HistoryCleanupDone)));
+}
+
+fn failed_cleanup_state(tmp: &TempVault, tag: &str) -> (State, Arc<AtomicBool>) {
+    let mut state = state_for(tmp, tag);
+    let fail = Arc::new(AtomicBool::new(true));
+    let home: Arc<dyn StateHome> = Arc::new(ToggleRemoveHome {
+        inner: MemoryStateHome::new(),
+        fail_remove: Arc::clone(&fail),
+    });
+    let store = HistoryStore::new(Arc::clone(&home), "review-vault").unwrap();
+    store.record("Secret.md", b"plaintext preimage", 1).unwrap();
+    state.history_backend = Some(HistoryBackend { home, store });
+    let id = state.vault.resolve("Secret").unwrap();
+    state.open_note(id);
+    state.begin_lock_note(id);
+    let prompt = state.lock_prompt.as_mut().expect("lock prompt");
+    prompt.password.replace_text("pw");
+    prompt.confirm.replace_text("pw");
+    state.submit_lock_prompt();
+    assert!(state.vault.notes[id].is_locked());
+    assert!(state.history_cleanup_pending());
+    (state, fail)
+}
+
+fn unlock_secret(state: &mut State) {
+    let id = state.vault.resolve("Secret").unwrap();
+    state.begin_unlock_note(id);
+    state
+        .lock_prompt
+        .as_mut()
+        .expect("unlock prompt")
+        .password
+        .replace_text("pw");
+    state.submit_lock_prompt();
+    assert!(state.lock_prompt.is_none());
+}
+
+#[test]
+fn pending_history_cleanup_follows_rename_and_move() {
+    let tmp = TempVault::new(&[("Secret.md", "# Secret\n"), ("Folder/Keep.md", "# Keep\n")]);
+    let (mut state, fail) = failed_cleanup_state(&tmp, "cleanup-rename");
+    assert!(state.pending_history_cleanup.contains("Secret.md"));
+    fail.store(false, Ordering::SeqCst);
+    unlock_secret(&mut state);
+    let id = state.vault.resolve("Secret").unwrap();
+    state.begin_rename_note(id);
+    state.rename_field.replace_text("Renamed");
+    state.submit_rename_note();
+    assert!(
+        state.pending_history_cleanup.contains("Renamed.md"),
+        "rename retargets the pending cleanup: {:?}",
+        state.pending_history_cleanup
+    );
+    assert!(!state.pending_history_cleanup.contains("Secret.md"));
+    assert!(state.retry_history_cleanup());
+    assert!(state.history_versions("Renamed.md").is_empty());
+
+    let tmp = TempVault::new(&[("Secret.md", "# Secret\n"), ("Folder/Keep.md", "# Keep\n")]);
+    let (mut state, fail) = failed_cleanup_state(&tmp, "cleanup-move");
+    fail.store(false, Ordering::SeqCst);
+    unlock_secret(&mut state);
+    let id = state.vault.resolve("Secret").unwrap();
+    state.begin_move_note(id);
+    state.move_note_to(id, "Folder");
+    assert!(
+        state.pending_history_cleanup.contains("Folder/Secret.md"),
+        "move retargets the pending cleanup: {:?}",
+        state.pending_history_cleanup
+    );
+    assert!(!state.pending_history_cleanup.contains("Secret.md"));
+    assert!(state.retry_history_cleanup());
+    assert!(state.history_versions("Folder/Secret.md").is_empty());
 }

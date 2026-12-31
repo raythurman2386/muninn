@@ -1583,7 +1583,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestored => "Notiz aus dem Versionsverlauf wiederhergestellt",
         Key::HistoryCleanupDone => "Der verbleibende Klartext-Versionsverlauf wurde entfernt",
         Key::LockHistoryCleanupFailed => {
-            "Notiz gesperrt, aber ihr Klartext-Versionsverlauf konnte nicht entfernt werden. Wiederhole die Bereinigung über die Befehlspalette oder lösche den App-Zustandsordner."
+            "Notiz gesperrt, aber ihr Klartext-Versionsverlauf konnte nicht entfernt werden. Wiederhole die Bereinigung über die Befehlspalette oder entferne die Dateien dieser Notiz unter muninn/history im App-Zustandsordner."
         }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Speichern oder klären Sie die aktuelle Notiz, bevor Sie eine gespeicherte Version wiederherstellen"
@@ -1593,6 +1593,10 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteHintHistory => "Verlauf",
         Key::PaletteKeywordsHistory => {
             "verlauf versionen schnappschüsse wiederherstellen frühere revisionen rückgängig"
+        }
+        Key::PaletteActionRetryHistoryCleanup => "Bereinigung des Versionsverlaufs wiederholen",
+        Key::PaletteKeywordsRetryHistoryCleanup => {
+            "bereinigung klartext verlauf gesperrt entfernen wiederholen"
         }
     }
 }

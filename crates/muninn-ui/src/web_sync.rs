@@ -1276,7 +1276,10 @@ impl State {
             self.dirty() || self.conflict.is_some() || self.board_dirty() || self.kanban_dirty();
         reindex_or_reload(self, preserve);
         if preserve {
-            if self.board_dirty() || self.kanban_dirty() {
+            if (self.board_dirty() || self.kanban_dirty())
+                && !self.dirty()
+                && self.conflict.is_none()
+            {
                 self.refresh_clean_selected_note();
             }
             self.web_sync.status.push(' ');
@@ -1386,6 +1389,27 @@ mod tests {
         );
         assert_eq!(state.saved, "# A changed by sync\n");
         assert!(!state.dirty(), "the refreshed note is clean");
+    }
+
+    #[test]
+    fn an_index_only_refresh_keeps_a_dirty_editor_when_the_board_is_dirty_too() {
+        let (mut state, store, _vault) = state_with_store();
+        let a = state.vault.resolve("A").expect("A");
+        state.open_note(a);
+        state.editor.replace_text("# A unsaved draft\n");
+        state.kanban_card = Some(crate::kanban_edit::CardSlot {
+            lane: 0,
+            index: 0,
+            new: false,
+        });
+        store.put_file("A.md", b"# A synced elsewhere\n");
+        state.reindex_after_web_sync();
+        assert_eq!(
+            state.editor.text, "# A unsaved draft\n",
+            "the dirty editor text must survive the sync refresh"
+        );
+        assert!(state.dirty());
+        assert!(state.kanban_dirty());
     }
 
     #[test]

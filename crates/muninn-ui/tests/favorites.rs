@@ -45,6 +45,20 @@ fn frames(rt: &mut Runtime<State>, n: usize) {
     }
 }
 
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frames(rt, 4);
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|element| element.focused && !element.exiting)
+        .and_then(|element| element.key)
+}
+
 #[test]
 fn pins_and_recents_persist_per_vault_and_prune_missing_notes() {
     let tmp = TempVault::new(&[
@@ -377,4 +391,38 @@ fn pinned_rows_highlight_only_the_search_pick_not_every_match() {
         rune::Color::TRANSPARENT,
         "another matching pinned row is not highlighted"
     );
+}
+
+#[test]
+fn unpinning_from_the_menu_returns_focus_to_the_unpinned_row() {
+    let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
+    let mut rt = runtime(&tmp);
+    let alpha = rt.state.vault.resolve("Alpha").expect("Alpha");
+    rt.update(|s, _| {
+        s.open_note(alpha);
+        assert!(s.pin_note(alpha));
+    });
+    frames(&mut rt, 2);
+
+    rt.update(|s, _| s.open_note_menu(alpha, 200.0, 200.0));
+    frames(&mut rt, 2);
+    click(&mut rt, "menu-cancel");
+    let pinned = format!("pinned-note-row-{alpha}");
+    assert_eq!(
+        focused(&rt),
+        Some(pinned.clone()),
+        "Cancel returns to the unchanged pinned row"
+    );
+
+    rt.update(|s, _| s.open_note_menu(alpha, 200.0, 200.0));
+    frames(&mut rt, 2);
+    click(&mut rt, "menu-unpin");
+    let row = format!("note-row-{alpha}");
+    assert_eq!(
+        focused(&rt),
+        Some(row.clone()),
+        "Unpin returns focus to the note's new folder row"
+    );
+    assert!(rt.find(&pinned).is_none());
+    assert!(rt.find(&row).is_some());
 }

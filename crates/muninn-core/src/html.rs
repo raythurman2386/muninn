@@ -1241,14 +1241,8 @@ fn render_emphasis(
         return i + run;
     }
 
-    let after = i + run;
-    if after >= chars.len() || chars[after].is_whitespace() {
-        for _ in 0..run {
-            out.push(c);
-        }
-        return i + run;
-    }
-    if c == '_' && i > 0 && chars[i - 1].is_alphanumeric() && chars[after].is_alphanumeric() {
+    let (can_open, _) = delimiter_flanking(chars, i, run, c);
+    if !can_open {
         for _ in 0..run {
             out.push(c);
         }
@@ -1283,6 +1277,31 @@ fn render_emphasis(
     i + run
 }
 
+fn delimiter_flanking(chars: &[char], i: usize, run: usize, delim: char) -> (bool, bool) {
+    let prev = i.checked_sub(1).and_then(|index| chars.get(index)).copied();
+    let next = chars.get(i + run).copied();
+    let prev_ws = prev.is_none_or(char::is_whitespace);
+    let next_ws = next.is_none_or(char::is_whitespace);
+    let prev_punct = prev.is_some_and(is_delimiter_punctuation);
+    let next_punct = next.is_some_and(is_delimiter_punctuation);
+    let prev_boundary = prev.is_none_or(|c| c.is_whitespace() || prev_punct);
+    let next_boundary = next.is_none_or(|c| c.is_whitespace() || next_punct);
+    let left_flanking = !next_ws && (!next_punct || prev_boundary);
+    let right_flanking = !prev_ws && (!prev_punct || next_boundary);
+    if delim == '_' {
+        (
+            left_flanking && (!right_flanking || prev_punct),
+            right_flanking && (!left_flanking || next_punct),
+        )
+    } else {
+        (left_flanking, right_flanking)
+    }
+}
+
+fn is_delimiter_punctuation(c: char) -> bool {
+    !c.is_alphanumeric() && !c.is_whitespace()
+}
+
 fn find_delimiter_close(chars: &[char], start: usize, delim: char, count: usize) -> Option<usize> {
     let mut i = start;
     let mut nested: Vec<usize> = Vec::new();
@@ -1303,8 +1322,8 @@ fn find_delimiter_close(chars: &[char], start: usize, delim: char, count: usize)
         }
         if c == delim {
             let run = count_run(chars, i, delim);
-            let can_close = i > start && !chars[i - 1].is_whitespace();
-            let can_open = i + run < chars.len() && !chars[i + run].is_whitespace();
+            let (can_open, right_flanking) = delimiter_flanking(chars, i, run, delim);
+            let can_close = i > start && right_flanking;
             if can_close {
                 let mut remaining = run;
                 let mut consumed = 0usize;
@@ -1326,12 +1345,9 @@ fn find_delimiter_close(chars: &[char], start: usize, delim: char, count: usize)
                     if !intra_word {
                         return Some(at);
                     }
-                    i += run;
-                    continue;
                 }
-                if remaining > 0 && can_open {
-                    nested.push(remaining);
-                }
+                // A run that can close is not a nested opener; letting an
+                // unmatched ambiguous run open would consume the outer close.
                 i += run;
                 continue;
             }
@@ -2018,5 +2034,13 @@ mod tests {
         has(&output, "<strong>bold and <em>italic</em></strong>");
         has(&output, "<em>italic and <strong>bold</strong></em>");
         lacks(&output, "**bold");
+    }
+
+    #[test]
+    fn unmatched_inner_delimiters_stay_literal_inside_strong() {
+        let output = html("__foo_bar__ and **a*b**");
+        has(&output, "<strong>foo_bar</strong>");
+        has(&output, "<strong>a*b</strong>");
+        lacks(&output, "<em>");
     }
 }

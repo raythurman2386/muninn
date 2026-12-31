@@ -4409,6 +4409,10 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
     }
     let menu_h = if s.touch_chrome() { 48.0 } else { 30.0 };
     for (label, action) in items {
+        let unpin_focus = match (&menu.target, action) {
+            (MenuTarget::Note(id), "unpin") => Some(*id),
+            _ => None,
+        };
         col_menu = col_menu.child(
             row()
                 .key(format!("menu-{action}"))
@@ -4439,7 +4443,11 @@ pub(crate) fn context_menu(s: &State, k: &Kit) -> El {
                             s.notice = Some(t(TextKey::StatusLinkCopied).to_owned());
                         }
                     } else {
+                        let ring = tx.by_keys();
                         s.pick_menu(action);
+                        if let Some(id) = unpin_focus {
+                            tx.focus(format!("note-row-{id}"), ring);
+                        }
                     }
                 }),
         );

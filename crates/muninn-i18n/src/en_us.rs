@@ -1413,7 +1413,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::HistoryRestored => "Note restored from version history",
         Key::HistoryCleanupDone => "Removed the remaining plaintext version history",
         Key::LockHistoryCleanupFailed => {
-            "Note locked, but its plaintext version history could not be removed. Retry cleanup from the command palette or clear the app state folder."
+            "Note locked, but its plaintext version history could not be removed. Retry cleanup from the command palette, or remove this note's files under muninn/history in the app state folder."
         }
         Key::ErrorSaveNoteBeforeHistoryRestore => {
             "Save or resolve the current note before restoring a saved version"
@@ -1422,5 +1422,7 @@ pub(crate) fn text(key: Key) -> &'static str {
         Key::PaletteActionOpenHistory => "Open version history",
         Key::PaletteHintHistory => "History",
         Key::PaletteKeywordsHistory => "history versions snapshots restore previous revisions undo",
+        Key::PaletteActionRetryHistoryCleanup => "Retry history cleanup",
+        Key::PaletteKeywordsRetryHistoryCleanup => "cleanup plaintext history locked remove retry",
     }
 }

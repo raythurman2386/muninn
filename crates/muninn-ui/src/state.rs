@@ -5299,7 +5299,7 @@ impl State {
     }
 
     /// Whether the open Properties modal has edits not yet saved.
-    fn properties_edit_pending(&self) -> bool {
+    pub(crate) fn properties_edit_pending(&self) -> bool {
         let Some(edit) = self.properties_edit.as_ref() else {
             return false;
         };
@@ -8228,6 +8228,9 @@ impl State {
     /// whose file changed during the run would still show and save the
     /// pre-sync text. Reload just that clean editor from the refreshed index.
     pub(crate) fn refresh_clean_selected_note(&mut self) {
+        if self.conflict.is_some() || self.dirty() {
+            return;
+        }
         let Some(id) = self.selected else {
             return;
         };
@@ -9492,31 +9495,68 @@ impl State {
     }
 
     /// Follow a note's history when the note is renamed or moved.
-    fn migrate_history_note(&self, old_rel: &str, new_rel: &str) {
+    fn migrate_history_note(&mut self, old_rel: &str, new_rel: &str) {
         if old_rel == new_rel {
             return;
         }
         let Some(backend) = self.history_backend.as_ref() else {
             return;
         };
-        if let Err(error) = backend.store.rename_note(old_rel, new_rel) {
-            self.log_event(
+        match backend.store.rename_note(old_rel, new_rel) {
+            Ok(_) => self.retarget_pending_history_cleanup_note(old_rel, new_rel),
+            Err(error) => self.log_event(
                 "history-failed",
                 &format!("rename {old_rel} -> {new_rel}: {error}"),
-            );
+            ),
         }
     }
 
     /// Follow the history of every note under a renamed folder.
-    fn migrate_history_folder(&self, old_folder: &str, new_folder: &str) {
+    fn migrate_history_folder(&mut self, old_folder: &str, new_folder: &str) {
         let Some(backend) = self.history_backend.as_ref() else {
             return;
         };
-        if let Err(error) = backend.store.rename_folder(old_folder, new_folder) {
-            self.log_event(
+        match backend.store.rename_folder(old_folder, new_folder) {
+            Ok(_) => self.retarget_pending_history_cleanup_folder(old_folder, new_folder),
+            Err(error) => self.log_event(
                 "history-failed",
                 &format!("rename folder {old_folder} -> {new_folder}: {error}"),
-            );
+            ),
+        }
+    }
+
+    fn retarget_pending_history_cleanup_note(&mut self, old_rel: &str, new_rel: &str) {
+        if old_rel == new_rel {
+            return;
+        }
+        if self.pending_history_cleanup.remove(old_rel) {
+            self.pending_history_cleanup.insert(new_rel.to_owned());
+        }
+    }
+
+    fn retarget_pending_history_cleanup_folder(&mut self, old_folder: &str, new_folder: &str) {
+        let old_folder = old_folder.trim_matches('/');
+        if old_folder.is_empty() {
+            return;
+        }
+        let old_prefix = format!("{old_folder}/");
+        let new_folder = new_folder.trim_matches('/');
+        let new_prefix = if new_folder.is_empty() {
+            String::new()
+        } else {
+            format!("{new_folder}/")
+        };
+        let moved: Vec<(String, String)> = self
+            .pending_history_cleanup
+            .iter()
+            .filter_map(|rel| {
+                rel.strip_prefix(&old_prefix)
+                    .map(|rest| (rel.clone(), format!("{new_prefix}{rest}")))
+            })
+            .collect();
+        for (old_rel, new_rel) in moved {
+            self.pending_history_cleanup.remove(&old_rel);
+            self.pending_history_cleanup.insert(new_rel);
         }
     }
 

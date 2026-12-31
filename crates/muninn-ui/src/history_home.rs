@@ -104,9 +104,14 @@ fn ensure_private_dir(dir: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    builder.mode(0o700);
+    let builder = {
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     match builder.create(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -234,17 +239,13 @@ fn atomic_put(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn collect_files(dir: &Path, root: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+fn collect_files(dir: &Path, root: &Path, out: &mut Vec<String>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
-            collect_files(&path, root, out);
+            collect_files(&path, root, out)?;
         } else if kind.is_file() {
             let Ok(rel) = path.strip_prefix(root) else {
                 continue;
@@ -276,6 +277,7 @@ fn collect_files(dir: &Path, root: &Path, out: &mut Vec<String>) {
             }
         }
     }
+    Ok(())
 }
 
 impl StateHome for NativeStateHome {
@@ -298,18 +300,28 @@ impl StateHome for NativeStateHome {
     }
 
     fn list(&self, prefix: &str) -> Vec<String> {
+        self.list_checked(prefix).unwrap_or_default()
+    }
+
+    fn list_checked(&self, prefix: &str) -> io::Result<Vec<String>> {
         if !validate_prefix(prefix) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         if !prefix.is_empty() && !prefix.starts_with(APP_PREFIX) && !APP_PREFIX.starts_with(prefix)
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut keys = Vec::new();
-        collect_files(&self.root, &self.root, &mut keys);
+        match fs::symlink_metadata(&self.root) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(permission_denied()),
+            Ok(meta) if !meta.is_dir() => return Err(invalid()),
+            Ok(_) => collect_files(&self.root, &self.root, &mut keys)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         keys.retain(|key| key.starts_with(prefix));
         keys.sort();
-        keys
+        Ok(keys)
     }
 }
 
@@ -403,6 +415,18 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         assert!(muninn_core::StateHome::now_secs(&home) + 5 >= now);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listing_failure_is_reported_instead_of_looking_empty() {
+        let dir = temp_home("listing-failure");
+        fs::write(dir.join("muninn"), b"not a directory").unwrap();
+        let home = NativeStateHome::new(&dir);
+        assert!(home.list_checked("muninn/history/").is_err());
+        assert!(home.list("muninn/history/").is_empty());
+        let store = muninn_core::HistoryStore::new(std::sync::Arc::new(home), "vault").unwrap();
+        assert!(store.remove_note("Secret.md").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -299,6 +299,13 @@ fn flush_before_quit_saves_a_dirty_parked_plain_draft() {
     // buffer is parked while the Kanban target becomes selected.
     let root = tmp.path().to_path_buf();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).expect("lock vault");
+    let probe = root.join(".write-probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("unlock vault");
+        eprintln!("skipping permission-specific navigation-save assertion: DAC writes allowed");
+        return;
+    }
     s.load_note(board, false);
     assert_eq!(s.selected, Some(board), "the kanban target is selected");
     assert_eq!(

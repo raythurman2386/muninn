@@ -667,6 +667,7 @@ fn comment_offset(raw: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut at_value_start = true;
+    let mut at_flow_item_start = false;
     for (at, c) in raw.char_indices() {
         if escaped {
             escaped = false;
@@ -682,12 +683,20 @@ fn comment_offset(raw: &str) -> Option<usize> {
             }
             None => match c {
                 '#' if at == 0 || raw[..at].ends_with(char::is_whitespace) => return Some(at),
-                '\'' | '"' if at_value_start => {
+                '\'' | '"' if at_value_start || at_flow_item_start => {
                     quote = Some(c);
                     at_value_start = false;
+                    at_flow_item_start = false;
+                }
+                '[' | ',' => {
+                    at_value_start = false;
+                    at_flow_item_start = true;
                 }
                 c if c.is_whitespace() => {}
-                _ => at_value_start = false,
+                _ => {
+                    at_value_start = false;
+                    at_flow_item_start = false;
+                }
             },
         }
     }
@@ -1854,6 +1863,17 @@ mod edit_tests {
             set_property(source, "title", "new").unwrap(),
             "---\ntitle: new # keep me\n---\n"
         );
+    }
+
+    #[test]
+    fn quoted_flow_list_items_keep_hashes_and_plain_apostrophes_stay_quoted_out() {
+        let source = "---\ntags: [\"release # one\", work]\ntitle: Bob's note # keep\n---\n";
+        let front = Frontmatter::parse(source);
+        assert_eq!(
+            front.list("tags"),
+            Some(&["release # one".to_owned(), "work".to_owned()][..])
+        );
+        assert_eq!(front.text("title"), Some("Bob's note"));
     }
 
     #[test]

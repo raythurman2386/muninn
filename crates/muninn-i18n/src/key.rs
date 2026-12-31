@@ -1138,4 +1138,6 @@ keys! {
     PaletteActionOpenHistory => "palette.action.open_history",
     PaletteHintHistory => "palette.hint.open_history",
     PaletteKeywordsHistory => "palette.keywords.open_history",
+    PaletteActionRetryHistoryCleanup => "palette.action.retry_history_cleanup",
+    PaletteKeywordsRetryHistoryCleanup => "palette.keywords.retry_history_cleanup",
 }

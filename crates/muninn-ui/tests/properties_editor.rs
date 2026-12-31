@@ -491,7 +491,12 @@ fn properties_footer_fits_a_phone_at_200_percent_text_in_german() {
     let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.on_key = Some(on_key);
+    rt.set_system_text_scale(2.0);
     rt.frame(0.0);
+    assert!(
+        (rt.state.system_text_scale.get() - 2.0).abs() < 1e-6,
+        "the layout runs at 200% system text scale"
+    );
     let id = rt.state.vault.resolve("Note").unwrap();
     rt.update(|s, _| {
         s.open_note(id);

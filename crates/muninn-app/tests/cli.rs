@@ -756,6 +756,18 @@ fn new_note_never_overwrites_and_refuses_missing_vaults_and_escapes() {
 }
 
 #[test]
+fn option_names_are_not_consumed_as_missing_positional_paths() {
+    let tmp = TempVault::new(&[("Alpha.md", "# Alpha\n")]);
+    let path = tmp.path().to_str().expect("utf8 path");
+    let output = run(&["--new-note", path, "--content", "hello"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--new-note"), "{stderr}");
+    assert!(!tmp.path().join("--content.md").exists());
+    assert!(!tmp.path().join("--content").exists());
+}
+
+#[test]
 fn new_note_missing_values_and_body_file_errors_exit_two_with_usage() {
     let tmp = TempVault::new(&[("Alpha.md", "one note")]);
     let path = tmp.path().to_str().expect("utf8 path");

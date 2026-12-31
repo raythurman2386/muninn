@@ -389,14 +389,10 @@ impl VaultStore for FsStore {
         // and never replaces a racing writer's file. Removing the temp leaves
         // the new file with one link.
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let name = path
-            .file_name()
-            .map_or_else(|| "note".into(), |n| n.to_string_lossy().into_owned());
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!(
-            ".{name}.{}.{}.create.tmp",
-            std::process::id(),
-            counter
+            ".muninn-create-{}-{counter}.tmp",
+            std::process::id()
         ));
         let result = (|| -> io::Result<()> {
             {
@@ -547,6 +543,57 @@ impl VaultStore for FsStore {
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         fs::canonicalize(path)
     }
+
+    fn path_identity(&self, path: &Path) -> String {
+        if let Ok(real) = self.canonicalize(path)
+            && let Ok(rel) = real.strip_prefix(self.root())
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        let rel = path
+            .strip_prefix(self.root())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if volume_is_case_insensitive(self.root()) {
+            rel.to_lowercase()
+        } else {
+            rel
+        }
+    }
+}
+
+/// Whether the filesystem serving `path` folds ASCII case. Probes an existing
+/// ancestor by canonicalizing a case-toggled spelling without writing; no
+/// ascii letters in the path means the conservative case-sensitive answer.
+fn volume_is_case_insensitive(path: &Path) -> bool {
+    let mut current = Some(path);
+    while let Some(probe) = current {
+        if let Ok(real) = fs::canonicalize(probe) {
+            let Some(text) = probe.to_str() else {
+                return false;
+            };
+            let mut toggled = String::with_capacity(text.len());
+            let mut changed = false;
+            for c in text.chars() {
+                if c.is_ascii_lowercase() {
+                    toggled.push(c.to_ascii_uppercase());
+                    changed = true;
+                } else if c.is_ascii_uppercase() {
+                    toggled.push(c.to_ascii_lowercase());
+                    changed = true;
+                } else {
+                    toggled.push(c);
+                }
+            }
+            if !changed {
+                return false;
+            }
+            return fs::canonicalize(&toggled).is_ok_and(|other| other == real);
+        }
+        current = probe.parent();
+    }
+    false
 }
 
 /// The number of names a file has, where the platform can tell.
@@ -1340,6 +1387,33 @@ mod tests {
             .map(|entry| entry.name.to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["New.md"], "no create temp left behind: {names:?}");
+    }
+
+    #[test]
+    fn create_new_accepts_a_long_destination_name() {
+        let tmp = crate::testing::TempVault::new(&[]);
+        let disk = FsStore::new(tmp.path().to_path_buf());
+        let name = format!("{}.md", "n".repeat(240));
+        let path = disk.root().join(&name);
+        disk.create_new(&path, b"long").unwrap();
+        assert_eq!(disk.read_to_string(&path).unwrap(), "long");
+    }
+
+    #[test]
+    fn fs_store_missing_identities_follow_the_volume_case_rules() {
+        let tmp = crate::testing::TempVault::new(&[]);
+        let disk = FsStore::new(tmp.path().to_path_buf());
+        let upper = disk.path_identity(&tmp.path().join("Foo.md"));
+        let lower = disk.path_identity(&tmp.path().join("foo.md"));
+        let probe = tmp.path().join("Probe.md");
+        fs::write(&probe, b"x").unwrap();
+        let insensitive = fs::metadata(tmp.path().join("PROBE.md")).is_ok();
+        let _ = fs::remove_file(&probe);
+        if insensitive {
+            assert_eq!(upper, lower, "case-insensitive volume shares identity");
+        } else {
+            assert_ne!(upper, lower, "case-sensitive volume keeps them distinct");
+        }
     }
 
     #[test]

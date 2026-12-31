@@ -746,7 +746,13 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
             if command.is_some() {
                 return Err("only one headless vault command may be used".to_owned());
             }
-            let (values, next) = command_values(args, i, flag, count, usage, &mut json)?;
+            let path_slots: &[bool] = match kind {
+                PendingCommand::Check | PendingCommand::ListLinks => &[true],
+                PendingCommand::Search => &[true, false],
+                PendingCommand::NewNote | PendingCommand::ExportZip => &[true, true],
+            };
+            let (values, next) =
+                command_values(args, i, flag, count, usage, &mut json, path_slots)?;
             command = Some((kind, values));
             i = next;
             continue;
@@ -815,12 +821,15 @@ fn command_values(
     count: usize,
     usage: &str,
     json: &mut bool,
+    path_slots: &[bool],
 ) -> Result<(Vec<String>, usize), String> {
     let mut values = Vec::with_capacity(count);
     let mut j = start;
     let joined = format!("{flag}=");
     if let Some(value) = args[start].strip_prefix(&joined) {
-        if value.is_empty() {
+        if value.is_empty()
+            || (path_slots.first().copied().unwrap_or(false) && known_option_name(value))
+        {
             return Err(format!("{flag} needs {usage}"));
         }
         values.push(value.to_owned());
@@ -835,6 +844,10 @@ fn command_values(
                 j += 1;
             }
             Some(arg) => {
+                if path_slots.get(values.len()).copied().unwrap_or(false) && known_option_name(arg)
+                {
+                    return Err(format!("{flag} needs {usage}"));
+                }
                 values.push(arg.clone());
                 j += 1;
             }
@@ -846,6 +859,38 @@ fn command_values(
     } else {
         Err(format!("{flag} needs {usage}"))
     }
+}
+
+/// Recognized command-line options cannot stand in for a required path.
+/// Values such as `--content` or negated search queries are validated by their
+/// own option positions, not rejected globally.
+fn known_option_name(arg: &str) -> bool {
+    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+    matches!(
+        name,
+        "--json"
+            | "--theme"
+            | "--vault"
+            | "--trace-autosave"
+            | "--new-instance"
+            | "--check"
+            | "--list-links"
+            | "--search"
+            | "--new-note"
+            | "--export-zip"
+            | "--content"
+            | "--body-file"
+            | "--help"
+            | "-h"
+            | "--version"
+            | "-V"
+            | "--trace"
+            | "--tree"
+            | "--scene"
+            | "--size"
+            | "--at"
+            | "--script"
+    )
 }
 
 /// Every process argument, including the flags Rune parses for itself.

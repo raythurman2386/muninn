@@ -323,7 +323,7 @@ impl PaletteAction {
             PaletteAction::CopyNoteAsMarkdown => TextKey::PaletteActionCopyNoteAsMarkdown,
             PaletteAction::OpenTrash => TextKey::PaletteActionOpenTrash,
             PaletteAction::OpenHistory => TextKey::PaletteActionOpenHistory,
-            PaletteAction::RetryHistoryCleanup => TextKey::StatusRetry,
+            PaletteAction::RetryHistoryCleanup => TextKey::PaletteActionRetryHistoryCleanup,
             PaletteAction::ExportNoteMarkdown => TextKey::PaletteActionExportNoteMarkdown,
             PaletteAction::ExportNoteHtml => TextKey::PaletteActionExportNoteHtml,
             PaletteAction::EditProperties => TextKey::PaletteActionEditProperties,
@@ -417,9 +417,8 @@ impl PaletteAction {
             PaletteAction::OpenSettingsAppearance => TextKey::PaletteKeywordsOpenSettingsAppearance,
             PaletteAction::CopyNoteAsMarkdown => TextKey::PaletteKeywordsCopyNoteAsMarkdown,
             PaletteAction::OpenTrash => TextKey::PaletteKeywordsOpenTrash,
-            PaletteAction::OpenHistory | PaletteAction::RetryHistoryCleanup => {
-                TextKey::PaletteKeywordsHistory
-            }
+            PaletteAction::OpenHistory => TextKey::PaletteKeywordsHistory,
+            PaletteAction::RetryHistoryCleanup => TextKey::PaletteKeywordsRetryHistoryCleanup,
             PaletteAction::ExportNoteMarkdown => TextKey::PaletteKeywordsExportNoteMarkdown,
             PaletteAction::ExportNoteHtml => TextKey::PaletteKeywordsExportNoteHtml,
             PaletteAction::EditProperties => TextKey::PaletteKeywordsEditProperties,

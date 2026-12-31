@@ -146,15 +146,21 @@ impl State {
     /// Refuse while the vault is dirty and hand back the store an import may
     /// write through.
     ///
-    /// The check is the save guard's own state: [`State::dirty`], the open
-    /// board's unsaved status, [`State::kanban_dirty`] and an unresolved
-    /// [`State::conflict`]. An import does not autosave implicitly: the notice
+    /// The check is the save guard's own state: [`State::dirty`], pending
+    /// Properties edits, the open board's unsaved status,
+    /// [`State::kanban_dirty`] and an unresolved [`State::conflict`]. An
+    /// import does not autosave implicitly: the notice
     /// tells the user to save or discard first, so the archived bytes never
     /// land on top of edits the vault has not persisted. Once the vault is
     /// clean, autosave or `⌘S` has already written the buffer through the same
     /// guarded store path.
     pub fn begin_vault_import(&mut self) -> Result<Arc<dyn VaultStore>, VaultImportError> {
-        if self.conflict.is_some() || self.dirty() || self.board_dirty() || self.kanban_dirty() {
+        if self.conflict.is_some()
+            || self.dirty()
+            || self.properties_edit_pending()
+            || self.board_dirty()
+            || self.kanban_dirty()
+        {
             return Err(VaultImportError::Dirty);
         }
         if self.sync_is_running() {
