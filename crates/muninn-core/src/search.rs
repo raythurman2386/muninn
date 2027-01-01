@@ -87,7 +87,8 @@ pub struct SearchResult {
     pub rel: String,
     /// Relevance score; higher ranks first, ties break by `rel`.
     pub score: u32,
-    /// Unicode-safe excerpt around the strongest body match, or empty for a
+    /// Single-line Unicode-safe excerpt around the strongest body match, with
+    /// runs of whitespace collapsed to one space, or empty for a
     /// title/metadata-only hit.
     pub snippet: String,
     /// 1-based line of the snippet's first character in the readable source.
@@ -702,7 +703,7 @@ fn evaluate_note(note: &Note, plan: &QueryPlan) -> Option<SearchResult> {
         title: note.title.clone(),
         rel: note.rel.clone(),
         score,
-        snippet,
+        snippet: snippet.text,
         line,
         matches,
     })
@@ -823,12 +824,51 @@ fn alias_matches(front: &Frontmatter, needles: &[String]) -> bool {
         .any(|alias| needles.iter().any(|needle| alias.contains(needle.as_str())))
 }
 
+struct SnippetExcerpt {
+    text: String,
+    /// For each display character, the source character range it came from.
+    /// Ellipses and collapsed whitespace runs map as one display span.
+    spans: Vec<Option<(usize, usize)>>,
+}
+
+impl SnippetExcerpt {
+    fn empty() -> Self {
+        Self {
+            text: String::new(),
+            spans: Vec::new(),
+        }
+    }
+
+    fn source_match(
+        &self,
+        source_start: usize,
+        source_end: usize,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let mut first = None;
+        let mut last = None;
+        for (index, span) in self.spans.iter().enumerate() {
+            let Some((start, end)) = *span else {
+                continue;
+            };
+            if start < source_end && end > source_start {
+                first.get_or_insert(index);
+                last = Some(index + 1);
+            }
+        }
+        let first = first?;
+        let last = last?;
+        let byte_start = byte_at_char(&self.text, first);
+        let byte_end = byte_at_char(&self.text, last);
+        (byte_start < byte_end).then_some((byte_start, byte_end, first, last))
+    }
+}
+
 fn snippet_and_line(
     ctx: &NoteContext<'_>,
     focus_body: Option<FoldedRange>,
-) -> (String, Option<usize>) {
+) -> (SnippetExcerpt, Option<usize>) {
     let (Some(range), Some(source)) = (focus_body, ctx.source) else {
-        return (String::new(), None);
+        return (SnippetExcerpt::empty(), None);
     };
     let line = 1 + source[..range.byte_start.min(source.len())]
         .bytes()
@@ -843,7 +883,7 @@ fn snippet_and_line(
 fn build_result_matches(
     ctx: &NoteContext<'_>,
     state: &MatchState,
-    snippet: &str,
+    snippet: &SnippetExcerpt,
 ) -> Vec<SearchMatch> {
     let mut matches = Vec::new();
     collect_matches(
@@ -852,17 +892,38 @@ fn build_result_matches(
         &state.title_needles,
         MatchField::Title,
     );
-    if !snippet.is_empty() && !state.body_needles.is_empty() {
-        let snippet_folded = FoldedText::new(snippet);
-        collect_matches(
-            &mut matches,
-            &snippet_folded,
-            &state.body_needles,
-            MatchField::Snippet,
-        );
-    }
+    collect_snippet_matches(&mut matches, ctx, state, snippet);
     normalize_matches(&mut matches);
     matches
+}
+
+fn collect_snippet_matches(
+    matches: &mut Vec<SearchMatch>,
+    ctx: &NoteContext<'_>,
+    state: &MatchState,
+    snippet: &SnippetExcerpt,
+) {
+    let Some(body) = &ctx.body else {
+        return;
+    };
+    if snippet.text.is_empty() {
+        return;
+    }
+    for needle in &state.body_needles {
+        for range in body.find_all_folded(needle, MATCHES_PER_NEEDLE) {
+            if let Some((start, end, char_start, char_end)) =
+                snippet.source_match(range.char_start, range.char_end)
+            {
+                matches.push(SearchMatch {
+                    field: MatchField::Snippet,
+                    start,
+                    end,
+                    char_start,
+                    char_end,
+                });
+            }
+        }
+    }
 }
 
 fn collect_matches(
@@ -931,10 +992,10 @@ fn normalize_matches(matches: &mut Vec<SearchMatch>) {
     matches.truncate(MAX_RESULT_MATCHES);
 }
 
-fn build_snippet(source: &str, match_char_start: usize, match_char_end: usize) -> String {
+fn build_snippet(source: &str, match_char_start: usize, match_char_end: usize) -> SnippetExcerpt {
     let total_chars = source.chars().count();
     if total_chars == 0 {
-        return String::new();
+        return SnippetExcerpt::empty();
     }
     let start = match_char_start.min(total_chars);
     let end = match_char_end.min(total_chars).max(start);
@@ -951,15 +1012,45 @@ fn build_snippet(source: &str, match_char_start: usize, match_char_end: usize) -
     }
     let start_byte = byte_at_char(source, window_start);
     let end_byte = byte_at_char(source, window_end);
-    let mut snippet = String::new();
+    let mut excerpt = String::new();
+    let mut excerpt_spans: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut pending_space: Option<(usize, usize)> = None;
+    for (offset, ch) in source[start_byte..end_byte].chars().enumerate() {
+        let source_char = window_start + offset;
+        if ch.is_whitespace() {
+            pending_space = Some(match pending_space {
+                Some((space_start, _)) => (space_start, source_char + 1),
+                None => (source_char, source_char + 1),
+            });
+            continue;
+        }
+        if let Some((space_start, space_end)) = pending_space.take()
+            && !excerpt.is_empty()
+        {
+            excerpt.push(' ');
+            excerpt_spans.push(Some((space_start, space_end)));
+        }
+        excerpt.push(ch);
+        excerpt_spans.push(Some((source_char, source_char + 1)));
+    }
+    if excerpt.is_empty() {
+        return SnippetExcerpt::empty();
+    }
+    let mut text = String::new();
+    let mut spans = Vec::with_capacity(excerpt.len() + 2);
     if window_start > 0 {
-        snippet.push('…');
+        text.push('…');
+        spans.push(None);
     }
-    snippet.push_str(&source[start_byte..end_byte]);
+    for (ch, span) in excerpt.chars().zip(excerpt_spans) {
+        text.push(ch);
+        spans.push(span);
+    }
     if window_end < total_chars {
-        snippet.push('…');
+        text.push('…');
+        spans.push(None);
     }
-    snippet
+    SnippetExcerpt { text, spans }
 }
 
 fn byte_at_char(source: &str, target: usize) -> usize {
@@ -1312,6 +1403,96 @@ mod tests {
         );
         let range = title.matches[0];
         assert_eq!(&title.title[range.start..range.end], "Diary");
+    }
+
+    #[test]
+    fn search_v2_snippets_collapse_whitespace_and_keep_matches_aligned() {
+        let tmp = TempVault::new(&[(
+            "Log.md",
+            "\r\n\t\tDaily   planning\tnotes\r\nwith\trepeated   spaces",
+        )]);
+        let v = tmp.load();
+
+        let hit = v.search_v2("daily").into_iter().next().expect("body hit");
+        assert_eq!(hit.rel, "Log.md");
+        assert_eq!(hit.snippet, "Daily planning notes with repeated spaces");
+        assert!(!hit.snippet.contains(['\n', '\r', '\t']));
+        let range = hit
+            .matches
+            .iter()
+            .find(|m| m.field == super::MatchField::Snippet)
+            .expect("snippet match");
+        assert_eq!(&hit.snippet[range.start..range.end], "Daily");
+        let by_chars: String = hit
+            .snippet
+            .chars()
+            .skip(range.char_start)
+            .take(range.char_end - range.char_start)
+            .collect();
+        assert_eq!(by_chars, "Daily");
+    }
+
+    #[test]
+    fn search_v2_snippet_highlights_follow_source_matches() {
+        let tmp = TempVault::new(&[
+            ("Spaced.md", "alpha daily   planning omega\n"),
+            ("Phrase.md", "concatenate cat nap\n"),
+            ("Marked.md", "alpha daily \u{0301} planning omega\n"),
+        ]);
+        let v = tmp.load();
+        let check = |query: &str, rel: &str, snippet: &str, matched: &str| {
+            let hit = v
+                .search_v2(query)
+                .into_iter()
+                .find(|hit| hit.rel == rel)
+                .unwrap_or_else(|| panic!("{query} should hit {rel}"));
+            assert_eq!(hit.snippet, snippet);
+            let range = hit
+                .matches
+                .iter()
+                .find(|m| m.field == super::MatchField::Snippet)
+                .expect("snippet highlight");
+            assert_eq!(&hit.snippet[range.start..range.end], matched);
+        };
+        check(
+            "\"daily   planning\"",
+            "Spaced.md",
+            "alpha daily planning omega",
+            "daily planning",
+        );
+        check("\" cat \"", "Phrase.md", "concatenate cat nap", " cat ");
+        check(
+            "\"daily \u{0301} planning\"",
+            "Marked.md",
+            "alpha daily \u{0301} planning omega",
+            "daily \u{0301} planning",
+        );
+    }
+
+    #[test]
+    fn search_v2_snippets_trim_edges_and_preserve_ellipses() {
+        let source = format!(
+            "{}{}daily{}",
+            "a".repeat(50),
+            " ".repeat(100),
+            " ".repeat(100)
+        );
+        let tmp = TempVault::new(&[("Wide.md", source.as_str())]);
+        let v = tmp.load();
+
+        let hit = v.search_v2("daily").into_iter().next().expect("body hit");
+        assert_eq!(hit.rel, "Wide.md");
+        assert_eq!(hit.snippet, "…daily…");
+        let range = hit
+            .matches
+            .iter()
+            .find(|m| m.field == super::MatchField::Snippet)
+            .expect("snippet match");
+        assert_eq!(&hit.snippet[range.start..range.end], "daily");
+        assert_eq!(range.start, "…".len());
+        assert_eq!(range.end, "…".len() + "daily".len());
+        assert_eq!(range.char_start, 1);
+        assert_eq!(range.char_end, 6);
     }
 
     #[test]

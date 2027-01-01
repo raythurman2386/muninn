@@ -4,6 +4,12 @@ All notable changes to Muninn are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Search v2 snippets:** body snippets are now normalized to single lines, so multi-line matches no longer expand sidebar rows or overlap following results; highlight ranges stay aligned after whitespace collapsing.
+
 ## [0.23.0] - 2026-12-31
 
 ### Added
