@@ -35,7 +35,7 @@ lopdf = { version = "0.48", default-features = false, optional = true }
 hayro = { version = "0.10", optional = true }
 # Per-page text for mixed PDFs. Default features stay off so hosted OCR and
 # pdfium are never linked. Pinned to the version anydoc already uses.
-pdf-inspector = { version = "=1.26.1", default-features = false, optional = true }
+pdf-inspector = { version = "=1.27.2", default-features = false, optional = true }
 
 [features]
 default = ["ocrs", "pdf-pages"]
