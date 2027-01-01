@@ -87,7 +87,8 @@ pub struct SearchResult {
     pub rel: String,
     /// Relevance score; higher ranks first, ties break by `rel`.
     pub score: u32,
-    /// Unicode-safe excerpt around the strongest body match, or empty for a
+    /// Single-line Unicode-safe excerpt around the strongest body match, with
+    /// runs of whitespace collapsed to one space, or empty for a
     /// title/metadata-only hit.
     pub snippet: String,
     /// 1-based line of the snippet's first character in the readable source.
@@ -951,11 +952,27 @@ fn build_snippet(source: &str, match_char_start: usize, match_char_end: usize) -
     }
     let start_byte = byte_at_char(source, window_start);
     let end_byte = byte_at_char(source, window_end);
+    let mut excerpt = String::new();
+    let mut pending_space = false;
+    for ch in source[start_byte..end_byte].chars() {
+        if ch.is_whitespace() {
+            pending_space = true;
+        } else {
+            if pending_space && !excerpt.is_empty() {
+                excerpt.push(' ');
+            }
+            pending_space = false;
+            excerpt.push(ch);
+        }
+    }
+    if excerpt.is_empty() {
+        return String::new();
+    }
     let mut snippet = String::new();
     if window_start > 0 {
         snippet.push('…');
     }
-    snippet.push_str(&source[start_byte..end_byte]);
+    snippet.push_str(&excerpt);
     if window_end < total_chars {
         snippet.push('…');
     }
@@ -1312,6 +1329,59 @@ mod tests {
         );
         let range = title.matches[0];
         assert_eq!(&title.title[range.start..range.end], "Diary");
+    }
+
+    #[test]
+    fn search_v2_snippets_collapse_whitespace_and_keep_matches_aligned() {
+        let tmp = TempVault::new(&[(
+            "Log.md",
+            "\r\n\t\tDaily   planning\tnotes\r\nwith\trepeated   spaces",
+        )]);
+        let v = tmp.load();
+
+        let hit = v.search_v2("daily").into_iter().next().expect("body hit");
+        assert_eq!(hit.rel, "Log.md");
+        assert_eq!(hit.snippet, "Daily planning notes with repeated spaces");
+        assert!(!hit.snippet.contains(['\n', '\r', '\t']));
+        let range = hit
+            .matches
+            .iter()
+            .find(|m| m.field == super::MatchField::Snippet)
+            .expect("snippet match");
+        assert_eq!(&hit.snippet[range.start..range.end], "Daily");
+        let by_chars: String = hit
+            .snippet
+            .chars()
+            .skip(range.char_start)
+            .take(range.char_end - range.char_start)
+            .collect();
+        assert_eq!(by_chars, "Daily");
+    }
+
+    #[test]
+    fn search_v2_snippets_trim_edges_and_preserve_ellipses() {
+        let source = format!(
+            "{}{}daily{}",
+            "a".repeat(50),
+            " ".repeat(100),
+            " ".repeat(100)
+        );
+        let tmp = TempVault::new(&[("Wide.md", source.as_str())]);
+        let v = tmp.load();
+
+        let hit = v.search_v2("daily").into_iter().next().expect("body hit");
+        assert_eq!(hit.rel, "Wide.md");
+        assert_eq!(hit.snippet, "…daily…");
+        let range = hit
+            .matches
+            .iter()
+            .find(|m| m.field == super::MatchField::Snippet)
+            .expect("snippet match");
+        assert_eq!(&hit.snippet[range.start..range.end], "daily");
+        assert_eq!(range.start, "…".len());
+        assert_eq!(range.end, "…".len() + "daily".len());
+        assert_eq!(range.char_start, 1);
+        assert_eq!(range.char_end, 6);
     }
 
     #[test]
