@@ -855,10 +855,16 @@ fn build_result_matches(
     );
     if !snippet.is_empty() && !state.body_needles.is_empty() {
         let snippet_folded = FoldedText::new(snippet);
+        let snippet_needles: Vec<String> = state
+            .body_needles
+            .iter()
+            .map(|needle| collapse_whitespace(needle))
+            .filter(|needle| !needle.is_empty())
+            .collect();
         collect_matches(
             &mut matches,
             &snippet_folded,
-            &state.body_needles,
+            &snippet_needles,
             MatchField::Snippet,
         );
     }
@@ -952,19 +958,7 @@ fn build_snippet(source: &str, match_char_start: usize, match_char_end: usize) -
     }
     let start_byte = byte_at_char(source, window_start);
     let end_byte = byte_at_char(source, window_end);
-    let mut excerpt = String::new();
-    let mut pending_space = false;
-    for ch in source[start_byte..end_byte].chars() {
-        if ch.is_whitespace() {
-            pending_space = true;
-        } else {
-            if pending_space && !excerpt.is_empty() {
-                excerpt.push(' ');
-            }
-            pending_space = false;
-            excerpt.push(ch);
-        }
-    }
+    let excerpt = collapse_whitespace(&source[start_byte..end_byte]);
     if excerpt.is_empty() {
         return String::new();
     }
@@ -977,6 +971,25 @@ fn build_snippet(source: &str, match_char_start: usize, match_char_end: usize) -
         snippet.push('…');
     }
     snippet
+}
+
+/// Collapse whitespace runs to one space and trim edges, for single-line snippets
+/// and the needles used to locate matches inside them.
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            pending_space = true;
+        } else {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn byte_at_char(source: &str, target: usize) -> usize {
@@ -1356,6 +1369,27 @@ mod tests {
             .take(range.char_end - range.char_start)
             .collect();
         assert_eq!(by_chars, "Daily");
+    }
+
+    #[test]
+    fn search_v2_snippet_highlights_collapse_whitespace_in_needles() {
+        let tmp = TempVault::new(&[("Log.md", "alpha daily   planning omega\n")]);
+        let v = tmp.load();
+        let hit = v
+            .search_v2("\"daily   planning\"")
+            .into_iter()
+            .next()
+            .expect("phrase hit");
+        assert_eq!(hit.snippet, "alpha daily planning omega");
+        let range = hit
+            .matches
+            .iter()
+            .find(|m| m.field == super::MatchField::Snippet)
+            .expect("phrase highlight");
+        assert_eq!(
+            hit.snippet.get(range.start..range.end),
+            Some("daily planning")
+        );
     }
 
     #[test]
