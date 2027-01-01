@@ -187,7 +187,7 @@ jobs:
 
       - name: Install cargo-deb
         if: matrix.os == 'linux'
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-deb
 
